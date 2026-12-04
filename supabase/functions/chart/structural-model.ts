@@ -174,6 +174,8 @@ export function connectedRegions(
  * of the SAME colour crossing the interior — these are part of the same
  * connected region when they join the frame, which glazing bars do).
  */
+const MIN_PANE_PURITY = 0.6;
+
 export function analyseFrameCandidate(
   region: RawRegion, grid: Uint16Array, gridW: number,
 ): { isFrame: boolean; hRows: number[]; vCols: number[]; paneColour: number; bw: { t: number; b: number; l: number; r: number } } {
@@ -319,6 +321,16 @@ export function analyseFrameCandidate(
   if (interiorNonFrame < 4) return none;
   let paneColour = -1, pc = 0;
   for (const k in paneTally) if (paneTally[+k] > pc) { pc = paneTally[+k]; paneColour = +k; }
+  // A pane is rendered as one solid colour, so it must already be mostly that
+  // colour. Otherwise this is a backdrop with a subject on it (a pale square
+  // behind a dog), and rendering it as a window would erase the subject.
+  const dividerRows = new Set(hInterior.flat()), dividerCols = new Set(vInterior.flat());
+  let paneArea = 0;
+  for (let r = iR0; r <= iR1; r++) {
+    if (dividerRows.has(r)) continue;
+    for (let c = iC0; c <= iC1; c++) if (!dividerCols.has(c)) paneArea++;
+  }
+  if (pc < paneArea * MIN_PANE_PURITY) return none;
   return { isFrame: true, hRows, vCols, paneColour, bw: { t: bwT, b: bwB, l: bwL, r: bwR } };
 }
 

@@ -1156,7 +1156,22 @@ function pickThreadInFamily(
   let pick = pool[0];
   let pickCost = Infinity;
   for (const i of pool) { const c = shadeCost(i); if (c < pickCost) { pickCost = c; pick = i; } }
-  return keepHue(sl, pick, palRgb);
+  return keepNeutral(sl, keepHue(sl, pick, palRgb), palRgb);
+}
+
+/** A greyish source colour (a grey dog) takes a grey thread, not a brown one. */
+function keepNeutral(sl: [number, number, number], pick: number, palRgb: Rgb[]): number {
+  const labs = getLabs(palRgb);
+  if (Math.hypot(sl[1], sl[2]) >= NEUTRAL_SOURCE_CHROMA) return pick;
+  if (Math.hypot(labs[pick][1], labs[pick][2]) < NEUTRAL_THREAD_CHROMA) return pick;
+  let best = pick;
+  let bestD = ciede2000(sl, labs[pick]) + NEUTRAL_PREFERENCE_DE;
+  for (let i = 0; i < labs.length; i++) {
+    if (Math.hypot(labs[i][1], labs[i][2]) >= NEUTRAL_THREAD_CHROMA) continue;
+    const d = ciede2000(sl, labs[i]);
+    if (d < bestD) { bestD = d; best = i; }
+  }
+  return best;
 }
 
 const NEUTRAL_SOURCE_CHROMA = 10;
@@ -1164,6 +1179,8 @@ const NEUTRAL_THREAD_CHROMA = 8;
 const KEEP_HUE_DEGREES = 25;
 const KEEP_HUE_MIN_GAIN = 3;
 const SEGMENT_HUE_DEGREES = 12;
+const NEUTRAL_MAX_LIGHTNESS_GAP = 15;
+const NEUTRAL_PREFERENCE_DE = 4;
 
 function isNeutralHex(hex: string): boolean {
   const n = parseInt(hex.slice(1), 16);
@@ -3828,9 +3845,14 @@ Deno.serve(async (req) => {
       const hit = voteCache.get(key);
       if (hit !== undefined) return hit;
       const l = rgbToLab(r, g, b);
-      const ci = neutralClusters.length && Math.hypot(l[1], l[2]) < NEUTRAL_SOURCE_CHROMA
-        ? neutralClusters[nearestRgbIndex([r, g, b] as Rgb, neutralCentroids)]
-        : nearestRgbIndex([r, g, b] as Rgb, clusterCentroidsRgb);
+      let ci = nearestRgbIndex([r, g, b] as Rgb, clusterCentroidsRgb);
+      if (neutralClusters.length && Math.hypot(l[1], l[2]) < NEUTRAL_SOURCE_CHROMA) {
+        const neutral = neutralClusters[nearestRgbIndex([r, g, b] as Rgb, neutralCentroids)];
+        // Without this, a grey dog on a palette whose only neutral thread is
+        // the near-white background is stitched as background and vanishes.
+        const [tr, tg, tb] = palRgb[clusterDesignatedThreads[neutral]];
+        if (Math.abs(rgbToLab(tr, tg, tb)[0] - l[0]) <= NEUTRAL_MAX_LIGHTNESS_GAP) ci = neutral;
+      }
       voteCache.set(key, ci);
       return ci;
     };
