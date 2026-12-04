@@ -1,6 +1,7 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState, type ReactElement } from "react";
 import { ImageCropFrame, type ImageCropFrameHandle, type NormRect } from "@/components/ImageCropFrame";
+import { ellipseScale, scanSubject, type SubjectScan } from "@/lib/subject-fit";
 import { assessDetailFit, assessSmallLettering, findBetterFit, MIN_LETTERING_STITCHES, type SmallLettering, type DetailFit } from "@/lib/detail-fit";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
@@ -188,35 +189,28 @@ const DRAFT_SAVED_DISPLAY_MS = 2000;
 // works the same way for a cat, a glass, a rose, or a pair of wellies,
 // without per-shape tuning.
 
-// Cache: image URL -> detected subject bbox. The live preview recomposes on
-// every keystroke/slider move (150ms debounce); without this it would rescan
-// pixels constantly. The bbox only depends on the raw image content, so it's
-// computed once per distinct URL.
-const subjectBBoxCache = new Map<string, { minX: number; minY: number; maxX: number; maxY: number } | null>();
+// Cache: image URL -> subject scan. The live preview recomposes on every
+// keystroke/slider move (150ms debounce); without this it would rescan pixels
+// constantly. The scan only depends on the raw image content, so it's computed
+// once per distinct URL.
+const subjectScanCache = new Map<string, SubjectScan | null>();
 
 /**
- * Detect the bounding box of non-background content in an image, by scanning
- * a downsampled copy for pixels that aren't near-white. Returns normalised
- * (0..1) coordinates relative to the image's own dimensions, or null if no
- * subject content was found (blank/near-blank image) -- callers treat null
- * as "no adjustment possible, leave as-is".
+ * Scan a downsampled copy of an image for its subject. Coordinates are
+ * normalised (0..1) to the image. Null means no subject was found -- callers
+ * treat that as "no adjustment possible, leave as-is".
  */
-async function detectSubjectBBox(
-  imageUrl: string,
-): Promise<{ minX: number; minY: number; maxX: number; maxY: number } | null> {
-  if (subjectBBoxCache.has(imageUrl)) return subjectBBoxCache.get(imageUrl)!;
-  let result: { minX: number; minY: number; maxX: number; maxY: number } | null = null;
+async function detectSubject(imageUrl: string): Promise<SubjectScan | null> {
+  if (subjectScanCache.has(imageUrl)) return subjectScanCache.get(imageUrl)!;
+  let result: SubjectScan | null = null;
   try {
     const img = new Image();
     img.crossOrigin = "anonymous";
     await new Promise<void>((resolve, reject) => {
       img.onload = () => resolve();
-      img.onerror = () => reject(new Error("Could not load image for bbox detection"));
+      img.onerror = () => reject(new Error("Could not load image for subject detection"));
       img.src = imageUrl;
     });
-    // Downsample for a fast scan -- exact subject edges aren't needed, just
-    // the rough extent, and this keeps getImageData cheap regardless of the
-    // source image's real resolution.
     const SCAN_SIZE = 200;
     const canvas = document.createElement("canvas");
     canvas.width = SCAN_SIZE;
@@ -224,44 +218,11 @@ async function detectSubjectBBox(
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
     if (!ctx) throw new Error("Canvas not supported");
     ctx.drawImage(img, 0, 0, SCAN_SIZE, SCAN_SIZE);
-    const { data } = ctx.getImageData(0, 0, SCAN_SIZE, SCAN_SIZE);
-
-    // A pixel counts as background if it's near-pure white or transparent.
-    // The Single Motif prompt explicitly requests a plain solid white
-    // background, so this threshold is deliberately tight -- loose enough to
-    // absorb mild compression noise, tight enough not to eat pale subject
-    // edges (e.g. a white cat's ear outline).
-    const WHITE_THRESHOLD = 245;
-    let minX = SCAN_SIZE, minY = SCAN_SIZE, maxX = -1, maxY = -1;
-    for (let y = 0; y < SCAN_SIZE; y++) {
-      for (let x = 0; x < SCAN_SIZE; x++) {
-        const i = (y * SCAN_SIZE + x) * 4;
-        const r = data[i], g = data[i + 1], b = data[i + 2], alpha = data[i + 3];
-        const isBackground = alpha < 10 || (r >= WHITE_THRESHOLD && g >= WHITE_THRESHOLD && b >= WHITE_THRESHOLD);
-        if (!isBackground) {
-          if (x < minX) minX = x;
-          if (x > maxX) maxX = x;
-          if (y < minY) minY = y;
-          if (y > maxY) maxY = y;
-        }
-      }
-    }
-    if (maxX >= minX && maxY >= minY) {
-      // Small outward padding so the fit doesn't crop right on the subject's
-      // own anti-aliased edge pixels.
-      const pad = SCAN_SIZE * 0.02;
-      result = {
-        minX: Math.max(0, minX - pad) / SCAN_SIZE,
-        minY: Math.max(0, minY - pad) / SCAN_SIZE,
-        maxX: Math.min(SCAN_SIZE, maxX + pad) / SCAN_SIZE,
-        maxY: Math.min(SCAN_SIZE, maxY + pad) / SCAN_SIZE,
-      };
-    }
+    result = scanSubject(ctx.getImageData(0, 0, SCAN_SIZE, SCAN_SIZE).data, SCAN_SIZE, SCAN_SIZE);
   } catch (e) {
-    console.warn("Subject bbox detection failed", e);
-    result = null;
+    console.warn("Subject detection failed", e);
   }
-  subjectBBoxCache.set(imageUrl, result);
+  subjectScanCache.set(imageUrl, result);
   return result;
 }
 
@@ -307,16 +268,21 @@ function shapeFitSafeRect(shape: CanvasShape): ShapeSafeRect | null {
  */
 function applyBBoxFit(
   dx: number, dy: number, dw: number, dh: number,
-  bbox: { minX: number; minY: number; maxX: number; maxY: number } | null,
+  scan: SubjectScan | null,
   safeRect: ShapeSafeRect | null,
 ): { dx: number; dy: number; dw: number; dh: number } {
-  if (!bbox || !safeRect) return { dx, dy, dw, dh };
+  const bbox = scan?.bbox;
+  if (!scan || !bbox || !safeRect) return { dx, dy, dw, dh };
   const subjW = (bbox.maxX - bbox.minX) * dw;
   const subjH = (bbox.maxY - bbox.minY) * dh;
   if (subjW <= 0 || subjH <= 0) return { dx, dy, dw, dh };
   const safeW = safeRect.x1 - safeRect.x0;
   const safeH = safeRect.y1 - safeRect.y0;
-  const scale = Math.min(1, safeW / subjW, safeH / subjH);
+  let scale = Math.min(1, safeW / subjW, safeH / subjH);
+  // A circle or oval has room outside its inscribed rectangle: fit the
+  // subject's real outline to the curve, so a dog isn't shrunk to fit corners
+  // it doesn't occupy.
+  if (safeRect === ELLIPSE_SAFE_RECT) scale = Math.max(scale, ellipseScale(scan, dw, dh));
   if (scale >= 0.999) return { dx, dy, dw, dh };
   const newDw = dw * scale;
   const newDh = dh * scale;
@@ -738,7 +704,7 @@ function Index() {
         // has content to trim.
         let centerBBox: { minX: number; minY: number; maxX: number; maxY: number } | null = null;
         if ((mode === "armsPlusCenter" || mode === "pairedArmsPlusCenter") && opts.brickSlots?.center?.url) {
-          centerBBox = await detectSubjectBBox(opts.brickSlots.center.url);
+          centerBBox = (await detectSubject(opts.brickSlots.center.url))?.bbox ?? null;
         }
         const contentModesBy: Partial<Record<BrickSlotKind, BrickSlotContentMode>> = {};
         for (const [k, v] of brickSlotEntries) contentModesBy[k] = v.contentMode ?? "pattern";
@@ -755,8 +721,15 @@ function Index() {
         if (opts.imageFilter) ctx.filter = opts.imageFilter;
         let dx = r.x, dy = r.y, dw = r.w, dh = r.h;
         if (opts.shapeSafeRect) {
-          const bbox = await detectSubjectBBox(opts.baseImageUrl);
-          ({ dx, dy, dw, dh } = applyBBoxFit(dx, dy, dw, dh, bbox, opts.shapeSafeRect));
+          const scan = await detectSubject(opts.baseImageUrl);
+          const fitted = applyBBoxFit(dx, dy, dw, dh, scan, opts.shapeSafeRect);
+          // Shrinking exposes the canvas: carry the image's own pale backdrop
+          // across it, so it doesn't sit in a visible square.
+          if (fitted.dw < dw && scan?.backdrop) {
+            ctx.fillStyle = `rgb(${scan.backdrop.join(",")})`;
+            ctx.fillRect(0, 0, W, H);
+          }
+          ({ dx, dy, dw, dh } = fitted);
         }
         ctx.drawImage(img, dx * W, dy * H, dw * W, dh * H);
         ctx.filter = "none";
@@ -773,8 +746,12 @@ function Index() {
         else { dwN = W; dhN = dwN / imgAR; }
         let dxN = (W - dwN) / 2, dyN = (H - dhN) / 2;
         if (opts.shapeSafeRect) {
-          const bbox = await detectSubjectBBox(opts.baseImageUrl);
-          const fitted = applyBBoxFit(dxN / W, dyN / H, dwN / W, dhN / H, bbox, opts.shapeSafeRect);
+          const scan = await detectSubject(opts.baseImageUrl);
+          const fitted = applyBBoxFit(dxN / W, dyN / H, dwN / W, dhN / H, scan, opts.shapeSafeRect);
+          if (fitted.dw < dwN / W && scan?.backdrop) {
+            ctx.fillStyle = `rgb(${scan.backdrop.join(",")})`;
+            ctx.fillRect(0, 0, W, H);
+          }
           dxN = fitted.dx * W; dyN = fitted.dy * H; dwN = fitted.dw * W; dhN = fitted.dh * H;
         }
         if (opts.imageFilter) ctx.filter = opts.imageFilter;
@@ -917,6 +894,7 @@ function Index() {
       setCropOpen(false); // fresh image -- start collapsed behind the Crop button again
       setUncroppedImageUrl(signedUrl);
       setGeneratedImageUrl(signedUrl);
+      resetAutoColourCount();
       // Try auto-detecting a face; if found, pre-tick the portrait flag.
       const hasFace = await detectFaceFromUrl(signedUrl);
       if (hasFace) setIsPortrait(true);
@@ -934,6 +912,15 @@ function Index() {
   // Chart generation
   const [maxColours, setMaxColours] = useState<number>(24);
   const [maxColoursTouched, setMaxColoursTouched] = useState<boolean>(false);
+  // True when the number shown was filled in from a finished chart rather
+  // than typed, so it must not cap the next design.
+  const [maxColoursAuto, setMaxColoursAuto] = useState<boolean>(false);
+  function resetAutoColourCount() {
+    if (!maxColoursAuto) return;
+    setMaxColours(24);
+    setMaxColoursTouched(false);
+    setMaxColoursAuto(false);
+  }
   const [pendingColourChange, setPendingColourChange] = useState<{ before: number; after: number } | null>(null);
   const [shading, setShading] = useState<"none" | "light" | "medium" | "heavy">("medium");
   const [chartData, setChartData] = useState<ChartData | null>(null);
@@ -1016,6 +1003,8 @@ function Index() {
 
     // Chart generation
     setMaxColours(24);
+    setMaxColoursTouched(false);
+    setMaxColoursAuto(false);
     setShading("medium");
     setChartData(null);
     setIsCharting(false);
@@ -1157,7 +1146,7 @@ function Index() {
       if (d.imageRect !== undefined) setImageRect(d.imageRect);
       if (d.isPortrait !== undefined) setIsPortrait(d.isPortrait);
       if (d.orderAcknowledged !== undefined) setOrderAcknowledged(d.orderAcknowledged);
-      if (d.maxColours !== undefined) { setMaxColours(d.maxColours); setMaxColoursTouched(true); }
+      if (d.maxColours !== undefined) { setMaxColours(d.maxColours); setMaxColoursTouched(d.maxColoursTouched ?? true); setMaxColoursAuto(d.maxColoursAuto ?? true); }
       if (d.shading !== undefined) setShading(d.shading);
       if (d.brightness !== undefined) setBrightness(d.brightness);
       if (d.saturation !== undefined) setSaturation(d.saturation);
@@ -1184,7 +1173,7 @@ function Index() {
           imageMode, userText, styleId, brickPatternMode, brickSlots, brickSlotPrompts,
           generatedImageUrl, imageRect,
           isPortrait, orderAcknowledged,
-          maxColours, shading,
+          maxColours, maxColoursTouched, maxColoursAuto, shading,
           brightness, saturation, contrast,
         }));
         setDraftSaved(true);
@@ -1205,7 +1194,7 @@ function Index() {
     imageMode, userText, styleId, brickPatternMode, brickSlots, brickSlotPrompts,
     generatedImageUrl, imageRect,
     isPortrait, orderAcknowledged,
-    maxColours, shading,
+    maxColours, maxColoursTouched, maxColoursAuto, shading,
     brightness, saturation, contrast,
   ]);
   const canvasStepComplete =
@@ -1262,6 +1251,7 @@ function Index() {
       setCropOpen(false); // fresh image -- start collapsed behind the Crop button again
       setUncroppedImageUrl(data.imageUrl);
       setGeneratedImageUrl(data.imageUrl);
+      resetAutoColourCount();
       const hasFace = await detectFaceFromUrl(data.imageUrl);
       if (hasFace) setIsPortrait(true);
     } catch (err) {
@@ -1471,7 +1461,7 @@ function Index() {
       imageMode, userText, styleId, brickPatternMode, brickSlots, brickSlotPrompts,
       generatedImageUrl, imageRect,
       isPortrait, orderAcknowledged,
-      maxColours, shading,
+      maxColours, maxColoursTouched, maxColoursAuto, shading,
       brightness, saturation, contrast,
     };
   }
@@ -1516,7 +1506,7 @@ function Index() {
     if (d.imageRect !== undefined) setImageRect(d.imageRect as NormRect | null);
     if (d.isPortrait !== undefined) setIsPortrait(d.isPortrait as boolean);
     if (d.orderAcknowledged !== undefined) setOrderAcknowledged(d.orderAcknowledged as boolean);
-    if (d.maxColours !== undefined) { setMaxColours(d.maxColours as number); setMaxColoursTouched(true); }
+    if (d.maxColours !== undefined) { setMaxColours(d.maxColours as number); setMaxColoursTouched((d.maxColoursTouched as boolean) ?? true); setMaxColoursAuto((d.maxColoursAuto as boolean) ?? true); }
     if (d.shading !== undefined) setShading(d.shading as "none" | "light" | "medium" | "heavy");
     if (d.brightness !== undefined) setBrightness(d.brightness as number);
     if (d.saturation !== undefined) setSaturation(d.saturation as number);
@@ -2325,6 +2315,7 @@ function Index() {
       // regenerate consistent with what's displayed.
       const realColourCount = finalChart.palette.filter((p) => p.id !== NOT_STITCHABLE).length;
       setMaxColours(realColourCount);
+      if (!maxColoursTouched) setMaxColoursAuto(true);
       setMaxColoursTouched(true);
     } catch (err) {
       console.error(err);
@@ -3811,6 +3802,7 @@ function Index() {
                     onChange={(e) => {
                       const raw = e.target.value;
                       setMaxColoursTouched(true);
+                      setMaxColoursAuto(false);
                       if (raw === "") {
                         setMaxColours("" as unknown as number);
                         return;
@@ -3948,6 +3940,7 @@ function Index() {
                       onClick={() => {
                         if (pendingColourChange) {
                           setMaxColours(pendingColourChange.after);
+                          setMaxColoursAuto(false);
                           setMaxColoursTouched(true);
                         }
                         setPendingColourChange(null);
