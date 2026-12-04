@@ -1139,7 +1139,10 @@ function pickThreadInFamily(
       if (L < lo) lo = L;
       if (L > hi) hi = L;
     }
-    if (sl[0] < lo - 14 || sl[0] > hi + 14) score += 25;
+    // The penalty grows with the size of the miss. A flat penalty let pure
+    // black (L 0) score better on the Bright White card than on Charcoal.
+    const lightnessGap = Math.max(lo - 14 - sl[0], sl[0] - (hi + 14), 0);
+    if (lightnessGap > 0) score += 25 + 2 * lightnessGap;
     if (score < bestScore) { bestScore = score; best = f; }
   }
   if (!best) return nearestPaletteIndex(rgb, palRgb);
@@ -1153,7 +1156,40 @@ function pickThreadInFamily(
   let pick = pool[0];
   let pickCost = Infinity;
   for (const i of pool) { const c = shadeCost(i); if (c < pickCost) { pickCost = c; pick = i; } }
-  return pick;
+  return keepHue(sl, pick, palRgb);
+}
+
+const NEUTRAL_SOURCE_CHROMA = 10;
+const NEUTRAL_THREAD_CHROMA = 8;
+const KEEP_HUE_DEGREES = 25;
+const KEEP_HUE_MIN_GAIN = 3;
+const SEGMENT_HUE_DEGREES = 12;
+
+function isNeutralHex(hex: string): boolean {
+  const n = parseInt(hex.slice(1), 16);
+  const l = rgbToLab(n >> 16, (n >> 8) & 255, n & 255);
+  return Math.hypot(l[1], l[2]) < NEUTRAL_THREAD_CHROMA;
+}
+
+/**
+ * A card chosen by hue may hold no shade as soft as the source, which turned
+ * sage into strong olive or flat grey. Swap to the closest thread of the same
+ * hue anywhere in the range, but only when it is clearly closer.
+ */
+function keepHue(sl: [number, number, number], pick: number, palRgb: Rgb[]): number {
+  if (Math.hypot(sl[1], sl[2]) < NEUTRAL_SOURCE_CHROMA) return pick;
+  const labs = getLabs(palRgb);
+  const sh = Math.atan2(sl[2], sl[1]);
+  let best = pick;
+  let bestD = ciede2000(sl, labs[pick]) - KEEP_HUE_MIN_GAIN;
+  for (let i = 0; i < labs.length; i++) {
+    if (Math.hypot(labs[i][1], labs[i][2]) < NEUTRAL_THREAD_CHROMA) continue;
+    const dh = Math.abs(Math.atan2(Math.sin(Math.atan2(labs[i][2], labs[i][1]) - sh), Math.cos(Math.atan2(labs[i][2], labs[i][1]) - sh)));
+    if (dh * 180 / Math.PI > KEEP_HUE_DEGREES) continue;
+    const d = ciede2000(sl, labs[i]);
+    if (d < bestD) { bestD = d; best = i; }
+  }
+  return best;
 }
 
 function nearestPaletteIndex(rgb: Rgb, palRgb: Rgb[], exclude?: Set<number>): number {
@@ -3577,6 +3613,10 @@ Deno.serve(async (req) => {
       for (const cluster of segColourClusters) {
         const d = labDistSq(segLab, cluster.seedLab);
         if (d > SEGMENT_COLOUR_CLUSTER_DIST_SQ) continue;
+        // Grey ink must not share a cluster (and so a thread) with a coloured
+        // stroke: that is how handwriting came out in the flowers' mauve.
+        if ((Math.hypot(segLab[1], segLab[2]) < NEUTRAL_SOURCE_CHROMA) !==
+          (Math.hypot(cluster.seedLab[1], cluster.seedLab[2]) < NEUTRAL_SOURCE_CHROMA)) continue;
         if (Math.abs(segLab[0] - cluster.seedLab[0]) > SEGMENT_COLOUR_CLUSTER_MAX_DL) continue;
         // Nearest matching seed, not merely the first -- with a fixed seed
         // the first match is an arbitrary function of segment ordering.
@@ -3773,6 +3813,27 @@ Deno.serve(async (req) => {
       for (let k = 0; k <= cells; k++) if (k < cells - k) b[cells - k] = len - b[k];
       return b;
     };
+    // Black writing and its soft edges must never be stitched in a colour, so
+    // a neutral source pixel may only vote for a neutral thread when the
+    // palette has one.
+    const neutralClusters: number[] = [];
+    clusterDesignatedThreads.forEach((t, i) => {
+      const l = rgbToLab(palRgb[t][0], palRgb[t][1], palRgb[t][2]);
+      if (Math.hypot(l[1], l[2]) < NEUTRAL_THREAD_CHROMA) neutralClusters.push(i);
+    });
+    const neutralCentroids = neutralClusters.map((i) => clusterCentroidsRgb[i]);
+    const voteCache = new Map<number, number>();
+    const clusterForPixel = (r: number, g: number, b: number): number => {
+      const key = (r << 16) | (g << 8) | b;
+      const hit = voteCache.get(key);
+      if (hit !== undefined) return hit;
+      const l = rgbToLab(r, g, b);
+      const ci = neutralClusters.length && Math.hypot(l[1], l[2]) < NEUTRAL_SOURCE_CHROMA
+        ? neutralClusters[nearestRgbIndex([r, g, b] as Rgb, neutralCentroids)]
+        : nearestRgbIndex([r, g, b] as Rgb, clusterCentroidsRgb);
+      voteCache.set(key, ci);
+      return ci;
+    };
     const colBound = symmetricBounds(rw, srcW);
     const rowBound = symmetricBounds(rh, srcH);
     for (let gy = 0; gy < gridH; gy++) {
@@ -3811,8 +3872,7 @@ Deno.serve(async (req) => {
             if (isPlainWhite(sr, sg, sb, whiteFloor)) {
               voteThread = bgThreadIdx;
             } else {
-              const ci = nearestRgbIndex([sr, sg, sb] as Rgb, clusterCentroidsRgb);
-              voteThread = clusterDesignatedThreads[ci];
+              voteThread = clusterDesignatedThreads[clusterForPixel(sr, sg, sb)];
             }
             const srcPixIdx = sy * srcW + sx;
             const voteWeight = thinLineMap[srcPixIdx] === 1 ? THIN_LINE_VOTE_WEIGHT : 1;
@@ -4315,7 +4375,13 @@ Deno.serve(async (req) => {
         // the original gate was protecting against.
         const clusterPixSum = clusterColour[0] + clusterColour[1] + clusterColour[2];
         const isDarkSegment = clusterPixSum <= 600;
-        const segThreadOld = nearestPaletteIndex(clusterColour, palRgb);
+        // A truly grey stroke only ever takes a grey, black or white thread.
+        const strokeLab = rgbToLab(clusterColour[0], clusterColour[1], clusterColour[2]);
+        const colouredThreads = new Set<number>();
+        if (Math.hypot(strokeLab[1], strokeLab[2]) < NEUTRAL_THREAD_CHROMA) {
+          palette.forEach((p, i) => { if (!isNeutralHex(p.hex)) colouredThreads.add(i); });
+        }
+        const segThreadOld = keepHue(strokeLab, nearestPaletteIndex(clusterColour, palRgb, colouredThreads), palRgb);
         if (isDarkSegment) {
           const darkSegDiag = {
             clusterColour, pixSum: clusterPixSum,
@@ -4350,6 +4416,32 @@ Deno.serve(async (req) => {
         // enough to serve, and only a few times, so this can never become an
         // uncapped palette leak.
         let segThread = oldToNew.get(segThreadOld);
+        // A tinted stroke (a pale green stem) must not be stitched in grey or
+        // khaki: use the thread already on the chart that is closest in hue.
+        const inkLab = rgbToLab(clusterColour[0], clusterColour[1], clusterColour[2]);
+        if (Math.hypot(inkLab[1], inkLab[2]) >= NEUTRAL_SOURCE_CHROMA) {
+          const turnTo = (hex: string) => {
+            const [pr, pg, pb] = hexToRgb(hex);
+            const l = rgbToLab(pr, pg, pb);
+            const turn = Math.atan2(l[2], l[1]) - Math.atan2(inkLab[2], inkLab[1]);
+            return {
+              degrees: Math.abs(Math.atan2(Math.sin(turn), Math.cos(turn))) * 180 / Math.PI,
+              dL: Math.abs(l[0] - inkLab[0]),
+            };
+          };
+          const wanted = palette[segThreadOld].hex;
+          if (isNeutralHex(wanted) || turnTo(wanted).degrees > SEGMENT_HUE_DEGREES) {
+            let sameHue = -1, sameHueCost = Infinity;
+            for (let i = 0; i < outPalette.length; i++) {
+              if (isNeutralHex(outPalette[i].hex)) continue;
+              const t = turnTo(outPalette[i].hex);
+              if (t.degrees > KEEP_HUE_DEGREES) continue;
+              const cost = t.degrees + 0.5 * t.dL;
+              if (cost < sameHueCost) { sameHueCost = cost; sameHue = i; }
+            }
+            if (sameHue >= 0) segThread = sameHue;
+          }
+        }
         if (segThread === undefined) {
           let nearestIdx = -1, nearestDE = Infinity;
           const segLab = rgbToLab(clusterColour[0], clusterColour[1], clusterColour[2]);
@@ -4358,7 +4450,12 @@ Deno.serve(async (req) => {
             const dE = ciede2000(segLab, rgbToLab(pr, pg, pb));
             if (dE < nearestDE) { nearestDE = dE; nearestIdx = i; }
           }
-          if (nearestDE <= SEGMENT_ADMIT_DE) {
+          // Neutral ink never borrows a coloured thread, however close.
+          const [nr, ng, nb] = hexToRgb(outPalette[nearestIdx].hex);
+          const near = rgbToLab(nr, ng, nb);
+          const tintsInk = Math.hypot(segLab[1], segLab[2]) < NEUTRAL_SOURCE_CHROMA &&
+            Math.hypot(near[1], near[2]) >= NEUTRAL_THREAD_CHROMA;
+          if (nearestDE <= SEGMENT_ADMIT_DE && !tintsInk) {
             // An existing thread already represents this colour well enough.
             segThread = nearestIdx;
           } else if (segmentAdmitted < SEGMENT_ADMIT_MAX && seg.outputCells.size >= SEGMENT_ADMIT_MIN_CELLS) {
@@ -4395,6 +4492,9 @@ Deno.serve(async (req) => {
         for (const cell of seg.outputCells) {
           const old = remapped[cell];
           if (old === segThread) { stampedThisSeg.add(cell); continue; }
+          // A faded grey edge must not wash out a stitch that already has colour.
+          // Real black ink (pixSum under 250) still stamps over anything.
+          if (clusterPixSum >= 250 && isNeutralHex(outPalette[segThread].hex) && !isNeutralHex(outPalette[old].hex)) continue;
           if (isDarkSegment) {
             const [oR, oG, oB] = hexToRgb(outPalette[old].hex);
             if ((oR + oG + oB) - clusterPixSum < DARK_SEGMENT_MIN_CONTRAST) continue;
