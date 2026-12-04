@@ -41,8 +41,8 @@ const COLOUR_BUCKET = 48;
 const CELL_PURITY_LIMIT = 0.6;
 
 /** Downsample into a canvas and read pixels back, capped for speed. */
-function sample(img: HTMLImageElement): { data: Uint8ClampedArray; w: number; h: number } | null {
-  const scale = Math.min(1, ANALYSIS_MAX_DIM / Math.max(img.naturalWidth, img.naturalHeight));
+function sample(img: HTMLImageElement, maxDim = ANALYSIS_MAX_DIM): { data: Uint8ClampedArray; w: number; h: number } | null {
+  const scale = Math.min(1, maxDim / Math.max(img.naturalWidth, img.naturalHeight));
   const w = Math.max(1, Math.round(img.naturalWidth * scale));
   const h = Math.max(1, Math.round(img.naturalHeight * scale));
   const c = document.createElement("canvas");
@@ -165,4 +165,139 @@ export function findBetterFit(
     if (fit && !fit.warn) return g;
   }
   return null;
+}
+
+// --- Small lettering ------------------------------------------------------
+// Handwriting or small print charted from an image stops being readable long
+// before the whole picture looks wrong, so it is checked separately.
+// Writing of ANY colour is found by contrast with its local surroundings:
+// darker than them, lighter than them, or a clearly different hue. Rows of
+// several small, open shapes are then measured in stitches. A heuristic, not
+// text recognition.
+// MIN_LETTERING_STITCHES is PROVISIONAL: set from one real case (a
+// hand-lettered list at 216 stitches that was reported illegible).
+export const MIN_LETTERING_STITCHES = 12;
+const LETTERING_MIN_SHAPES = 8;
+const LUMA_CONTRAST = 45;
+const HUE_CONTRAST = 70;
+const BACKGROUND_RADIUS = 80;
+
+export interface SmallLettering {
+  /** Typical height of the small shapes (word incl. ascenders), in stitches. */
+  heightStitches: number;
+  shapes: number;
+}
+
+/** Mean of a square window around every pixel (summed-area table). */
+function localMean(v: Float32Array, w: number, h: number, r: number): Float32Array {
+  const sum = new Float64Array((w + 1) * (h + 1));
+  for (let y = 0; y < h; y++) {
+    let row = 0;
+    for (let x = 0; x < w; x++) {
+      row += v[y * w + x];
+      sum[(y + 1) * (w + 1) + x + 1] = sum[y * (w + 1) + x + 1] + row;
+    }
+  }
+  const out = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) {
+    const y0 = Math.max(0, y - r), y1 = Math.min(h, y + r + 1);
+    for (let x = 0; x < w; x++) {
+      const x0 = Math.max(0, x - r), x1 = Math.min(w, x + r + 1);
+      out[y * w + x] =
+        (sum[y1 * (w + 1) + x1] - sum[y0 * (w + 1) + x1] -
+          sum[y1 * (w + 1) + x0] + sum[y0 * (w + 1) + x0]) / ((x1 - x0) * (y1 - y0));
+    }
+  }
+  return out;
+}
+
+/** Heights (in stitches) of small shapes in one mask that sit in a row. */
+function rowShapeHeights(ink: Uint8Array, w: number, h: number, cell: number): number[] {
+  type Shape = { top: number; bottom: number; left: number; right: number };
+  const shapes: Shape[] = [];
+  const stack: number[] = [];
+  for (let start = 0; start < w * h; start++) {
+    if (ink[start] !== 1) continue;
+    ink[start] = 2;
+    stack.push(start);
+    let top = h, bottom = 0, left = w, right = 0, n = 0;
+    while (stack.length) {
+      const p = stack.pop()!;
+      const x = p % w, y = (p / w) | 0;
+      n++;
+      if (x < left) left = x;
+      if (x > right) right = x;
+      if (y < top) top = y;
+      if (y > bottom) bottom = y;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = x + dx, ny = y + dy;
+          if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+          const q = ny * w + nx;
+          if (ink[q] === 1) { ink[q] = 2; stack.push(q); }
+        }
+      }
+    }
+    const bw = right - left + 1, bh = bottom - top + 1;
+    const tall = bh / cell;
+    // Letters and words: small, mostly open, not a speck, not a long rule.
+    if (bh >= 6 && tall <= 24 && n >= 8 && n / (bw * bh) < 0.6 && bw < w * 0.6) {
+      shapes.push({ top, bottom, left, right });
+    }
+  }
+
+  // Keep only shapes sitting in a row with neighbours, as writing does.
+  const inRows = shapes.filter((a) => {
+    const ah = a.bottom - a.top + 1;
+    return shapes.some((b) => {
+      if (a === b) return false;
+      const overlap = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) + 1;
+      const gap = Math.max(a.left, b.left) - Math.min(a.right, b.right);
+      return overlap > ah * 0.5 && gap < ah * 2;
+    });
+  });
+  return inRows.map((s) => (s.bottom - s.top + 1) / cell);
+}
+
+export function findSmallLettering(
+  data: Uint8ClampedArray,
+  w: number,
+  h: number,
+  gridW: number,
+): SmallLettering | null {
+  const cell = w / gridW;
+  const n = w * h;
+  const luma = new Float32Array(n), rg = new Float32Array(n), by = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const r = data[i * 4], g = data[i * 4 + 1], b = data[i * 4 + 2];
+    luma[i] = 0.299 * r + 0.587 * g + 0.114 * b;
+    rg[i] = r - g;
+    by[i] = (r + g) / 2 - b;
+  }
+  const R = BACKGROUND_RADIUS;
+  const ml = localMean(luma, w, h, R), mrg = localMean(rg, w, h, R), mby = localMean(by, w, h, R);
+  const darker = new Uint8Array(n), lighter = new Uint8Array(n), hue = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    const dl = luma[i] - ml[i];
+    if (dl < -LUMA_CONTRAST) darker[i] = 1;
+    else if (dl > LUMA_CONTRAST) lighter[i] = 1;
+    if (Math.hypot(rg[i] - mrg[i], by[i] - mby[i]) > HUE_CONTRAST) hue[i] = 1;
+  }
+
+  // Each kind of contrast is judged on its own, so one piece of writing is not
+  // counted twice; report whichever finds the most small lettering.
+  let best: number[] = [];
+  for (const mask of [darker, lighter, hue]) {
+    const small = rowShapeHeights(mask, w, h, cell).filter((t) => t < MIN_LETTERING_STITCHES);
+    if (small.length > best.length) best = small;
+  }
+  if (best.length < LETTERING_MIN_SHAPES) return null;
+  best.sort((a, b) => a - b);
+  return { heightStitches: best[best.length >> 1], shapes: best.length };
+}
+
+export function assessSmallLettering(img: HTMLImageElement, gridW: number): SmallLettering | null {
+  if (!(gridW > 0)) return null;
+  const s = sample(img, 1000);
+  return s ? findSmallLettering(s.data, s.w, s.h, gridW) : null;
 }

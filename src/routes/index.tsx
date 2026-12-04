@@ -1,7 +1,7 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState, type ReactElement } from "react";
 import { ImageCropFrame, type ImageCropFrameHandle, type NormRect } from "@/components/ImageCropFrame";
-import { assessDetailFit, findBetterFit, type DetailFit } from "@/lib/detail-fit";
+import { assessDetailFit, assessSmallLettering, findBetterFit, MIN_LETTERING_STITCHES, type SmallLettering, type DetailFit } from "@/lib/detail-fit";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   Accordion,
@@ -2189,15 +2189,17 @@ function Index() {
   // spending a generation rather than after. Bypassed by detailAck (set when
   // the user chooses "chart it anyway"), and never blocks -- it is advice.
   const [detailWarning, setDetailWarning] = useState<
-    { fit: DetailFit; currentStitches: number; suggestion: { mesh: number; inches: number; stitches: number } | null } | null
+    { fit: DetailFit; lettering: SmallLettering | null; currentStitches: number; suggestion: { mesh: number; inches: number; stitches: number } | null } | null
   >(null);
   const [detailAck, setDetailAck] = useState(false);
+  // A new image or canvas size deserves a fresh check.
+  useEffect(() => { setDetailAck(false); }, [generatedImageUrl, meshCount, canvasDims.width, canvasDims.height]);
 
-  const handleGenerateChart = async () => {
+  const handleGenerateChart = async (acknowledged = false) => {
     if (!threadBrand) return;
     const w = Math.round(canvasDims.width * meshCount);
     const h = Math.round(canvasDims.height * meshCount);
-    if (!detailAck && generatedImageUrl && w > 0 && h > 0) {
+    if (!acknowledged && !detailAck && generatedImageUrl && w > 0 && h > 0) {
       const probe = new Image();
       probe.crossOrigin = "anonymous";
       const ready = await new Promise<boolean>((res) => {
@@ -2207,7 +2209,8 @@ function Index() {
       });
       if (ready) {
         const fit = assessDetailFit(probe, w, h);
-        if (fit?.warn) {
+        const lettering = assessSmallLettering(probe, w);
+        if (fit && (fit.warn || lettering)) {
           const aspect = (canvasDims.width || 1) / (canvasDims.height || 1);
           const better = findBetterFit(probe, aspect, [108, 126, 144, 162, 180, 216, 252]);
           let suggestion: { mesh: number; inches: number; stitches: number } | null = null;
@@ -2223,7 +2226,7 @@ function Index() {
             options.sort((a, b) => a.inches - b.inches || b.mesh - a.mesh);
             suggestion = options[0];
           }
-          setDetailWarning({ fit, currentStitches: w, suggestion });
+          setDetailWarning({ fit, lettering, currentStitches: w, suggestion: fit.warn ? suggestion : null });
           return;
         }
       }
@@ -3893,7 +3896,7 @@ function Index() {
               </div>
 
               <Button
-                onClick={handleGenerateChart}
+                onClick={() => void handleGenerateChart()}
                 disabled={
                   isCharting ||
                   !threadBrand ||
@@ -3971,10 +3974,23 @@ function Index() {
                 <DialogContent>
                   <DialogHeader>
                     <DialogTitle className="font-serif">
-                      This canvas may not capture all the detail
+                      {detailWarning?.lettering
+                        ? "Small lettering may not be legible"
+                        : "This canvas may not capture all the detail"}
                     </DialogTitle>
                     <DialogDescription asChild>
                       <div className="space-y-3 pt-2 text-left">
+                        {detailWarning?.lettering && (
+                          <p>
+                            At {meshCount} mesh on {canvasDims.width}&quot; × {canvasDims.height}&quot;, some
+                            lettering is only about {Math.round(detailWarning.lettering.heightStitches)} stitches
+                            tall and may not be legible once stitched. Aim for at least {MIN_LETTERING_STITCHES}:
+                            enlarge the lettering or the canvas, or remove it from the image and add it with
+                            the Text &amp; Lettering step.
+                          </p>
+                        )}
+                        {detailWarning?.fit.warn && (
+                          <>
                         <p>
                           At {meshCount} mesh on {canvasDims.width}&quot; × {canvasDims.height}&quot;, your
                           design is {detailWarning?.currentStitches} stitches across.{" "}
@@ -3995,6 +4011,8 @@ function Index() {
                             artwork rather than the canvas that sets the limit here. A simpler or
                             bolder image will always chart more cleanly.
                           </p>
+                        )}
+                          </>
                         )}
                       </div>
                     </DialogDescription>
@@ -4019,7 +4037,7 @@ function Index() {
                       onClick={() => {
                         setDetailWarning(null);
                         setDetailAck(true);
-                        setTimeout(() => { void handleGenerateChart(); }, 0);
+                        setTimeout(() => { void handleGenerateChart(true); }, 0);
                       }}
                     >
                       Chart it anyway
