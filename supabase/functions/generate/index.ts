@@ -22,16 +22,33 @@ const STYLE = "Flat illustration with solid colour areas and crisp edges, no gra
 const HOUSE = "Symmetrical building with simple rectangular four-pane windows and one chimney.";
 const DRINK = "Salt rim and citrus pith in cream, not pure white.";
 
+// Period words describe how a picture is drawn, not only its colours. Lines are
+// kept bold and shading stepped so the result can still be charted.
+const ANTIQUE = "Drawn as a 19th-century antique engraving, hand-tinted natural history plate: hand-drawn ink outline, lifelike proportions, shading in a few distinct tones, muted aged colours.";
+const VINTAGE = "Drawn as a vintage early 20th-century lithograph book illustration: hand-drawn outline, gentle stepped shading, soft muted colours.";
+const CHARTABLE = "Bold clear lines and distinct colour areas, no smooth gradients, no fabric or stitch texture.";
+
 function buildPrompt(subject: string): string {
   let text = subject.trim();
+  const period = /\b(antique|heritage|victorian|georgian|engraving|engraved)\b/i.test(text)
+    ? ANTIQUE
+    : /\bvintage\b/i.test(text) ? VINTAGE : "";
+  const muted = /\b(muted|faded|aged)\b/i.test(text);
+  // The app appends modern style words that would override a period look.
+  if (period) text = text.replace(/,\s*(flat painterly style|bold colour)/gi, "");
+  if (muted) text = text.replace(/,\s*bold colour/gi, "");
   const extras: string[] = [];
-  if (/\b(antique|vintage|heritage|muted|faded|aged|victorian|georgian)\b/i.test(text)) {
-    text = text.replace(/,\s*bold colour/gi, "");
-    extras.push("Muted, aged, antique palette.");
-  }
+  if (period) extras.push(period);
+  if (muted) extras.push("Muted, faded palette.");
   if (/\b(house|cottage|manor|townhouse|building)\b/i.test(text)) extras.push(HOUSE);
   if (/\b(cocktail|margarita|martini|lime|lemon|salt rim)\b/i.test(text)) extras.push(DRINK);
-  return [`${text}.`, ...extras, STYLE].join(" ").slice(0, MAX_PROMPT);
+  // The drawing style goes straight after the user's own words, ahead of the
+  // app's appended wording, so the model gives it weight.
+  const cut = text.indexOf(", single subject");
+  const first = cut > 0 ? text.slice(0, cut) : text;
+  const rest = cut > 0 ? text.slice(cut + 2) : "";
+  return [`${first}.`, ...extras, rest && `${rest}.`, period ? CHARTABLE : STYLE]
+    .filter(Boolean).join(" ").slice(0, MAX_PROMPT);
 }
 
 function reply(body: unknown, status = 200): Response {
