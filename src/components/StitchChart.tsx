@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { SwatchPicker } from "@/components/SwatchPicker";
 import type { ThreadColor } from "@/data/threadPalettes";
 import { drawShapeOutline } from "@/lib/canvasShapeOutline";
@@ -503,8 +503,8 @@ function rasterizeLassoSelection(
 }
 
 // ── Pinch-zoom helper ────────────────────────────────────────────────────────
-const MIN_ZOOM = 0.1;
-const MAX_ZOOM = 3;
+const MIN_ZOOM = 0.05;
+const MAX_ZOOM = 4;
 function clampZoom(z: number): number {
   return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z));
 }
@@ -584,6 +584,23 @@ export function StitchChart({
   onAddMotifFromLibrary?: () => void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  // The scrollable window onto the chart. The canvas sits over it, the size
+  // of the window, and is redrawn for its scroll position (drawRef).
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const drawRef = useRef<(() => void) | null>(null);
+  const bitmapRef = useRef<HTMLCanvasElement | null>(null);
+  const [viewportSize, setViewportSize] = useState({ w: 0, h: 0 });
+  const chartWindowRef = useRef<HTMLDivElement | null>(null);
+  const bottomBarRef = useRef<HTMLDivElement | null>(null);
+  // The chart window fills the screen above the tool bar (phone) or most of
+  // the screen (desktop), so the whole chart is reachable inside it.
+  const [chartWindowHeight, setChartWindowHeight] = useState(480);
+  // Highlight one colour (others dimmed) -- for stitching a colour at a time.
+  const [highlightIdx, setHighlightIdx] = useState<number | null>(null);
+  // Paint mirrored left-to-right about the chart's centre.
+  const [mirrorPaint, setMirrorPaint] = useState(false);
+  // Paint sub-tool: brush, fill an area, or pick a colour from the chart.
+  const [paintTool, setPaintTool] = useState<"brush" | "fill" | "pick">("brush");
   const pixels = useMemo(
     () => expandRLE(chart.pixelsRLE, chart.width * chart.height),
     [chart],
@@ -641,6 +658,53 @@ export function StitchChart({
     mq.addEventListener("change", sync);
     return () => mq.removeEventListener("change", sync);
   }, []);
+
+  useEffect(() => {
+    const measure = () => {
+      const bar = isWide ? 0 : (bottomBarRef.current?.getBoundingClientRect().height ?? 0);
+      const h = window.innerHeight - bar - (isWide ? 120 : 12);
+      setChartWindowHeight(Math.max(isWide ? 420 : 240, Math.round(h)));
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    const ro = bottomBarRef.current ? new ResizeObserver(measure) : null;
+    if (ro && bottomBarRef.current) ro.observe(bottomBarRef.current);
+    return () => {
+      window.removeEventListener("resize", measure);
+      ro?.disconnect();
+    };
+  }, [isWide]);
+
+  // Keyboard (desktop): Ctrl/Cmd+Z undo, Shift+Ctrl/Cmd+Z or Ctrl+Y redo,
+  // + / - zoom, 0 fit, Escape puts the tool down. Ignored while typing.
+  const keysRef = useRef<{ undo: () => void; redo: () => void; zoomBy: (f: number) => void; fit: () => void; esc: () => void } | null>(null);
+  useEffect(() => {
+    const onKey = (ev: KeyboardEvent) => {
+      const t = ev.target as HTMLElement | null;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
+      const k = keysRef.current;
+      if (!k) return;
+      const mod = ev.ctrlKey || ev.metaKey;
+      if (mod && ev.key.toLowerCase() === "z") { ev.preventDefault(); if (ev.shiftKey) k.redo(); else k.undo(); }
+      else if (mod && ev.key.toLowerCase() === "y") { ev.preventDefault(); k.redo(); }
+      else if (!mod && (ev.key === "+" || ev.key === "=")) k.zoomBy(1.4);
+      else if (!mod && ev.key === "-") k.zoomBy(1 / 1.4);
+      else if (!mod && ev.key === "0") k.fit();
+      else if (ev.key === "Escape") k.esc();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  // On a phone, opening a tool brings the chart window to the top of the
+  // screen, clear of the tool bar.
+  useEffect(() => {
+    if (isWide || mode === "none") return;
+    const el = chartWindowRef.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    if (Math.abs(r.top) > 4) el.scrollIntoView({ block: "start", behavior: "smooth" });
+  }, [mode, isWide]);
 
   // Background-mode selection (per-stitch set)
   const [selection, setSelection] = useState<Set<number>>(new Set());
@@ -751,6 +815,121 @@ export function StitchChart({
 
   const [zoom, setZoom] = useState(1);
   const cellSize = BASE_CELL * zoom;
+
+  // ── Navigation: zoom about a point, fit, pan ─────────────────────────────
+  // A zoom keeps the stitch under `anchor` (a point in the window) where it
+  // is, so pinching or tapping +/- never makes the chart jump away.
+  const pendingScrollRef = useRef<{ left: number; top: number } | null>(null);
+  // During a pinch the zoom is applied straight to the drawing and the
+  // scroll area (no re-render per finger movement); it is committed to
+  // state once, when the fingers lift.
+  const liveCellRef = useRef<number | null>(null);
+  const spacerRef = useRef<HTMLDivElement | null>(null);
+  const pinchZoomTo = (nextZoom: number, anchor: { x: number; y: number }, chartPt: { x: number; y: number }) => {
+    const sc = scrollRef.current, sp = spacerRef.current;
+    if (!sc || !sp) return;
+    const z = clampZoom(nextZoom);
+    const cell = BASE_CELL * z;
+    liveCellRef.current = cell;
+    sp.style.width = `${chart.width * cell}px`;
+    sp.style.height = `${chart.height * cell}px`;
+    sc.scrollLeft = chartPt.x * cell - anchor.x;
+    sc.scrollTop = chartPt.y * cell - anchor.y;
+    drawRef.current?.();
+  };
+  const endPinchZoom = () => {
+    const cell = liveCellRef.current;
+    if (cell == null) return;
+    const sc = scrollRef.current;
+    if (sc) pendingScrollRef.current = { left: sc.scrollLeft, top: sc.scrollTop };
+    liveCellRef.current = null;
+    setZoom(cell / BASE_CELL);
+  };
+  const zoomAt = useCallback(
+    (nextZoom: number, anchor?: { x: number; y: number }, chartPoint?: { x: number; y: number }) => {
+      const sc = scrollRef.current;
+      const z = clampZoom(nextZoom);
+      if (!sc) { setZoom(z); return; }
+      const a = anchor ?? { x: sc.clientWidth / 2, y: sc.clientHeight / 2 };
+      const oldCell = BASE_CELL * zoom;
+      const cp = chartPoint ?? { x: (sc.scrollLeft + a.x) / oldCell, y: (sc.scrollTop + a.y) / oldCell };
+      const newCell = BASE_CELL * z;
+      pendingScrollRef.current = { left: cp.x * newCell - a.x, top: cp.y * newCell - a.y };
+      if (z === zoom) {
+        sc.scrollLeft = pendingScrollRef.current.left;
+        sc.scrollTop = pendingScrollRef.current.top;
+        pendingScrollRef.current = null;
+        drawRef.current?.();
+      } else setZoom(z);
+    },
+    [zoom],
+  );
+  useLayoutEffect(() => {
+    const sc = scrollRef.current, p = pendingScrollRef.current;
+    if (sc && p) {
+      sc.scrollLeft = p.left;
+      sc.scrollTop = p.top;
+      pendingScrollRef.current = null;
+    }
+    drawRef.current?.();
+  }, [cellSize]);
+  const fitZoom = useCallback(() => {
+    const sc = scrollRef.current;
+    if (!sc || !sc.clientWidth) return 1;
+    return clampZoom(Math.min(sc.clientWidth / (chart.width * BASE_CELL), sc.clientHeight / (chart.height * BASE_CELL)));
+  }, [chart.width, chart.height]);
+  const fitToWindow = useCallback(() => {
+    const z = fitZoom();
+    pendingScrollRef.current = { left: 0, top: 0 };
+    if (z === zoom) { const sc = scrollRef.current; if (sc) { sc.scrollLeft = 0; sc.scrollTop = 0; } }
+    else setZoom(z);
+  }, [fitZoom, zoom]);
+  // Window size; open each new chart (new dimensions) fitted to the window.
+  const fittedForRef = useRef<string>("");
+  useEffect(() => {
+    const sc = scrollRef.current;
+    if (!sc) return;
+    const ro = new ResizeObserver(() => {
+      setViewportSize({ w: sc.clientWidth, h: sc.clientHeight });
+      const key = `${chart.width}x${chart.height}`;
+      if (sc.clientWidth && fittedForRef.current !== key) {
+        fittedForRef.current = key;
+        fitToWindow();
+      }
+    });
+    ro.observe(sc);
+    return () => ro.disconnect();
+  }, [chart.width, chart.height, fitToWindow]);
+  const scrollRaf = useRef(0);
+  const onViewScroll = () => {
+    if (scrollRaf.current) return;
+    scrollRaf.current = requestAnimationFrame(() => {
+      scrollRaf.current = 0;
+      drawRef.current?.();
+    });
+  };
+  // Point under the pointer, in the window and on the chart (CSS pixels).
+  const windowPoint = (e: { clientX: number; clientY: number }) => {
+    const r = scrollRef.current!.getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
+  };
+  const chartPoint = (e: { clientX: number; clientY: number }) => {
+    const w = windowPoint(e);
+    return { x: w.x + scrollRef.current!.scrollLeft, y: w.y + scrollRef.current!.scrollTop };
+  };
+  // Ctrl/trackpad-pinch wheel zooms about the cursor; plain wheel scrolls.
+  useEffect(() => {
+    const sc = scrollRef.current;
+    if (!sc) return;
+    const onWheel = (ev: WheelEvent) => {
+      if (!ev.ctrlKey && !ev.metaKey) return;
+      ev.preventDefault();
+      // Trackpad pinches send small steps; a mouse wheel notch is capped.
+      zoomAt(zoom * Math.exp(-Math.max(-40, Math.min(40, ev.deltaY)) * 0.01), windowPoint(ev));
+    };
+    sc.addEventListener("wheel", onWheel, { passive: false });
+    return () => sc.removeEventListener("wheel", onWheel);
+  });
   // Colour/Symbol/Both view mode + rulers/centre guides toggle
   const [viewMode, setViewMode] = useState<RenderMode>("both");
   const [showGuides, setShowGuides] = useState(false);
@@ -759,6 +938,10 @@ export function StitchChart({
   // Live overlay state used during a paint stroke (so one undo reverses the
   // whole stroke). When set, the canvas draws from these arrays instead of
   // the committed chart prop.
+  // The stroke in progress is kept here and drawn directly, so a stroke
+  // costs no re-render per finger movement; `live` (state) is set once at
+  // the start, which brings a newly used colour into the palette.
+  const liveRef = useRef<{ pixels: Uint16Array; palette: ChartPaletteEntry[] } | null>(null);
   const [live, setLive] = useState<{
     pixels: Uint16Array;
     palette: ChartPaletteEntry[];
@@ -792,7 +975,32 @@ export function StitchChart({
   // trace) is reset the instant a second pointer arrives, so the second
   // finger can never be misread as continuing that gesture.
   const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
-  const pinchRef = useRef<{ initialDist: number; initialZoom: number } | null>(null);
+  const pinchRef = useRef<{ initialDist: number; initialZoom: number; anchor: { x: number; y: number } } | null>(null);
+  // One-finger pan (no tool selected, touch) and its release momentum.
+  const panRef = useRef<{ x: number; y: number; left: number; top: number; vx: number; vy: number; t: number } | null>(null);
+  const inertiaRaf = useRef(0);
+  const stopInertia = () => {
+    if (inertiaRaf.current) cancelAnimationFrame(inertiaRaf.current);
+    inertiaRaf.current = 0;
+  };
+  const startInertia = (vx: number, vy: number) => {
+    stopInertia();
+    let last = performance.now();
+    const step = (now: number) => {
+      const sc = scrollRef.current;
+      if (!sc) return;
+      const dt = now - last;
+      last = now;
+      sc.scrollLeft += vx * dt;
+      sc.scrollTop += vy * dt;
+      const decay = Math.pow(0.995, dt);
+      vx *= decay;
+      vy *= decay;
+      if (Math.hypot(vx, vy) > 0.02) inertiaRaf.current = requestAnimationFrame(step);
+      else inertiaRaf.current = 0;
+    };
+    if (Math.hypot(vx, vy) > 0.15) inertiaRaf.current = requestAnimationFrame(step);
+  };
 
   // Reset transient state when mode changes
   useEffect(() => {
@@ -800,6 +1008,7 @@ export function StitchChart({
     setTileFillSelection(new Set());
     setSelRect(null);
     setLive(null);
+    liveRef.current = null;
     if (preserveFloatingOnModeChangeRef.current) {
       preserveFloatingOnModeChangeRef.current = false;
     } else {
@@ -916,12 +1125,14 @@ export function StitchChart({
     for (let y = 0; y < chart.height; y++) {
       const row: string[] = [];
       for (let x = 0; x < chart.width; x++) {
-        row.push(drawPalette[drawPixels[y * chart.width + x]]?.id ?? "");
+        row.push(chart.palette[pixels[y * chart.width + x]]?.id ?? "");
       }
       g.push(row);
     }
     return g;
-  }, [chart.width, chart.height, drawPixels, drawPalette]);
+    // From the committed chart, not the stroke in progress: rebuilding this
+    // on every finger movement made long strokes lag.
+  }, [chart.width, chart.height, pixels, chart.palette]);
 
   const progressStatsValue = useMemo(
     () => (progress ? progressStats(progress, codeGrid) : null),
@@ -936,7 +1147,8 @@ export function StitchChart({
     const counts = new Map<string, number>();
     chart.palette.forEach((p, i) => {
       if (p.id === NOT_STITCHABLE) return;
-      counts.set(p.id, usageFor(chart.usage, i, p.id));
+      const code = threadCodeOf(p);
+      if (code) counts.set(code, (counts.get(code) ?? 0) + usageFor(chart.usage, i, p.id));
     });
     return palette
       .filter((c) => counts.has(c.code))
@@ -967,20 +1179,38 @@ export function StitchChart({
     [paletteLike, existingSymArray, notStitchableIdx],
   );
 
-  useEffect(() => {
+  // The canvas is only as big as the visible window onto the chart and is
+  // redrawn for the current scroll position, so drawing cost and memory stay
+  // the same at any zoom (a full-size canvas at high zoom overran the
+  // iPhone's canvas limit and redrew every stitch on every finger movement).
+  drawRef.current = () => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    const sc = scrollRef.current;
+    if (!canvas || !sc) return;
+    const cellSize = liveCellRef.current ?? BASE_CELL * zoom;
+    const drawPixels = liveRef.current?.pixels ?? (live?.pixels ?? pixels);
     const w = chart.width * cellSize;
     const h = chart.height * cellSize;
-    const dpr = window.devicePixelRatio || 1;
-    canvas.width = w * dpr;
-    canvas.height = h * dpr;
-    canvas.style.width = `${w}px`;
-    canvas.style.height = `${h}px`;
+    const vw = sc.clientWidth, vh = sc.clientHeight;
+    if (!vw || !vh) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 3);
+    const bw = Math.round(vw * dpr), bh = Math.round(vh * dpr);
+    if (canvas.width !== bw || canvas.height !== bh) {
+      canvas.width = bw;
+      canvas.height = bh;
+      canvas.style.width = `${vw}px`;
+      canvas.style.height = `${vh}px`;
+    }
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.scale(dpr, dpr);
+    const sl = sc.scrollLeft, st = sc.scrollTop;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, vw, vh);
+    ctx.translate(-sl, -st);
+    // Only the stitches in view are drawn.
+    const _x0 = Math.max(0, Math.floor(sl / cellSize)), _x1 = Math.min(chart.width, Math.ceil((sl + vw) / cellSize));
+    const _y0 = Math.max(0, Math.floor(st / cellSize)), _y1 = Math.min(chart.height, Math.ceil((st + vh) / cellSize));
     ctx.font = `${Math.floor(cellSize * 0.6)}px ui-sans-serif, system-ui, sans-serif`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
@@ -1014,34 +1244,69 @@ export function StitchChart({
     );
     const _font = `${Math.floor(cellSize * 0.6)}px ui-sans-serif, system-ui, sans-serif`;
     const _boldFont = `800 ${Math.floor(cellSize * 0.66)}px ui-sans-serif, system-ui, sans-serif`;
-    for (let y = 0; y < chart.height; y++) {
-      for (let x = 0; x < chart.width; x++) {
-        const idx = drawPixels[y * chart.width + x];
-        const entry = drawPalette[idx];
-        if (!entry) continue;
-        const rendered = cellRender(viewMode, idx, paletteLike, resolvedSymbols.byIndex, {
-          sentinelIndex: notStitchableIdx >= 0 ? notStitchableIdx : undefined,
-        });
-        if (rendered.blank) continue;
-        if (rendered.fill !== null) {
-          ctx.fillStyle = _nearWhiteDesign.has(idx) ? "#DCDCDC" : rendered.fill;
-          ctx.fillRect(x * cellSize, y * cellSize, cellSize, cellSize);
-        }
-        if (rendered.drawSymbol && rendered.symbol) {
-          if (rendered.fill !== null) {
-            const hex = rendered.fill.replace("#", "");
-            const r = parseInt(hex.slice(0, 2), 16);
-            const g = parseInt(hex.slice(2, 4), 16);
-            const b = parseInt(hex.slice(4, 6), 16);
-            const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-            ctx.fillStyle = luminance > 0.55 ? "#1a1a1a" : "#ffffff";
-          } else {
-            ctx.fillStyle = rendered.symbolInk;
-          }
+    // Per-colour drawing decisions, worked out once rather than per stitch.
+    const _renders = drawPalette.map((_, idx) =>
+      cellRender(viewMode, idx, paletteLike, resolvedSymbols.byIndex, {
+        sentinelIndex: notStitchableIdx >= 0 ? notStitchableIdx : undefined,
+      }),
+    );
+    // Colours: one pixel per stitch in a small bitmap, drawn scaled up with
+    // smoothing off -- the same crisp squares as filling each stitch, at a
+    // fraction of the cost when the whole chart is in view.
+    const _rgb = (hex: string): [number, number, number] => {
+      const v = hex.replace("#", "");
+      return [parseInt(v.slice(0, 2), 16), parseInt(v.slice(2, 4), 16), parseInt(v.slice(4, 6), 16)];
+    };
+    const _rgba = _renders.map((r, idx) => {
+      if (!drawPalette[idx] || r.blank || r.fill === null) return [255, 255, 255, 0];
+      let [cr, cg, cb] = _nearWhiteDesign.has(idx) ? [220, 220, 220] : _rgb(r.fill);
+      if (highlightIdx !== null && idx !== highlightIdx) {
+        // Highlighting one colour: everything else fades back.
+        cr = Math.round(cr * 0.2 + 255 * 0.8); cg = Math.round(cg * 0.2 + 255 * 0.8); cb = Math.round(cb * 0.2 + 255 * 0.8);
+      }
+      return [cr, cg, cb, 255];
+    });
+    let bmp = bitmapRef.current;
+    if (!bmp || bmp.width !== chart.width || bmp.height !== chart.height) {
+      bmp = document.createElement("canvas");
+      bmp.width = chart.width;
+      bmp.height = chart.height;
+      bitmapRef.current = bmp;
+    }
+    const bctx = bmp.getContext("2d")!;
+    const img = bctx.createImageData(chart.width, chart.height);
+    for (let i = 0; i < drawPixels.length; i++) {
+      const c = _rgba[drawPixels[i]] ?? [255, 255, 255, 0];
+      const o = i * 4;
+      img.data[o] = c[0]; img.data[o + 1] = c[1]; img.data[o + 2] = c[2]; img.data[o + 3] = c[3];
+    }
+    bctx.putImageData(img, 0, 0);
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(bmp, _x0, _y0, _x1 - _x0, _y1 - _y0, _x0 * cellSize, _y0 * cellSize, (_x1 - _x0) * cellSize, (_y1 - _y0) * cellSize);
+
+    // Symbols, once stitches are big enough to read them (so only a screen's
+    // worth are ever drawn).
+    if (cellSize >= 8) {
+      const _ink = _renders.map((r) => {
+        if (r.fill === null) return r.symbolInk;
+        const [cr, cg, cb] = _rgb(r.fill);
+        return (0.299 * cr + 0.587 * cg + 0.114 * cb) / 255 > 0.55 ? "#1a1a1a" : "#ffffff";
+      });
+      for (let y = _y0; y < _y1; y++) {
+        for (let x = _x0; x < _x1; x++) {
+          const idx = drawPixels[y * chart.width + x];
+          const entry = drawPalette[idx];
+          if (!entry) continue;
+          const rendered = _renders[idx];
+          if (rendered.blank || !rendered.drawSymbol || !rendered.symbol) continue;
+          if (highlightIdx !== null && idx !== highlightIdx) continue;
+          ctx.fillStyle = _ink[idx];
           const _bg = isBackground(entry);
-          if (_bg) ctx.font = _boldFont;
+          // With colours showing, the background's B is drawn faintly so the
+          // design reads first; in symbols-only view it is full strength.
+          if (_bg) { ctx.font = _boldFont; if (viewMode !== "symbol") ctx.globalAlpha = 0.3; }
           ctx.fillText(rendered.symbol, x * cellSize + cellSize / 2, y * cellSize + cellSize / 2 + 1);
-          if (_bg) ctx.font = _font;
+          if (_bg) { ctx.font = _font; ctx.globalAlpha = 1; }
         }
       }
     }
@@ -1054,8 +1319,8 @@ export function StitchChart({
       ctx.save();
       ctx.lineCap = "round";
       ctx.lineJoin = "round";
-      for (let y = 0; y < chart.height; y++) {
-        for (let x = 0; x < chart.width; x++) {
+      for (let y = _y0; y < _y1; y++) {
+        for (let x = _x0; x < _x1; x++) {
           if (!progress[y]?.[x]) continue;
           if (codeGrid[y]?.[x] === NOT_STITCHABLE) continue;
           const cx0 = x * cellSize;
@@ -1080,35 +1345,23 @@ export function StitchChart({
       ctx.restore();
     }
 
-    // grid
-    ctx.strokeStyle = "rgba(0,0,0,0.15)";
-    ctx.lineWidth = 0.5;
-    for (let x = 0; x <= chart.width; x++) {
+    // Grid: every stitch once stitches are big enough to see, and every
+    // tenth stitch always (one path each, only over the part in view).
+    const _gx0 = _x0 * cellSize, _gx1 = _x1 * cellSize, _gy0 = _y0 * cellSize, _gy1 = _y1 * cellSize;
+    if (cellSize >= 6) {
+      ctx.strokeStyle = "rgba(0,0,0,0.15)";
+      ctx.lineWidth = 0.5;
       ctx.beginPath();
-      ctx.moveTo(x * cellSize + 0.5, 0);
-      ctx.lineTo(x * cellSize + 0.5, h);
-      ctx.stroke();
-    }
-    for (let y = 0; y <= chart.height; y++) {
-      ctx.beginPath();
-      ctx.moveTo(0, y * cellSize + 0.5);
-      ctx.lineTo(w, y * cellSize + 0.5);
+      for (let x = _x0; x <= _x1; x++) { ctx.moveTo(x * cellSize + 0.5, _gy0); ctx.lineTo(x * cellSize + 0.5, _gy1); }
+      for (let y = _y0; y <= _y1; y++) { ctx.moveTo(_gx0, y * cellSize + 0.5); ctx.lineTo(_gx1, y * cellSize + 0.5); }
       ctx.stroke();
     }
     ctx.strokeStyle = "rgba(0,0,0,0.45)";
     ctx.lineWidth = 1;
-    for (let x = 0; x <= chart.width; x += 10) {
-      ctx.beginPath();
-      ctx.moveTo(x * cellSize + 0.5, 0);
-      ctx.lineTo(x * cellSize + 0.5, h);
-      ctx.stroke();
-    }
-    for (let y = 0; y <= chart.height; y += 10) {
-      ctx.beginPath();
-      ctx.moveTo(0, y * cellSize + 0.5);
-      ctx.lineTo(w, y * cellSize + 0.5);
-      ctx.stroke();
-    }
+    ctx.beginPath();
+    for (let x = Math.ceil(_x0 / 10) * 10; x <= _x1; x += 10) { ctx.moveTo(x * cellSize + 0.5, _gy0); ctx.lineTo(x * cellSize + 0.5, _gy1); }
+    for (let y = Math.ceil(_y0 / 10) * 10; y <= _y1; y += 10) { ctx.moveTo(_gx0, y * cellSize + 0.5); ctx.lineTo(_gx1, y * cellSize + 0.5); }
+    ctx.stroke();
 
     // Non-rectangular canvas outline (display only -- not charted into cells).
     if (canvasShape && canvasShape !== "rectangle" && canvasWidthInches && canvasHeightInches) {
@@ -1532,14 +1785,17 @@ export function StitchChart({
         }
       }
     }
-  }, [chart, drawPixels, drawPalette, selection, selRect, mode, cellSize, floating, canvasShape, canvasWidthInches, canvasHeightInches, progress, codeGrid, tileFillSelection, lassoSelection, lassoDragPoints, viewMode, paletteLike, resolvedSymbols, notStitchableIdx, confettiPreview, showGuides, paintHoverCell, brushSize, brushShape, shapeStart, shapeEnd, shapeKind, rectFillMode, shapeThickness, paintColor, placedMotifs, selectedMotifId, motifDrag, motifSentinel, confettiReviewIdx, confettiSkipped]);
+  };
+  useEffect(() => {
+    drawRef.current?.();
+  }, [chart, drawPixels, drawPalette, selection, selRect, mode, cellSize, floating, canvasShape, canvasWidthInches, canvasHeightInches, progress, codeGrid, tileFillSelection, lassoSelection, lassoDragPoints, viewMode, paletteLike, resolvedSymbols, notStitchableIdx, confettiPreview, showGuides, paintHoverCell, brushSize, brushShape, shapeStart, shapeEnd, shapeKind, rectFillMode, shapeThickness, paintColor, placedMotifs, selectedMotifId, motifDrag, motifSentinel, confettiReviewIdx, confettiSkipped, viewportSize, highlightIdx, mirrorPaint]);
 
   const canEdit = !!palette && !!onChange && palette.length > 0;
 
-  const cellFromEvent = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const x = Math.floor((e.clientX - rect.left) / cellSize);
-    const y = Math.floor((e.clientY - rect.top) / cellSize);
+  const cellFromEvent = (e: React.PointerEvent<HTMLElement>) => {
+    const pt = chartPoint(e);
+    const x = Math.floor(pt.x / cellSize);
+    const y = Math.floor(pt.y / cellSize);
     if (x < 0 || y < 0 || x >= chart.width || y >= chart.height) return null;
     return { x, y, idx: y * chart.width + x };
   };
@@ -1560,6 +1816,39 @@ export function StitchChart({
     if (base.pixels[idx] === cIdx && nextPal === base.palette) return base;
     const nextPx = new Uint16Array(base.pixels);
     nextPx[idx] = cIdx;
+    return { pixels: nextPx, palette: nextPal };
+  };
+
+  // Paint many stitches in one copy of the grid (a per-stitch copy made long
+  // strokes lag on larger charts). With mirror on, each stitch's mirror
+  // image across the chart's vertical centre line is painted too.
+  const withMirror = (idxs: number[]): number[] => {
+    if (!mirrorPaint) return idxs;
+    const out = new Set(idxs);
+    for (const i of idxs) {
+      const x = i % chart.width, y = (i / chart.width) | 0;
+      out.add(y * chart.width + (chart.width - 1 - x));
+    }
+    return [...out];
+  };
+  const paintCellsInLive = (
+    base: { pixels: Uint16Array; palette: ChartPaletteEntry[] },
+    idxs: number[],
+    color: ThreadColor,
+    asEntry?: ChartPaletteEntry,
+  ) => {
+    const entryToUse = asEntry ?? threadToEntry(color);
+    let cIdx = base.palette.findIndex((p) => p.id === entryToUse.id);
+    let nextPal = base.palette;
+    if (cIdx < 0) {
+      nextPal = base.palette.slice();
+      nextPal.push(entryToUse);
+      cIdx = nextPal.length - 1;
+    }
+    const todo = withMirror(idxs).filter((i) => base.pixels[i] !== cIdx && chart.palette[pixels[i]]?.id !== NOT_STITCHABLE);
+    if (!todo.length && nextPal === base.palette) return base;
+    const nextPx = new Uint16Array(base.pixels);
+    for (const i of todo) nextPx[i] = cIdx;
     return { pixels: nextPx, palette: nextPal };
   };
 
@@ -1602,17 +1891,18 @@ export function StitchChart({
   };
 
   // ── Pointer handlers ───────────────────────────────────────────────────────
-  const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+  const onPointerDown = (e: React.PointerEvent<HTMLElement>) => {
     // Pinch-zoom tracking happens BEFORE any mode-specific logic, and for
     // EVERY pointer (even when mode === "none", so pinch-zoom works while
     // just viewing the chart too -- the zoom controls themselves aren't
     // gated behind an editing mode either). Record this pointer regardless.
     {
-      const rectEl = e.currentTarget.getBoundingClientRect();
-      activePointersRef.current.set(e.pointerId, {
-        x: e.clientX - rectEl.left,
-        y: e.clientY - rectEl.top,
-      });
+      stopInertia();
+      // A new gesture's first finger: forget any pointer whose "up" was lost
+      // (an interrupted gesture must never leave the chart thinking a finger
+      // is still down).
+      if (e.isPrimary) activePointersRef.current.clear();
+      activePointersRef.current.set(e.pointerId, windowPoint(e));
       if (activePointersRef.current.size === 2) {
         // Second finger just landed -- cancel any single-pointer gesture
         // already in flight so it can't be corrupted by this new pointer,
@@ -1622,14 +1912,26 @@ export function StitchChart({
         paintRef.current.active = false;
         paintRef.current.lastIdx = null;
         setLive(null);
+        liveRef.current = null;
         selectRef.current.active = false;
         floatDragRef.current = null;
         lassoDragRef.current = { active: false, points: [] };
         setLassoDragPoints([]);
+        panRef.current = null;
+        peekRef.current.active = false;
+        setPeekRect(null);
+        setShapeStart(null);
+        setShapeEnd(null);
+        shapeDragRef.current.active = false;
         const pts = Array.from(activePointersRef.current.values());
+        const mid = { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
+        const sc = scrollRef.current!;
         pinchRef.current = {
           initialDist: pointerDistance(pts[0], pts[1]),
           initialZoom: zoom,
+          // The stitch under the fingers stays under them: pinching zooms
+          // about it and moving both fingers pans.
+          anchor: { x: (sc.scrollLeft + mid.x) / cellSize, y: (sc.scrollTop + mid.y) / cellSize },
         };
         try {
           e.currentTarget.setPointerCapture(e.pointerId);
@@ -1650,14 +1952,20 @@ export function StitchChart({
       // no tool selected falls through to native scroll instead of being
       // captured for measuring. Peek-select remains fully available for
       // mouse/pen, where there's no scroll-vs-measure conflict.
-      if (e.pointerType === "touch") return;
+      if (e.pointerType === "touch") {
+        // One finger moves the chart (with a little momentum on release).
+        const wp = windowPoint(e);
+        const sc = scrollRef.current!;
+        panRef.current = { x: wp.x, y: wp.y, left: sc.scrollLeft, top: sc.scrollTop, vx: 0, vy: 0, t: performance.now() };
+        try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* noop */ }
+        return;
+      }
       const peekCell = cellFromEvent(e);
       if (!peekCell) return;
       e.currentTarget.setPointerCapture(e.pointerId);
       peekRef.current = { active: true, r0: peekCell.y, c0: peekCell.x };
       setPeekRect({ r0: peekCell.y, c0: peekCell.x, r1: peekCell.y, c1: peekCell.x });
-      const rectEl = e.currentTarget.getBoundingClientRect();
-      setPeekCursor({ x: e.clientX - rectEl.left, y: e.clientY - rectEl.top });
+      setPeekCursor(chartPoint(e));
       return;
     }
     const cell = cellFromEvent(e);
@@ -1676,12 +1984,36 @@ export function StitchChart({
       return;
     }
     if (mode === "lasso") {
-      const rectEl = e.currentTarget.getBoundingClientRect();
-      const px = (e.clientX - rectEl.left) / cellSize;
-      const py = (e.clientY - rectEl.top) / cellSize;
+      const cpt = chartPoint(e);
+      const px = cpt.x / cellSize;
+      const py = cpt.y / cellSize;
       lassoDragRef.current = { active: true, points: [{ x: px, y: py }] };
       setLassoDragPoints([{ x: px, y: py }]);
       setLassoSelection(new Set());
+      return;
+    }
+    if (mode === "paint" && paintTool === "pick") {
+      // Eyedropper: take the colour of the tapped stitch, then back to the brush.
+      const entry = chart.palette[pixels[cell.idx]];
+      const code = entry ? threadCodeOf(entry) : null;
+      const found = code && palette ? palette.find((c) => c.code === code) : null;
+      if (found) setPaintColor(found);
+      setPaintTool("brush");
+      return;
+    }
+    if (mode === "paint" && paintTool === "fill") {
+      // Fill: every touching stitch of the tapped colour, one undo step.
+      if (!paintColor) return;
+      const notStitchableFill = chart.palette.findIndex((p) => p.id === NOT_STITCHABLE);
+      const region = regionAt(
+        { cells: pixels, width: chart.width, height: chart.height },
+        cell.x, cell.y,
+        notStitchableFill >= 0 ? { sentinel: notStitchableFill } : {},
+      );
+      // Filling the background sets the background's colour: it stays "B".
+      const fillEntry = isBackground(chart.palette[pixels[cell.idx]]) ? backgroundEntry(paintColor) : undefined;
+      const next = paintCellsInLive({ pixels: new Uint16Array(pixels), palette: chart.palette.slice() }, region, paintColor, fillEntry);
+      if (next.pixels !== pixels) commit({ ...chart, ...rebuildChart(chart.width, chart.height, next.palette, next.pixels) });
       return;
     }
     if (mode === "paint") {
@@ -1700,9 +2032,9 @@ export function StitchChart({
         pixels: new Uint16Array(pixels),
         palette: chart.palette.slice(),
       };
-      let next = base;
-      for (const idx of footprintIdxs) next = paintIdxInLive(next, idx, paintColor!);
-      setLive(next);
+      const started = paintCellsInLive(base, footprintIdxs, paintColor!);
+      liveRef.current = started;
+      setLive(started);
       paintRef.current.active = true;
       paintRef.current.lastIdx = cell.idx;
       paintRef.current.startChart = chart;
@@ -1771,9 +2103,9 @@ export function StitchChart({
     }
     if (mode === "select") {
       if (floating) {
-        const rectEl = e.currentTarget.getBoundingClientRect();
-        const px = e.clientX - rectEl.left;
-        const py = e.clientY - rectEl.top;
+        const cpt = chartPoint(e);
+        const px = cpt.x;
+        const py = cpt.y;
         const corner = hitFloatingHandle(floating, px, py);
         if (corner) {
           floatDragRef.current = {
@@ -1800,24 +2132,33 @@ export function StitchChart({
     }
   };
 
-  const onPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+  const onPointerMove = (e: React.PointerEvent<HTMLElement>) => {
     // Pinch in progress: update this pointer's tracked position, rescale
     // zoom from the change in distance, and skip every other kind of
     // handling entirely while 2 fingers are down.
     if (activePointersRef.current.has(e.pointerId)) {
-      const rectEl = e.currentTarget.getBoundingClientRect();
-      activePointersRef.current.set(e.pointerId, {
-        x: e.clientX - rectEl.left,
-        y: e.clientY - rectEl.top,
-      });
+      activePointersRef.current.set(e.pointerId, windowPoint(e));
     }
     if (pinchRef.current && activePointersRef.current.size >= 2) {
       const pts = Array.from(activePointersRef.current.values()).slice(0, 2);
       const dist = pointerDistance(pts[0], pts[1]);
-      const { initialDist, initialZoom } = pinchRef.current;
-      if (initialDist > 0) {
-        setZoom(clampZoom(initialZoom * (dist / initialDist)));
-      }
+      const { initialDist, initialZoom, anchor } = pinchRef.current;
+      const mid = { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
+      if (initialDist > 0) pinchZoomTo(initialZoom * (dist / initialDist), mid, anchor);
+      return;
+    }
+    if (panRef.current) {
+      const wp = windowPoint(e);
+      const sc = scrollRef.current!;
+      const pr = panRef.current;
+      const now = performance.now();
+      const nl = pr.left - (wp.x - pr.x), nt = pr.top - (wp.y - pr.y);
+      const dt = Math.max(1, now - pr.t);
+      pr.vx = 0.8 * ((nl - sc.scrollLeft) / dt) + 0.2 * pr.vx;
+      pr.vy = 0.8 * ((nt - sc.scrollTop) / dt) + 0.2 * pr.vy;
+      pr.t = now;
+      sc.scrollLeft = nl;
+      sc.scrollTop = nt;
       return;
     }
 
@@ -1827,23 +2168,22 @@ export function StitchChart({
       if (!peekRef.current.active) return;
       const peekCell = cellFromEvent(e);
       if (!peekCell) return;
+      setPeekCursor(chartPoint(e));
       setPeekRect({
         r0: peekRef.current.r0,
         c0: peekRef.current.c0,
         r1: peekCell.y,
         c1: peekCell.x,
       });
-      const rectEl = e.currentTarget.getBoundingClientRect();
-      setPeekCursor({ x: e.clientX - rectEl.left, y: e.clientY - rectEl.top });
       return;
     }
     const cell = cellFromEvent(e);
     if (!cell) return;
 
-    if (mode === "paint") {
-      // Track hover position regardless of active-drag state, so the brush
-      // footprint preview follows the pointer even before a stroke starts.
-      setPaintHoverCell({ x: cell.x, y: cell.y });
+    if (mode === "paint" && e.pointerType !== "touch" && !paintRef.current.active) {
+      // Brush footprint preview follows a mouse or pen before a stroke starts
+      // (a finger has no hover); only re-rendered when the stitch changes.
+      setPaintHoverCell((h) => (h && h.x === cell.x && h.y === cell.y ? h : { x: cell.x, y: cell.y }));
     }
 
     if (mode === "background" && bgDragRef.current.active) {
@@ -1858,9 +2198,9 @@ export function StitchChart({
       return;
     }
     if (mode === "lasso" && lassoDragRef.current.active) {
-      const rectEl = e.currentTarget.getBoundingClientRect();
-      const px = (e.clientX - rectEl.left) / cellSize;
-      const py = (e.clientY - rectEl.top) / cellSize;
+      const cpt = chartPoint(e);
+      const px = cpt.x / cellSize;
+      const py = cpt.y / cellSize;
       const pts = lassoDragRef.current.points;
       const last = pts[pts.length - 1];
       // Throttle to avoid an unbounded number of points on a slow drag --
@@ -1890,18 +2230,12 @@ export function StitchChart({
       const tracedCells = brushStroke(lx, ly, cell.x, cell.y, brushSize, chart.width, chart.height, brushShape);
       const traced = tracedCells.map((c) => c.y * chart.width + c.x);
       for (const idx of traced) paintRef.current.touched.add(idx);
-      setPaintStrokeCount(paintRef.current.touched.size);
+      if (paintCountOnly) setPaintStrokeCount(paintRef.current.touched.size);
       paintRef.current.lastIdx = cell.idx;
       if (!paintCountOnly && paintColor) {
-        setLive((cur) => {
-          const base = cur ?? {
-            pixels: new Uint16Array(pixels),
-            palette: chart.palette.slice(),
-          };
-          let next = base;
-          for (const idx of traced) next = paintIdxInLive(next, idx, paintColor);
-          return next;
-        });
+        const base = liveRef.current ?? { pixels: new Uint16Array(pixels), palette: chart.palette.slice() };
+        liveRef.current = paintCellsInLive(base, traced, paintColor);
+        drawRef.current?.();
       }
       return;
     }
@@ -1973,7 +2307,7 @@ export function StitchChart({
     }
   };
 
-  const onPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+  const onPointerUp = (e: React.PointerEvent<HTMLElement>) => {
     try {
       e.currentTarget.releasePointerCapture(e.pointerId);
     } catch {
@@ -1981,11 +2315,18 @@ export function StitchChart({
     }
     activePointersRef.current.delete(e.pointerId);
     if (activePointersRef.current.size < 2) {
+      if (pinchRef.current) endPinchZoom();
       pinchRef.current = null;
       // Deliberately do NOT resume any single-pointer gesture for whichever
       // finger might still be down -- it was already reset when the pinch
       // started, and silently resuming it from wherever it left off risks
       // an unintended paint/select jump. The user just presses again.
+    }
+    if (panRef.current) {
+      const pr = panRef.current;
+      panRef.current = null;
+      if (performance.now() - pr.t < 80) startInertia(pr.vx, pr.vy);
+      return;
     }
     if (mode === "none") {
       // Leave peekRect + its count on screen until the next drag starts.
@@ -2012,7 +2353,9 @@ export function StitchChart({
       }
       // Commit live as a single history entry (vs startChart).
       const start = paintRef.current.startChart;
-      const liveSnap = live;
+      const liveSnap = liveRef.current ?? live;
+      liveRef.current = null;
+      setPaintStrokeCount(paintRef.current.touched.size);
       paintRef.current.startChart = null;
       if (start && liveSnap) {
         const rebuilt: ChartData = {
@@ -2562,10 +2905,19 @@ export function StitchChart({
   // touch should scroll the page like anything else -- only pinch (2 fingers)
   // is special-cased in onPointerDown/onPointerMove regardless of touch-action,
   // so this doesn't affect zoom.
-  const canvasTouchAction = mode === "none" ? "pan-x pan-y" : "none";
+  // Every gesture on the chart is handled here (one finger: the tool, or
+  // moving the chart with no tool; two fingers: move and zoom), so the
+  // browser's own touch handling is off over the chart.
   const canvasCursor =
     mode === "paint" ? "crosshair" : mode === "select" ? "crosshair" : mode === "background" ? "crosshair" : "default";
 
+  keysRef.current = {
+    undo: () => { if (canEdit && past.length) undo(); },
+    redo: () => { if (canEdit && future.length) redo(); },
+    zoomBy: (f) => zoomAt(zoom * f),
+    fit: fitToWindow,
+    esc: () => { setViewOpen(false); setMode(progressOnly ? "progress" : "none"); },
+  };
   const activePanel: PanelId | null = viewOpen ? "view" : mode === "none" ? null : mode;
   const panelTitle =
     activePanel === "view"
@@ -2652,7 +3004,7 @@ export function StitchChart({
       className={
         isWide
           ? "w-[320px] shrink-0 space-y-3 rounded-md border border-border bg-background/60 p-2"
-          : "max-h-[52vh] space-y-3 overflow-y-auto border-t border-border bg-background p-3 shadow-lg"
+          : "max-h-[38vh] space-y-3 overflow-y-auto border-t border-border bg-background p-3 shadow-lg"
       }
     >
       <div className="flex items-center justify-between gap-2">
@@ -2723,6 +3075,27 @@ export function StitchChart({
       {/* Paint controls */}
       {mode === "paint" && canEdit && palette && (
         <div className="flex flex-wrap items-center gap-3 rounded-md border border-border bg-card p-3">
+          <div className="flex w-full gap-1" role="group" aria-label="Paint tool">
+            {([
+              ["brush", "Brush"],
+              ["fill", "Fill area"],
+              ["pick", "Pick colour"],
+            ] as const).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setPaintTool(id)}
+                aria-pressed={paintTool === id}
+                className={`flex-1 rounded border px-2 py-1.5 text-xs ${
+                  paintTool === id
+                    ? "border-primary bg-primary text-primary-foreground"
+                    : "border-border bg-background text-foreground"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
           <span className="text-sm font-medium">Paint colour:</span>
           <div className="flex w-full flex-col gap-2">
             {usedColours.length === 0 ? (
@@ -2796,8 +3169,16 @@ export function StitchChart({
           <span className="text-xs font-medium">
             {paintStrokeCount > 0 ? `${paintStrokeCount} st this stroke` : ""}
           </span>
+          <label className="flex items-center gap-1.5 text-xs">
+            <input type="checkbox" checked={mirrorPaint} onChange={(e) => setMirrorPaint(e.target.checked)} />
+            Mirror left and right
+          </label>
           <span className="text-xs text-muted-foreground">
-            Tap or drag on the chart. One undo reverses the whole stroke.
+            {paintTool === "fill"
+              ? "Tap an area to fill every touching stitch of that colour."
+              : paintTool === "pick"
+                ? "Tap a stitch to paint with its colour."
+                : "Tap or drag with one finger; two fingers move and zoom. One undo reverses the whole stroke."}
           </span>
         </div>
       )}
@@ -3675,8 +4056,8 @@ export function StitchChart({
 
   return (
     <div className={`space-y-6${isWide ? "" : " pb-[180px]"}`} style={isWide ? undefined : { paddingBottom: "calc(180px + env(safe-area-inset-bottom))" }}>
-      {/* Persistent strip: Undo/Redo + Zoom -- always visible, never moves. */}
-      <div className="flex flex-wrap items-center gap-2">
+      {/* Persistent strip: Undo/Redo (desktop; on a phone they sit on the chart). */}
+      <div className={`flex flex-wrap items-center gap-2${isWide ? "" : " hidden"}`}>
         {canEdit && (
           <>
             <button
@@ -3698,43 +4079,25 @@ export function StitchChart({
             <div className="mx-2 h-6 w-px bg-border" />
           </>
         )}
-      {/* Zoom */}
-      <div className="flex items-center gap-2">
-        <span className="text-xs text-muted-foreground">Zoom:</span>
+      {/* Zoom: on the chart itself (top right), with pinch and Ctrl+scroll. */}
+      <span className="text-xs text-muted-foreground">{Math.round(zoom * 100)}%</span>
+      {highlightIdx !== null && chart.palette[highlightIdx] && (
         <button
           type="button"
-          onClick={() => setZoom((z) => Math.max(0.1, +(z - 0.25).toFixed(2)))}
-          className="rounded border border-border bg-card px-2 py-1 text-xs"
-          aria-label="Zoom out"
+          onClick={() => setHighlightIdx(null)}
+          className="flex items-center gap-1.5 rounded border border-primary bg-primary/10 px-2 py-1 text-xs"
         >
-          <ZoomOut size={14} aria-hidden="true" />
+          <span className="h-3 w-3 rounded-sm border border-border" style={{ backgroundColor: chart.palette[highlightIdx].hex }} />
+          Showing {chart.palette[highlightIdx].name} only · Show all
         </button>
-        <span className="w-12 text-center text-xs font-medium">
-          {Math.round(zoom * 100)}%
-        </span>
-        <button
-          type="button"
-          onClick={() => setZoom((z) => Math.min(3, +(z + 0.25).toFixed(2)))}
-          className="rounded border border-border bg-card px-2 py-1 text-xs"
-          aria-label="Zoom in"
-        >
-          <ZoomIn size={14} aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          onClick={() => setZoom(1)}
-          className="rounded border border-border bg-card px-2 py-1 text-xs"
-        >
-          Reset
-        </button>
-      </div>
+      )}
       </div>
 
       {/* Anchored canvas: rail + panel are flex siblings of the canvas, so
           opening or closing a tool panel never shifts the canvas. */}
       {mode === "none" && (
         <p className="text-xs text-muted-foreground">
-          No tool selected — drag on the chart to measure an area.
+          No tool selected. One finger moves the chart, two fingers zoom; with a mouse, drag to measure an area.
         </p>
       )}
 
@@ -3745,24 +4108,55 @@ export function StitchChart({
             {panel}
           </>
         ) : (
-          <div className="fixed inset-x-0 bottom-0 z-40 flex flex-col bg-background" style={{ paddingBottom: "env(safe-area-inset-bottom)" }}>
+          <div ref={bottomBarRef} className="fixed inset-x-0 bottom-0 z-40 flex flex-col bg-background" style={{ paddingBottom: "env(safe-area-inset-bottom)" }}>
             {panel}
             {rail}
           </div>
         )}
         <div className="min-w-0 flex-1">
-      <div className="overflow-auto rounded-md border border-border bg-white p-3">
-        <canvas
-          ref={canvasRef}
+      {/* Window onto the chart: it scrolls over a spacer the chart's full
+          size, and the canvas on top draws whatever is in view. */}
+      <div
+        ref={chartWindowRef}
+        className="relative overflow-hidden rounded-md border border-border bg-white"
+        style={{ height: chartWindowHeight }}
+      >
+        <div
+          ref={scrollRef}
+          className="absolute inset-0 overflow-auto overscroll-contain"
+          onScroll={onViewScroll}
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
           onPointerCancel={onPointerUp}
-          style={{
-            cursor: canvasCursor,
-            touchAction: canvasTouchAction,
-          }}
-        />
+          onContextMenu={(ev) => ev.preventDefault()}
+          style={{ cursor: canvasCursor, touchAction: "none", WebkitUserSelect: "none", userSelect: "none" }}
+        >
+          <div ref={spacerRef} style={{ width: chart.width * cellSize, height: chart.height * cellSize }} />
+        </div>
+        <canvas ref={canvasRef} className="pointer-events-none absolute left-0 top-0" />
+        {/* Always within reach while working: undo, redo, zoom, fit. */}
+        <div className="absolute right-2 top-2 flex gap-1 rounded-md bg-background/85 p-1 shadow-sm backdrop-blur">
+          {canEdit && (
+            <>
+              <button type="button" onClick={undo} disabled={past.length === 0} aria-label="Undo" className="rounded p-2 disabled:opacity-40">
+                <Undo2 size={16} aria-hidden="true" />
+              </button>
+              <button type="button" onClick={redo} disabled={future.length === 0} aria-label="Redo" className="rounded p-2 disabled:opacity-40">
+                <Redo2 size={16} aria-hidden="true" />
+              </button>
+            </>
+          )}
+          <button type="button" onClick={() => zoomAt(zoom / 1.4)} aria-label="Zoom out" className="rounded p-2">
+            <ZoomOut size={16} aria-hidden="true" />
+          </button>
+          <button type="button" onClick={() => zoomAt(zoom * 1.4)} aria-label="Zoom in" className="rounded p-2">
+            <ZoomIn size={16} aria-hidden="true" />
+          </button>
+          <button type="button" onClick={fitToWindow} aria-label="Fit chart to window" className="rounded px-2 text-xs font-medium">
+            Fit
+          </button>
+        </div>
       </div>
         </div>
       </div>
@@ -3846,6 +4240,16 @@ export function StitchChart({
                       className="flex items-center gap-3 rounded border border-border bg-card px-3 py-2"
                     >
                       {rowContent}
+                      <button
+                        type="button"
+                        onClick={() => setHighlightIdx((h) => (h === idx ? null : idx))}
+                        aria-pressed={highlightIdx === idx}
+                        aria-label={`Highlight ${entry.name}`}
+                        title="Show only this colour"
+                        className={`shrink-0 rounded border p-1.5 ${highlightIdx === idx ? "border-primary bg-primary text-primary-foreground" : "border-border bg-background"}`}
+                      >
+                        <Eye size={14} aria-hidden="true" />
+                      </button>
                       {canEdit && palette && mode === "none" && (
                         <SwatchPicker
                           compact
