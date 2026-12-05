@@ -5,11 +5,15 @@
 import type { ChartData } from "@/components/StitchChart";
 import { NOT_STITCHABLE } from "./canvas-shape-mask";
 import { resolveSymbols } from "./symbol-mode";
+import { estimateProjectThreads } from "./thread-calculator-bridge";
+import type { KnownThreadKey, StitchType } from "./thread-calculator";
 
 export interface ChartPdfOptions {
   title: string;
   meshCount: number;
   brandLabel: string;
+  /** The thread and stitch chosen in the shopping list; omit for no quantities. */
+  thread?: { key: KnownThreadKey; stitchType: StitchType };
 }
 
 const PAGE_W = 595.28; // A4 portrait, points
@@ -597,30 +601,79 @@ function chartPages(m: Model, o: ChartPdfOptions): Page[] {
   return pages;
 }
 
+const span = (r: { min: number; max: number }, dp: number) => {
+  const a = r.min.toFixed(dp);
+  const b = r.max.toFixed(dp);
+  return a === b ? a : `${a}-${b}`;
+};
+
+/** Yards and skeins per colour code, from the same sums as the on-screen list. */
+export function threadQuantities(
+  colours: Array<{ code: string; count: number }>,
+  o: Pick<ChartPdfOptions, "meshCount" | "thread">,
+): Map<string, { yards: string; skeins: string }> {
+  const out = new Map<string, { yards: string; skeins: string }>();
+  if (!o.thread) return out;
+  const { lines } = estimateProjectThreads({
+    usage: colours.map((c) => ({ id: c.code, count: c.count })),
+    mesh: o.meshCount,
+    stitchType: o.thread.stitchType,
+    thread: { knownThreadKey: o.thread.key },
+    excludeIds: [NOT_STITCHABLE],
+  });
+  for (const line of lines) {
+    const r = line.result;
+    if (!r) continue;
+    out.set(line.colourId, {
+      yards: span(r.yardsRange, 1),
+      skeins: r.unitsRange ? span(r.unitsRange, 0) : "-",
+    });
+  }
+  return out;
+}
+
 function keyPages(m: Model, o: ChartPdfOptions): Page[] {
   const rows = m.colours.filter((c) => c.count).sort((a, b) => b.count - a.count);
-  const perPage = 36;
+  const perPage = 31;
+  const rowH = 21;
+  const need = threadQuantities(rows, o);
+  const right = { stitches: M + 370, yards: M + 446, skeins: PAGE_W - M };
   const pages: Page[] = [];
   for (let start = 0; start < rows.length; start += perPage) {
     const p = new Page();
     heading(p, o, "thread key", `${o.brandLabel}. Screen and printed colours are a guide only: buy by code.`);
     p.text(M, TOP - 6, "Symbol", 8, { bold: true });
-    p.text(M + 50, TOP - 6, "Colour", 8, { bold: true });
-    p.text(M + 110, TOP - 6, "Code", 8, { bold: true });
-    p.text(M + 180, TOP - 6, "Name", 8, { bold: true });
-    p.text(PAGE_W - M, TOP - 6, "Stitches", 8, { bold: true, align: "right" });
+    p.text(M + 40, TOP - 6, "Colour", 8, { bold: true });
+    p.text(M + 90, TOP - 6, "Code", 8, { bold: true });
+    p.text(M + 140, TOP - 6, "Name", 8, { bold: true });
+    p.text(right.stitches, TOP - 6, "Stitches", 8, { bold: true, align: "right" });
+    if (o.thread) {
+      p.text(right.yards, TOP - 6, "Yards", 8, { bold: true, align: "right" });
+      p.text(right.skeins, TOP - 6, "Skeins", 8, { bold: true, align: "right" });
+      const notes = [
+        `Quantities are estimates for ${o.thread.stitchType} stitch and vary with tension.`,
+        "A range means buy the higher figure. Buy each colour at one time, so the dye lot matches.",
+        ...([...need.keys()].length < rows.length ? ["A dash means no estimate is available: ask your supplier."] : []),
+      ];
+      notes.forEach((t, i) => p.text(M, PAGE_H - 44 + i * 11, t, 8));
+    }
     if (m.pairs.length) p.text(M, 76, "Some shades are very close: label both pots with their symbols before opening them.", 9, { bold: true });
     rows.slice(start, start + perPage).forEach((c, i) => {
-      const y = TOP + 2 + i * 19;
+      const y = TOP + 2 + i * rowH;
       p.text(M + 16, y + 13, c.symbol, 11, { bold: true, align: "centre" });
-      p.rect(M + 50, y + 3, 44, 13, c.rgb);
-      p.text(M + 110, y + 13, c.code, 10);
-      p.text(M + 180, y + 13, c.name, 10);
+      p.rect(M + 40, y + 3, 38, 13, c.rgb);
+      p.text(M + 90, y + 13, c.code, 10);
       const me = m.colours.indexOf(c);
       const alike = m.pairs.filter((q) => q.includes(me)).map(([a, b]) => m.colours[a === me ? b : a].symbol);
-      if (alike.length) p.text(M + 340, y + 13, `Very close to ${alike.slice(0, 4).join("  ")}`, 8, { bold: true });
-      p.text(PAGE_W - M, y + 13, c.count.toLocaleString("en-GB"), 10, { align: "right" });
-      p.line(M, y + 19, PAGE_W - M, y + 19, 0.25, GREY);
+      const name = c.name.length > 32 ? `${c.name.slice(0, 30)}...` : c.name;
+      p.text(M + 140, y + (alike.length ? 10 : 13), name, 9);
+      if (alike.length) p.text(M + 140, y + 18, `Very close to ${alike.slice(0, 4).join("  ")}`, 7, { bold: true });
+      p.text(right.stitches, y + 13, c.count.toLocaleString("en-GB"), 10, { align: "right" });
+      if (o.thread) {
+        p.text(right.yards, y + 13, need.get(c.code)?.yards ?? "-", 10, { align: "right" });
+        p.text(right.skeins, y + 13, need.get(c.code)?.skeins ?? "-", 10, { align: "right" });
+      }
+      p.line(M, y + rowH, PAGE_W - M, y + rowH, 0.25, GREY);
     });
     pages.push(p);
   }

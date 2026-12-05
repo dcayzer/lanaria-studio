@@ -29,7 +29,7 @@ import {
 import { Loader2, RotateCcw, Crop } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { StitchChart, buildBlankChart, type ChartData, type ChartPaletteEntry } from "@/components/StitchChart";
-import { ThreadShoppingList } from "@/components/ThreadShoppingList";
+import { ThreadShoppingList, type ThreadChoice } from "@/components/ThreadShoppingList";
 import { makeLayer, rotateCells, type Layer, type Quarter } from "@/lib/layer-model";
 import { applyLayersToChart } from "@/lib/chart-layer-compositor";
 import { mergeManualEdit } from "@/lib/merge-manual-edit";
@@ -2333,6 +2333,7 @@ function Index() {
 
   const [isBuildingPdf, setIsBuildingPdf] = useState(false);
   const [pdfError, setPdfError] = useState<string | null>(null);
+  const [threadChoice, setThreadChoice] = useState<ThreadChoice | null>(null);
 
   async function handleDownloadPdf() {
     if (!chartData) return;
@@ -2343,7 +2344,10 @@ function Index() {
       const bytes = await buildChartPdf(chartData, {
         title,
         meshCount,
-        brandLabel: threadBrand === "appletons" ? "Appletons Wool" : "DMC Perle Cotton",
+        brandLabel: [threadBrand === "appletons" ? "Appletons Wool" : "DMC Perle Cotton", threadChoice?.label]
+          .filter(Boolean)
+          .join(" "),
+        thread: threadChoice ?? undefined,
       });
       const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: "application/pdf" }));
       const link = document.createElement("a");
@@ -4135,7 +4139,7 @@ function Index() {
                     {isBuildingPdf ? "Preparing PDF…" : "Download chart (PDF)"}
                   </Button>
                   <p className="mt-2 text-xs italic text-muted-foreground">
-                    Actual-size painting template, symbol chart and thread key, on A4.
+                    Actual-size painting template, symbol chart and thread quantities, on A4.
                   </p>
                   {pdfError && <p className="mt-1 text-xs text-destructive">{pdfError}</p>}
                 </div>
@@ -4147,7 +4151,7 @@ function Index() {
                     meshCount={meshCount}
                     threadBrand={threadBrand}
                     stash={stash}
-
+                    onChoiceChange={setThreadChoice}
                   />
                 </div>
               )}
