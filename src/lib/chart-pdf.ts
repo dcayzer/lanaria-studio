@@ -1,0 +1,485 @@
+// Printable chart pack (PDF): cover, actual-size painting template, symbol
+// chart and thread key. Pure logic, no PDF dependency: it only needs lines,
+// rectangles and the built-in Helvetica fonts.
+
+import type { ChartData } from "@/components/StitchChart";
+import { NOT_STITCHABLE } from "./canvas-shape-mask";
+import { resolveSymbols } from "./symbol-mode";
+
+export interface ChartPdfOptions {
+  title: string;
+  meshCount: number;
+  brandLabel: string;
+}
+
+const PAGE_W = 595.28; // A4 portrait, points
+const PAGE_H = 841.89;
+const M = 36; // 12.7 mm, inside the printable area of home printers
+const MM = 72 / 25.4;
+
+// ---------------------------------------------------------------- PDF writer
+
+type Rgb = [number, number, number];
+const BLACK: Rgb = [0, 0, 0];
+const GREY: Rgb = [0.55, 0.55, 0.55];
+
+const n = (v: number) => (Math.round(v * 100) / 100).toString();
+
+/** Standard fonts take single-byte text only. */
+const clean = (s: string) =>
+  s.replace(/[‘’]/g, "'").replace(/[“”]/g, '"')
+    .replace(/[–—]/g, "-").replace(/[^\x20-\x7E\xA0-\xFF]/g, "?");
+
+function textWidth(s: string, size: number): number {
+  let w = 0;
+  for (const ch of s) {
+    if ("ijlI.,:;'|!".includes(ch)) w += 0.26;
+    else if ("ftr()[]/\\ -".includes(ch)) w += 0.33;
+    else if ("mMW@%".includes(ch)) w += 0.87;
+    else if (ch >= "A" && ch <= "Z") w += 0.68;
+    else w += 0.556;
+  }
+  return w * size;
+}
+
+/** Page drawing surface with a top-left origin. */
+class Page {
+  ops: string[] = [];
+  rect(x: number, y: number, w: number, h: number, fill: Rgb) {
+    this.ops.push(`${fill.map(n).join(" ")} rg ${n(x)} ${n(PAGE_H - y - h)} ${n(w)} ${n(h)} re f`);
+  }
+  line(x1: number, y1: number, x2: number, y2: number, width = 0.5, colour: Rgb = BLACK) {
+    this.ops.push(`${colour.map(n).join(" ")} RG ${n(width)} w ${n(x1)} ${n(PAGE_H - y1)} m ${n(x2)} ${n(PAGE_H - y2)} l S`);
+  }
+  text(x: number, y: number, s: string, size = 9, opts: { bold?: boolean; colour?: Rgb; align?: "left" | "centre" | "right" } = {}) {
+    const t = clean(s);
+    const w = textWidth(t, size);
+    const left = opts.align === "centre" ? x - w / 2 : opts.align === "right" ? x - w : x;
+    const esc = t.replace(/[\\()]/g, "\\$&");
+    this.ops.push(`${(opts.colour ?? BLACK).map(n).join(" ")} rg BT /${opts.bold ? "F2" : "F1"} ${n(size)} Tf ${n(left)} ${n(PAGE_H - y)} Td (${esc}) Tj ET`);
+  }
+}
+
+const latin1 = (s: string) => {
+  const out = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i) & 0xff;
+  return out;
+};
+
+async function deflate(data: Uint8Array): Promise<Uint8Array | null> {
+  if (typeof CompressionStream === "undefined") return null;
+  const stream = new Blob([data as BlobPart]).stream().pipeThrough(new CompressionStream("deflate"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+async function writePdf(pages: Page[]): Promise<Uint8Array> {
+  const chunks: Uint8Array[] = [];
+  const offsets: number[] = [];
+  let length = 0;
+  const push = (c: Uint8Array | string) => {
+    const b = typeof c === "string" ? latin1(c) : c;
+    chunks.push(b);
+    length += b.length;
+  };
+  const obj = (id: number, body: string, stream?: Uint8Array) => {
+    offsets[id] = length;
+    push(`${id} 0 obj\n${body}\n`);
+    if (stream) {
+      push("stream\n");
+      push(stream);
+      push("\nendstream\n");
+    }
+    push("endobj\n");
+  };
+
+  push("%PDF-1.4\n");
+  const kids = pages.map((_, i) => `${5 + i * 2} 0 R`).join(" ");
+  obj(1, "<< /Type /Catalog /Pages 2 0 R /ViewerPreferences << /PrintScaling /None >> >>");
+  obj(2, `<< /Type /Pages /Kids [${kids}] /Count ${pages.length} >>`);
+  obj(3, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>");
+  obj(4, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>");
+  for (let i = 0; i < pages.length; i++) {
+    const pageId = 5 + i * 2;
+    obj(pageId, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PAGE_W} ${PAGE_H}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${pageId + 1} 0 R >>`);
+    const raw = latin1(pages[i].ops.join("\n"));
+    const packed = await deflate(raw);
+    const body = packed ?? raw;
+    obj(pageId + 1, `<< /Length ${body.length}${packed ? " /Filter /FlateDecode" : ""} >>`, body);
+  }
+  const count = 5 + pages.length * 2;
+  const xref = length;
+  push(`xref\n0 ${count}\n0000000000 65535 f \n`);
+  for (let id = 1; id < count; id++) push(`${String(offsets[id]).padStart(10, "0")} 00000 n \n`);
+  push(`trailer\n<< /Size ${count} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`);
+
+  const out = new Uint8Array(length);
+  let at = 0;
+  for (const c of chunks) {
+    out.set(c, at);
+    at += c.length;
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- chart model
+
+interface Colour {
+  code: string;
+  name: string;
+  rgb: Rgb;
+  symbol: string;
+  count: number;
+}
+
+interface Model {
+  width: number;
+  height: number;
+  /** Index into colours per stitch, -1 where nothing is stitched. */
+  cells: Int16Array;
+  colours: Colour[];
+}
+
+const hexRgb = (hex: string): Rgb => {
+  const v = parseInt(hex.replace("#", ""), 16);
+  return [((v >> 16) & 255) / 255, ((v >> 8) & 255) / 255, (v & 255) / 255];
+};
+const luminance = ([r, g, b]: Rgb) => 0.299 * r + 0.587 * g + 0.114 * b;
+
+export function buildPdfModel(chart: ChartData): Model {
+  const { width, height, palette } = chart;
+  const sentinel = palette.findIndex((p) => p.id === NOT_STITCHABLE);
+  const existing = palette.map((p, i) => {
+    const s = Array.isArray(chart.symMap) ? chart.symMap[i] : chart.symMap[p.id] ?? chart.symMap[String(i)];
+    // Shapes such as circles and stars cannot be printed in these fonts:
+    // leave them empty so a unique printable symbol is assigned instead.
+    return s && /^[\x21-\x7E]$/.test(s) ? s : "";
+  });
+  const { byIndex } = resolveSymbols(
+    palette.map((p) => ({ code: p.id, name: p.name, hex: p.hex })),
+    existing,
+    { sentinelIndex: sentinel >= 0 ? sentinel : undefined },
+  );
+
+  const colours: Colour[] = [];
+  const byCode = new Map<string, number>();
+  const toColour = palette.map((p, i) => {
+    if (p.id === NOT_STITCHABLE) return -1;
+    let at = byCode.get(p.id);
+    if (at === undefined) {
+      at = colours.length;
+      byCode.set(p.id, at);
+      colours.push({ code: p.id, name: p.name, rgb: hexRgb(p.hex), symbol: byIndex[i], count: 0 });
+    }
+    return at;
+  });
+
+  const cells = new Int16Array(width * height).fill(-1);
+  let k = 0;
+  for (const [idx, len] of chart.pixelsRLE) {
+    for (let j = 0; j < len && k < cells.length; j++, k++) {
+      const c = toColour[idx] ?? -1;
+      cells[k] = c;
+      if (c >= 0) colours[c].count++;
+    }
+  }
+  return { width, height, cells, colours };
+}
+
+/** Steps from each stitch to the nearest edge of its patch of colour. */
+function edgeDepth({ width, height, cells }: Model): Int32Array {
+  const depth = new Int32Array(cells.length).fill(-1);
+  const queue: number[] = [];
+  const near = (i: number) => {
+    const x = i % width;
+    const y = (i / width) | 0;
+    return [x > 0 ? i - 1 : -1, x < width - 1 ? i + 1 : -1, y > 0 ? i - width : -1, y < height - 1 ? i + width : -1];
+  };
+  for (let i = 0; i < cells.length; i++) {
+    if (near(i).some((j) => j < 0 || cells[j] !== cells[i])) {
+      depth[i] = 0;
+      queue.push(i);
+    }
+  }
+  for (let q = 0; q < queue.length; q++) {
+    for (const j of near(queue[q])) {
+      if (j >= 0 && depth[j] < 0) {
+        depth[j] = depth[queue[q]] + 1;
+        queue.push(j);
+      }
+    }
+  }
+  return depth;
+}
+
+/** One label per connected patch of colour, placed in its roomiest part. */
+export function regionLabels(m: Model): Array<{ x: number; y: number; colour: number }> {
+  const { width, height, cells } = m;
+  const seen = new Uint8Array(cells.length);
+  const depth = edgeDepth(m);
+  const labels: Array<{ x: number; y: number; colour: number }> = [];
+  for (let start = 0; start < cells.length; start++) {
+    if (seen[start] || cells[start] < 0) continue;
+    const colour = cells[start];
+    const region = [start];
+    seen[start] = 1;
+    let sx = 0;
+    let sy = 0;
+    for (let q = 0; q < region.length; q++) {
+      const i = region[q];
+      const x = i % width;
+      const y = (i / width) | 0;
+      sx += x;
+      sy += y;
+      for (const j of [x > 0 ? i - 1 : -1, x < width - 1 ? i + 1 : -1, y > 0 ? i - width : -1, y < height - 1 ? i + width : -1]) {
+        if (j >= 0 && !seen[j] && cells[j] === colour) {
+          seen[j] = 1;
+          region.push(j);
+        }
+      }
+    }
+    const cx = sx / region.length;
+    const cy = sy / region.length;
+    let best = region[0];
+    let bestD = Infinity;
+    let deepest = -1;
+    for (const i of region) {
+      const d = ((i % width) - cx) ** 2 + (((i / width) | 0) - cy) ** 2;
+      if (depth[i] > deepest || (depth[i] === deepest && d < bestD)) {
+        deepest = depth[i];
+        bestD = d;
+        best = i;
+      }
+    }
+    labels.push({ x: best % width, y: (best / width) | 0, colour });
+  }
+  return labels;
+}
+
+/** Page windows along one axis; neighbouring pages share `overlap` stitches. */
+export function tiles(total: number, perPage: number, overlap: number): Array<[number, number]> {
+  const out: Array<[number, number]> = [];
+  let start = 0;
+  for (;;) {
+    const end = Math.min(total, start + perPage);
+    out.push([start, end]);
+    if (end >= total) return out;
+    start = end - overlap;
+  }
+}
+
+// ---------------------------------------------------------------- pages
+
+const TOP = 92; // grid starts below the page heading
+const BOTTOM = 56;
+
+const size = (inches: number) => `${(inches * 2.54).toFixed(1)} cm (${inches.toFixed(1)} in)`;
+
+function coverPage(m: Model, o: ChartPdfOptions, contents: string[]): Page {
+  const p = new Page();
+  const w = m.width / o.meshCount;
+  const h = m.height / o.meshCount;
+  p.text(M, 54, "LANARIA STUDIO", 10, { colour: GREY });
+  p.text(M, 80, o.title, 22, { bold: true });
+  const facts = [
+    `Stitches: ${m.width} wide x ${m.height} high`,
+    `Canvas: ${o.meshCount} mesh`,
+    `Finished design: ${size(w)} x ${size(h)}`,
+    `Cut canvas at least: ${size(w + 4)} x ${size(h + 4)}`,
+    `Thread: ${o.brandLabel}, ${m.colours.filter((c) => c.count).length} colours`,
+  ];
+  facts.forEach((f, i) => p.text(M, 108 + i * 15, f, 10));
+
+  const boxW = PAGE_W - 2 * M;
+  const boxH = 380;
+  const cell = Math.min(boxW / m.width, boxH / m.height);
+  const left = (PAGE_W - cell * m.width) / 2;
+  const top = 192;
+  for (let y = 0; y < m.height; y++) {
+    for (let x = 0; x < m.width; ) {
+      const c = m.cells[y * m.width + x];
+      let run = 1;
+      while (x + run < m.width && m.cells[y * m.width + x + run] === c) run++;
+      if (c >= 0) p.rect(left + x * cell, top + y * cell, run * cell + 0.15, cell + 0.15, m.colours[c].rgb);
+      x += run;
+    }
+  }
+
+  let ty = 604;
+  const section = (heading: string, lines: string[]) => {
+    p.text(M, ty, heading, 11, { bold: true });
+    ty += 15;
+    for (const l of lines) {
+      p.text(M, ty, l, 9);
+      ty += 12.5;
+    }
+    ty += 6;
+  };
+  section("In this pack", contents);
+  section("To paint your own canvas", [
+    "1. Print the template pages at 100% (Actual size), never 'Fit to page'. Check the 50 mm line.",
+    "2. Join the pages, then tape the canvas on top, threads square to the template lines.",
+    "3. Check ten stitches against ten squares before you start.",
+    "4. Use acrylic or fabric paint that is waterproof once dry. Keep it thin so holes stay open.",
+    "5. Leave to dry completely before stitching.",
+  ]);
+  section("To stitch from the chart", ["Count from the chart onto blank canvas. Heavy gridlines mark every ten stitches."]);
+  return p;
+}
+
+function heading(p: Page, o: ChartPdfOptions, name: string, detail: string) {
+  p.text(M, 48, `${o.title} - ${name}`, 12, { bold: true });
+  p.text(M, 63, detail, 9, { colour: GREY });
+}
+
+function templatePages(m: Model, o: ChartPdfOptions): Page[] {
+  const cell = 72 / o.meshCount; // actual size
+  const perX = Math.floor((PAGE_W - 2 * M) / cell);
+  const perY = Math.floor((PAGE_H - TOP - BOTTOM) / cell);
+  const overlap = 5;
+  const xs = tiles(m.width, perX, overlap);
+  const ys = tiles(m.height, perY, overlap);
+  const labels = regionLabels(m);
+  const font = Math.min(7, cell * 0.85);
+  const pages: Page[] = [];
+  const at = (x: number, y: number) => (x < 0 || y < 0 || x >= m.width || y >= m.height ? -1 : m.cells[y * m.width + x]);
+
+  ys.forEach(([y0, y1], row) => {
+    xs.forEach(([x0, x1], col) => {
+      const p = new Page();
+      const left = (PAGE_W - (x1 - x0) * cell) / 2;
+      const px = (x: number) => left + (x - x0) * cell;
+      const py = (y: number) => TOP + (y - y0) * cell;
+      heading(p, o, "painting template (actual size)",
+        `Page ${pages.length + 1} of ${xs.length * ys.length}: column ${col + 1}, row ${row + 1}. Columns ${x0 + 1}-${x1}, rows ${y0 + 1}-${y1}.` +
+        (xs.length * ys.length > 1 ? " Grey bands repeat on the next page: overlap them." : ""));
+
+      // Overlap bands.
+      const band: Rgb = [0.92, 0.92, 0.92];
+      const bw = overlap * cell;
+      if (col > 0) p.rect(px(x0), py(y0), bw, py(y1) - py(y0), band);
+      if (col < xs.length - 1) p.rect(px(x1) - bw, py(y0), bw, py(y1) - py(y0), band);
+      if (row > 0) p.rect(px(x0), py(y0), px(x1) - px(x0), bw, band);
+      if (row < ys.length - 1) p.rect(px(x0), py(y1) - bw, px(x1) - px(x0), bw, band);
+
+      // Boundaries between colours.
+      for (let y = y0; y <= y1; y++) {
+        for (let x = x0; x < x1; ) {
+          let run = 0;
+          while (x + run < x1 && at(x + run, y - 1) !== at(x + run, y)) run++;
+          if (run) p.line(px(x), py(y), px(x + run), py(y), 0.5);
+          x += run || 1;
+        }
+      }
+      for (let x = x0; x <= x1; x++) {
+        for (let y = y0; y < y1; ) {
+          let run = 0;
+          while (y + run < y1 && at(x - 1, y + run) !== at(x, y + run)) run++;
+          if (run) p.line(px(x), py(y), px(x), py(y + run), 0.5);
+          y += run || 1;
+        }
+      }
+      for (const l of labels) {
+        if (l.x < x0 || l.x >= x1 || l.y < y0 || l.y >= y1) continue;
+        p.text(px(l.x) + cell / 2, py(l.y) + cell / 2 + font * 0.35, m.colours[l.colour].symbol, font, { align: "centre" });
+      }
+
+      // Corner marks and scale check.
+      for (const [cx, cy] of [[px(x0), py(y0)], [px(x1), py(y0)], [px(x0), py(y1)], [px(x1), py(y1)]]) {
+        p.line(cx - 8, cy, cx + 8, cy, 0.4, GREY);
+        p.line(cx, cy - 8, cx, cy + 8, 0.4, GREY);
+      }
+      const sy = PAGE_H - 30;
+      p.line(M, sy, M + 50 * MM, sy, 1);
+      p.line(M, sy - 4, M, sy + 4, 1);
+      p.line(M + 50 * MM, sy - 4, M + 50 * MM, sy + 4, 1);
+      p.text(M + 50 * MM + 8, sy + 3, "This line must measure exactly 50 mm.", 8);
+      pages.push(p);
+    });
+  });
+  return pages;
+}
+
+function chartPages(m: Model, o: ChartPdfOptions): Page[] {
+  const cell = 8;
+  const gutter = 18;
+  const perX = Math.floor((PAGE_W - 2 * M - gutter) / cell / 10) * 10;
+  const perY = Math.floor((PAGE_H - TOP - BOTTOM) / cell / 10) * 10;
+  const xs = tiles(m.width, perX, 0);
+  const ys = tiles(m.height, perY, 0);
+  const pages: Page[] = [];
+  const thin: Rgb = [0.62, 0.62, 0.62];
+
+  ys.forEach(([y0, y1], row) => {
+    xs.forEach(([x0, x1], col) => {
+      const p = new Page();
+      const left = M + gutter;
+      const px = (x: number) => left + (x - x0) * cell;
+      const py = (y: number) => TOP + (y - y0) * cell;
+      heading(p, o, "symbol chart",
+        `Page ${pages.length + 1} of ${xs.length * ys.length}: column ${col + 1}, row ${row + 1}. Stitches ${x0 + 1}-${x1} across, ${y0 + 1}-${y1} down.`);
+      for (let y = y0; y < y1; y++) {
+        for (let x = x0; x < x1; x++) {
+          const c = m.cells[y * m.width + x];
+          if (c < 0) continue;
+          const col_ = m.colours[c];
+          p.rect(px(x), py(y), cell, cell, col_.rgb);
+          p.text(px(x) + cell / 2, py(y) + cell / 2 + 2.1, col_.symbol, 6, {
+            bold: true, align: "centre", colour: luminance(col_.rgb) > 0.5 ? BLACK : [1, 1, 1],
+          });
+        }
+      }
+      for (let x = x0; x <= x1; x++) {
+        const heavy = x % 10 === 0 || x === m.width;
+        p.line(px(x), py(y0), px(x), py(y1), heavy ? 1 : 0.25, heavy ? BLACK : thin);
+        if (x > x0 && x % 10 === 0) p.text(px(x), TOP - 4, String(x), 7, { align: "centre" });
+      }
+      for (let y = y0; y <= y1; y++) {
+        const heavy = y % 10 === 0 || y === m.height;
+        p.line(px(x0), py(y), px(x1), py(y), heavy ? 1 : 0.25, heavy ? BLACK : thin);
+        if (y > y0 && y % 10 === 0) p.text(left - 4, py(y) + 2.5, String(y), 7, { align: "right" });
+      }
+      pages.push(p);
+    });
+  });
+  return pages;
+}
+
+function keyPages(m: Model, o: ChartPdfOptions): Page[] {
+  const rows = m.colours.filter((c) => c.count).sort((a, b) => b.count - a.count);
+  const perPage = 36;
+  const pages: Page[] = [];
+  for (let start = 0; start < rows.length; start += perPage) {
+    const p = new Page();
+    heading(p, o, "thread key", `${o.brandLabel}. Screen and printed colours are a guide only: buy by code.`);
+    p.text(M, TOP - 6, "Symbol", 8, { bold: true });
+    p.text(M + 50, TOP - 6, "Colour", 8, { bold: true });
+    p.text(M + 110, TOP - 6, "Code", 8, { bold: true });
+    p.text(M + 180, TOP - 6, "Name", 8, { bold: true });
+    p.text(PAGE_W - M, TOP - 6, "Stitches", 8, { bold: true, align: "right" });
+    rows.slice(start, start + perPage).forEach((c, i) => {
+      const y = TOP + i * 19;
+      p.text(M + 16, y + 13, c.symbol, 11, { bold: true, align: "centre" });
+      p.rect(M + 50, y + 3, 44, 13, c.rgb);
+      p.text(M + 110, y + 13, c.code, 10);
+      p.text(M + 180, y + 13, c.name, 10);
+      p.text(PAGE_W - M, y + 13, c.count.toLocaleString("en-GB"), 10, { align: "right" });
+      p.line(M, y + 19, PAGE_W - M, y + 19, 0.25, GREY);
+    });
+    pages.push(p);
+  }
+  return pages;
+}
+
+export async function buildChartPdf(chart: ChartData, o: ChartPdfOptions): Promise<Uint8Array> {
+  const m = buildPdfModel(chart);
+  const template = templatePages(m, o);
+  const symbols = chartPages(m, o);
+  const key = keyPages(m, o);
+  const count = (k: number) => `${k} page${k === 1 ? "" : "s"}`;
+  const cover = coverPage(m, o, [
+    `Painting template, actual size: ${count(template.length)}`,
+    `Symbol chart: ${count(symbols.length)}`,
+    `Thread key: ${count(key.length)}`,
+  ]);
+  return writePdf([cover, ...template, ...symbols, ...key]);
+}

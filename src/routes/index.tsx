@@ -55,6 +55,7 @@ import { buildBrickSlotPrompt, type BrickPatternMode, type BrickSlotKind, type B
 import { drawBrickComposition, type BrickSlotImages } from "@/lib/brick-compose";
 import { chartToCodeGrid, codeGridToChart } from "@/lib/chart-layer-compositor";
 import { useAuth } from "@/lib/auth-context";
+import { buildChartPdf } from "@/lib/chart-pdf";
 import { AuthModal } from "@/components/AuthModal";
 import { MyDesignsDialog, type DesignSummary } from "@/components/MyDesignsDialog";
 import { MotifLibraryDialog } from "@/components/MotifLibraryDialog";
@@ -2330,6 +2331,36 @@ function Index() {
     }
   };
 
+  const [isBuildingPdf, setIsBuildingPdf] = useState(false);
+  const [pdfError, setPdfError] = useState<string | null>(null);
+
+  async function handleDownloadPdf() {
+    if (!chartData) return;
+    setIsBuildingPdf(true);
+    setPdfError(null);
+    try {
+      const title = currentDesignName || "Needlepoint chart";
+      const bytes = await buildChartPdf(chartData, {
+        title,
+        meshCount,
+        brandLabel: threadBrand === "appletons" ? "Appletons Wool" : "DMC Perle Cotton",
+      });
+      const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: "application/pdf" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `${title.replace(/[^\p{L}\p{N} _-]+/gu, "").trim() || "chart"}.pdf`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (err) {
+      console.error("chart PDF failed", err);
+      setPdfError("The PDF could not be created. Please try again.");
+    } finally {
+      setIsBuildingPdf(false);
+    }
+  }
+
   const widthNum = parseFloat(finishedWidth) || 0;
   const heightNum = parseFloat(finishedHeight) || 0;
   const stitchGridWidth = Math.round(canvasDims.width * meshCount);
@@ -4092,6 +4123,22 @@ function Index() {
                   onAddMotifFromLibrary={handleOpenMotifLibrary}
                 />
 
+              )}
+              {chartData && !isCharting && (
+                <div className="mx-auto mt-6 max-w-5xl">
+                  <Button
+                    onClick={handleDownloadPdf}
+                    disabled={isBuildingPdf}
+                    variant="outline"
+                    className="border-primary/40 text-primary hover:bg-primary/10"
+                  >
+                    {isBuildingPdf ? "Preparing PDF…" : "Download chart (PDF)"}
+                  </Button>
+                  <p className="mt-2 text-xs italic text-muted-foreground">
+                    Actual-size painting template, symbol chart and thread key, on A4.
+                  </p>
+                  {pdfError && <p className="mt-1 text-xs text-destructive">{pdfError}</p>}
+                </div>
               )}
               {chartData && (
                 <div className="mx-auto mt-6 max-w-5xl">
