@@ -36,12 +36,11 @@ const WHOLE = "Full-length view of the entire subject from top to bottom, with s
 const CROWN = "(?:crown|coronet|tiara|diadem|circlet)s?";
 const GAP = "(?:(?!(?:with|and|wearing)\\b)[\\w-]+ )";
 const OWNER = "(?:its|his|her|their|the)";
-const CROWN_OFF_HEAD = new RegExp(
-  `\\b${CROWN}(?= ${GAP}{0,3}?(?:on|around|round|upon|over|under|to|about) ${OWNER} (?:neck|tail|back|paws?|legs?|ears?|nose|shoulders?|feet|foot)\\b)` +
-    `|(?<=\\b(?:holding|holds|carrying|carries) (?:a|an|the|its|his|her|their) ${GAP}{0,2})${CROWN}\\b`,
+// Only the placement is reworded; the object is never described.
+const CROWN_ON_NECK = new RegExp(
+  `\\b(${CROWN}) (?:worn )?(?:on|upon|around|round|about) (${OWNER}) neck\\b`,
   "gi",
 );
-const CROWN_SHAPE = "band with a row of tall upright points";
 const BOW_ON_TAIL = new RegExp(
   `\\b((?:bow|ribbon)s? ${GAP}{0,2}?)(?:tied )?(?:on|upon|around|round|to) (${OWNER}) tail\\b`,
   "gi",
@@ -100,9 +99,9 @@ function reply(body: unknown, status = 200): Response {
 /** Returns undefined (keep the user's words) unless one of the fixed rules applies. */
 function placeObjects(words: string): string | undefined {
   const bare: string[] = [];
-  let out = words.replace(CROWN_OFF_HEAD, CROWN_SHAPE);
+  let out = words.replace(CROWN_ON_NECK, "$1 worn around $2 neck");
   // Do not ask for a bare head or neck if the user puts something there.
-  if (out !== words && !/\b(head|hat|bonnet|helmet)\b/i.test(words)) bare.push("head bare");
+  if (words.search(CROWN_ON_NECK) >= 0 && !/\b(head|hat|bonnet|helmet)\b/i.test(words)) bare.push("head bare");
   const bow = out.search(BOW_ON_TAIL) >= 0;
   out = out.replace(BOW_ON_TAIL, "$1tied around $2 tail");
   if (bow && !/\b(neck|collar|scarf|necklace)\b/i.test(words)) bare.push("neck bare");
