@@ -174,8 +174,5 @@ export function applyLayersToChart(
   const brandEntryByCode = new Map<string, ChartPaletteEntry>();
   for (const t of brandPalette) brandEntryByCode.set(t.code, threadToEntry(t));
 
-  return codeGridToChart(
-    grid,
-    (code) => baseEntryByCode.get(code) ?? brandEntryByCode.get(code),
-  );
+  return codeGridToChart(grid, (code) => baseEntryByCode.get(code) ?? brandEntryByCode.get(code));
 }

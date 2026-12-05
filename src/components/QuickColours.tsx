@@ -20,7 +20,9 @@ export interface ColourChip {
 
 function inkFor(hex: string): string {
   const v = hex.replace("#", "");
-  const r = parseInt(v.slice(0, 2), 16), g = parseInt(v.slice(2, 4), 16), b = parseInt(v.slice(4, 6), 16);
+  const r = parseInt(v.slice(0, 2), 16),
+    g = parseInt(v.slice(2, 4), 16),
+    b = parseInt(v.slice(4, 6), 16);
   return (0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.55 ? "#1a1a1a" : "#ffffff";
 }
 
@@ -55,7 +57,11 @@ export function QuickColours({
         aria-label={label}
         aria-pressed={sel}
         className={`flex h-9 w-9 shrink-0 items-center justify-center rounded border font-mono text-sm ${
-          sel ? "border-primary ring-2 ring-primary ring-offset-1" : c.background ? "border-foreground" : "border-border"
+          sel
+            ? "border-primary ring-2 ring-primary ring-offset-1"
+            : c.background
+              ? "border-foreground"
+              : "border-border"
         } ${c.background ? "font-extrabold" : "font-semibold"}`}
         style={{ backgroundColor: c.colour.hex, color: inkFor(c.colour.hex) }}
       >
@@ -71,16 +77,27 @@ export function QuickColours({
         </div>
       )}
       {extra.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Recently used">
+        <div
+          className="flex flex-wrap items-center gap-1.5"
+          role="group"
+          aria-label="Recently used"
+        >
           <span className="text-[11px] text-muted-foreground">Recent:</span>
           {extra.map((c) => chip({ colour: c }))}
         </div>
       )}
       <div className="flex items-center gap-2">
-        <SwatchPicker palette={palette} value={value && !onChart.has(value.code) ? value : null} onChange={onChange} triggerLabel={moreLabel} />
+        <SwatchPicker
+          palette={palette}
+          value={value && !onChart.has(value.code) ? value : null}
+          onChange={onChange}
+          triggerLabel={moreLabel}
+        />
         {value && (
           <span className="truncate text-xs text-muted-foreground">
-            {value.code === "BG" || value.code.startsWith("BG:") ? value.name : `${value.name} · ${value.code}`}
+            {value.code === "BG" || value.code.startsWith("BG:")
+              ? value.name
+              : `${value.name} · ${value.code}`}
           </span>
         )}
       </div>

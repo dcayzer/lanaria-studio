@@ -48,7 +48,12 @@ export function backgroundEntry(thread: ThreadColor): ChartPaletteEntry {
 
 /** Background with no colour chosen, shown in `suggestedHex`. */
 export function unchosenBackgroundEntry(suggestedHex: string): ChartPaletteEntry {
-  return { id: BACKGROUND_CODE, name: "Background (your choice)", family: "Background", hex: suggestedHex };
+  return {
+    id: BACKGROUND_CODE,
+    name: "Background (your choice)",
+    family: "Background",
+    hex: suggestedHex,
+  };
 }
 
 /** How a background entry is labelled in keys and lists. */

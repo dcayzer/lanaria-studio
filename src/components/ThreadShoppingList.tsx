@@ -35,22 +35,37 @@ export interface ThreadChoice {
   label: string;
 }
 
-
 /**
  * Appletons colour numbers are the SAME whether you buy crewel or tapestry
  * wool, and DMC perle colours are the same across sizes 3 and 5 -- only the
  * thickness differs, and the right thickness is decided by canvas mesh. So
  * the brand picks the colour range; this picks the physical product.
  */
-interface ThreadVariant { key: KnownThreadKey; label: string; note: string }
+interface ThreadVariant {
+  key: KnownThreadKey;
+  label: string;
+  note: string;
+}
 
 const BRAND_VARIANTS: Record<string, ThreadVariant[]> = {
   appletons: [
-    { key: "appletons-tapestry", label: "Tapestry", note: "Thicker 4-ply, one strand. Best on 10-12 mesh." },
-    { key: "appletons-crewel", label: "Crewel", note: "Finer 2-ply, several strands together. Best on 13-18 mesh." },
+    {
+      key: "appletons-tapestry",
+      label: "Tapestry",
+      note: "Thicker 4-ply, one strand. Best on 10-12 mesh.",
+    },
+    {
+      key: "appletons-crewel",
+      label: "Crewel",
+      note: "Finer 2-ply, several strands together. Best on 13-18 mesh.",
+    },
   ],
   dmc: [
-    { key: "dmc-perle-3", label: "No. 3", note: "The heavier perle, for coarser canvas (about 12-14 mesh)." },
+    {
+      key: "dmc-perle-3",
+      label: "No. 3",
+      note: "The heavier perle, for coarser canvas (about 12-14 mesh).",
+    },
     { key: "dmc-perle-5", label: "No. 5", note: "The finer perle, for 16-18 mesh." },
   ],
 };
@@ -76,7 +91,12 @@ function normaliseChartUsage(chart: ChartData): number[] {
 /** One line per thread to buy. The background (B) is its own line until a
  *  colour is chosen; once it has one, it joins any design colour in the same
  *  thread, so that thread is bought once. */
-interface BuyGroup { key: string; entry: ChartPaletteEntry; count: number; background: "none" | "unchosen" | "included" }
+interface BuyGroup {
+  key: string;
+  entry: ChartPaletteEntry;
+  count: number;
+  background: "none" | "unchosen" | "included";
+}
 function buyGroups(chart: ChartData): BuyGroup[] {
   const usage = normaliseChartUsage(chart);
   const groups = new Map<string, BuyGroup>();
@@ -86,7 +106,12 @@ function buyGroups(chart: ChartData): BuyGroup[] {
     const bg = isBackground(entry);
     const g = groups.get(key);
     if (!g) {
-      groups.set(key, { key, entry, count: usage[i], background: bg ? (code ? "included" : "unchosen") : "none" });
+      groups.set(key, {
+        key,
+        entry,
+        count: usage[i],
+        background: bg ? (code ? "included" : "unchosen") : "none",
+      });
     } else {
       g.count += usage[i];
       if (bg) g.background = "included";
@@ -100,7 +125,13 @@ function fmt(n: number, dp = 1): string {
   return n.toFixed(dp);
 }
 
-export function ThreadShoppingList({ chart, meshCount, threadBrand, stash = [], onChoiceChange }: Props) {
+export function ThreadShoppingList({
+  chart,
+  meshCount,
+  threadBrand,
+  stash = [],
+  onChoiceChange,
+}: Props) {
   const [stitchType, setStitchType] = useState<StitchType>("basketweave");
   /** null means "follow the mesh"; set only when the user overrides. */
   const [variantOverride, setVariantOverride] = useState<KnownThreadKey | null>(null);
@@ -109,13 +140,17 @@ export function ThreadShoppingList({ chart, meshCount, threadBrand, stash = [], 
   // An override from a previously-selected brand must not leak across, so it
   // only counts if it belongs to the brand currently chosen.
   const overrideValid = variantOverride != null && variants.some((v) => v.key === variantOverride);
-  const knownThreadKey = overrideValid ? variantOverride : defaultVariantFor(threadBrand, meshCount);
+  const knownThreadKey = overrideValid
+    ? variantOverride
+    : defaultVariantFor(threadBrand, meshCount);
   const activeVariant = variants.find((v) => v.key === knownThreadKey) ?? null;
 
   const variantLabel = activeVariant?.label;
   useEffect(() => {
     onChoiceChange?.(
-      knownThreadKey && variantLabel ? { key: knownThreadKey, stitchType, label: variantLabel } : null,
+      knownThreadKey && variantLabel
+        ? { key: knownThreadKey, stitchType, label: variantLabel }
+        : null,
     );
   }, [knownThreadKey, stitchType, variantLabel, onChoiceChange]);
 
@@ -223,7 +258,7 @@ export function ThreadShoppingList({ chart, meshCount, threadBrand, stash = [], 
           const displayName = unchosenBg
             ? "Background: choose a colour"
             : isBackground(entry)
-              ? entry?.name ?? line.colourId
+              ? (entry?.name ?? line.colourId)
               : `${entry?.name ?? line.colourId}${group?.background === "included" ? " (incl. background)" : ""}`;
           const code = unchosenBg ? "B" : line.colourId;
 
@@ -236,12 +271,9 @@ export function ThreadShoppingList({ chart, meshCount, threadBrand, stash = [], 
                 />
                 <div className="min-w-0 flex-1">
                   <div className="font-medium">
-                    {displayName}{" "}
-                    <span className="text-xs text-muted-foreground">({code})</span>
+                    {displayName} <span className="text-xs text-muted-foreground">({code})</span>
                   </div>
-                  <div className="text-xs text-amber-700">
-                    Couldn't estimate: {line.error}
-                  </div>
+                  <div className="text-xs text-amber-700">Couldn't estimate: {line.error}</div>
                 </div>
               </li>
             );
@@ -271,8 +303,7 @@ export function ThreadShoppingList({ chart, meshCount, threadBrand, stash = [], 
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-baseline justify-between gap-x-3">
                   <div className="font-medium">
-                    {displayName}{" "}
-                    <span className="text-xs text-muted-foreground">({code})</span>
+                    {displayName} <span className="text-xs text-muted-foreground">({code})</span>
                   </div>
                   <div className="text-xs text-muted-foreground">
                     {line.cellCount.toLocaleString()} stitches
@@ -282,13 +313,17 @@ export function ThreadShoppingList({ chart, meshCount, threadBrand, stash = [], 
                   {yardsText} · {unitsText}
                 </div>
                 {r.orderBlurb && (
-                  <p className="mt-1 text-xs italic text-muted-foreground">
-                    {r.orderBlurb}
-                  </p>
+                  <p className="mt-1 text-xs italic text-muted-foreground">{r.orderBlurb}</p>
                 )}
                 {(() => {
                   if (!threadBrand) return null;
-                  if (unchosenBg) return <p className="mt-1 text-xs text-muted-foreground">Pick the background colour in the colour key; the amount needed is the same whatever colour you choose.</p>;
+                  if (unchosenBg)
+                    return (
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        Pick the background colour in the colour key; the amount needed is the same
+                        whatever colour you choose.
+                      </p>
+                    );
                   const s = suggestFromStash(threadBrand, code, stash);
                   if (!s) return null;
                   if (s.exact) {
@@ -308,7 +343,6 @@ export function ThreadShoppingList({ chart, meshCount, threadBrand, stash = [], 
                   );
                 })()}
               </div>
-
             </li>
           );
         })}
@@ -317,12 +351,11 @@ export function ThreadShoppingList({ chart, meshCount, threadBrand, stash = [], 
       {summary && (
         <div className="mt-3 border-t border-border pt-3 text-sm">
           <div>
-            Total yardage:{" "}
-            <span className="font-semibold">{fmt(summary.totalYards)} yd</span>
+            Total yardage: <span className="font-semibold">{fmt(summary.totalYards)} yd</span>
           </div>
           <p className="mt-1 text-xs text-muted-foreground">
-            Skeins are bought per colour — a summed total across colours isn't
-            meaningful, so buy the per-colour amount shown above.
+            Skeins are bought per colour — a summed total across colours isn't meaningful, so buy
+            the per-colour amount shown above.
           </p>
         </div>
       )}

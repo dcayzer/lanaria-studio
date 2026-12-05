@@ -55,10 +55,70 @@ export interface SymbolOptions {
 // readable at small size. Grows into punctuation/symbols only after letters
 // and clear digits are exhausted.
 export const DEFAULT_GLYPH_POOL: string[] = [
-  "A","C","D","E","F","G","H","J","K","L","M","N","P","Q","R","S","T","U","V","W","X","Y","Z",
-  "2","3","4","5","6","7","9",
-  "a","b","c","d","e","f","g","h","k","m","n","p","q","r","s","t","u","w","y",
-  "+","=","/","\\","#","%","&","@","*","<",">","~","^","!","?",
+  "A",
+  "C",
+  "D",
+  "E",
+  "F",
+  "G",
+  "H",
+  "J",
+  "K",
+  "L",
+  "M",
+  "N",
+  "P",
+  "Q",
+  "R",
+  "S",
+  "T",
+  "U",
+  "V",
+  "W",
+  "X",
+  "Y",
+  "Z",
+  "2",
+  "3",
+  "4",
+  "5",
+  "6",
+  "7",
+  "9",
+  "a",
+  "b",
+  "c",
+  "d",
+  "e",
+  "f",
+  "g",
+  "h",
+  "k",
+  "m",
+  "n",
+  "p",
+  "q",
+  "r",
+  "s",
+  "t",
+  "u",
+  "w",
+  "y",
+  "+",
+  "=",
+  "/",
+  "\\",
+  "#",
+  "%",
+  "&",
+  "@",
+  "*",
+  "<",
+  ">",
+  "~",
+  "^",
+  "!",
+  "?",
 ];
 
 export interface ResolvedSymbols {
@@ -91,7 +151,10 @@ export function resolveSymbols(
   // the first occurrence when two colours claim the same glyph.
   // "B" belongs to the background entry alone (see background.ts).
   for (let i = 0; i < palette.length; i++) {
-    if (isBackground({ id: palette[i]?.code ?? "" })) { byIndex[i] = BACKGROUND_SYMBOL; used.add(BACKGROUND_SYMBOL); }
+    if (isBackground({ id: palette[i]?.code ?? "" })) {
+      byIndex[i] = BACKGROUND_SYMBOL;
+      used.add(BACKGROUND_SYMBOL);
+    }
   }
   for (let i = 0; i < palette.length; i++) {
     if (options.sentinelIndex === i || byIndex[i]) continue;
@@ -114,7 +177,10 @@ export function resolveSymbols(
       // Last-resort: number the overflow so it's still distinct, if not pretty.
       let n = 1;
       let g = `{${n}}`;
-      while (used.has(g)) { n++; g = `{${n}}`; }
+      while (used.has(g)) {
+        n++;
+        g = `{${n}}`;
+      }
       byIndex[i] = g;
       used.add(g);
     } else {
