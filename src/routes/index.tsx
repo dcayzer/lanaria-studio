@@ -49,7 +49,7 @@ import {
   BRICK_CANVAS_WIDTH_INCHES, BRICK_CANVAS_HEIGHT_INCHES,
   type CanvasShape,
 } from "@/lib/canvasShapes";
-import { STOCKING_ASPECT, STOCKING_SAFE_RECT, drawShapeOutline } from "@/lib/canvasShapeOutline";
+import { outlineMarginFraction, STOCKING_ASPECT, STOCKING_SAFE_RECT, drawShapeOutline } from "@/lib/canvasShapeOutline";
 import { shapeMask, applyShapeMask, NOT_STITCHABLE } from "@/lib/canvas-shape-mask";
 import { buildBrickSlotPrompt, type BrickPatternMode, type BrickSlotKind, type BrickSlotContentMode } from "@/lib/brick-layout";
 import { drawBrickComposition, type BrickSlotImages } from "@/lib/brick-compose";
@@ -270,6 +270,7 @@ function applyBBoxFit(
   dx: number, dy: number, dw: number, dh: number,
   scan: SubjectScan | null,
   safeRect: ShapeSafeRect | null,
+  ovalRadii: { rx: number; ry: number },
 ): { dx: number; dy: number; dw: number; dh: number } {
   const bbox = scan?.bbox;
   if (!scan || !bbox || !safeRect) return { dx, dy, dw, dh };
@@ -279,10 +280,9 @@ function applyBBoxFit(
   const safeW = safeRect.x1 - safeRect.x0;
   const safeH = safeRect.y1 - safeRect.y0;
   let scale = Math.min(1, safeW / subjW, safeH / subjH);
-  // A circle or oval has room outside its inscribed rectangle: fit the
-  // subject's real outline to the curve, so a dog isn't shrunk to fit corners
-  // it doesn't occupy.
-  if (safeRect === ELLIPSE_SAFE_RECT) scale = Math.max(scale, ellipseScale(scan, dw, dh));
+  // For a circle or oval, fit the subject's real outline to the line actually
+  // drawn, so nothing crosses it and a dog isn't shrunk for empty corners.
+  if (safeRect === ELLIPSE_SAFE_RECT) scale = ellipseScale(scan, dw, dh, ovalRadii.rx, ovalRadii.ry);
   if (scale >= 0.999) return { dx, dy, dw, dh };
   const newDw = dw * scale;
   const newDh = dh * scale;
@@ -678,6 +678,9 @@ function Index() {
     ctx.fillStyle = "#FFFFFF";
     ctx.fillRect(0, 0, W, H);
 
+    const { mfx, mfy } = outlineMarginFraction("oval", canvasDims.width, canvasDims.height);
+    const ovalRadii = { rx: 0.5 - mfx, ry: 0.5 - mfy };
+
     // Brick branch: composes independently-generated panel/motif slots.
     // Runs INSTEAD of the single base-image draw. Falls through if no slots
     // are present yet, so an empty brick still renders (blank preview).
@@ -722,7 +725,7 @@ function Index() {
         let dx = r.x, dy = r.y, dw = r.w, dh = r.h;
         if (opts.shapeSafeRect) {
           const scan = await detectSubject(opts.baseImageUrl);
-          const fitted = applyBBoxFit(dx, dy, dw, dh, scan, opts.shapeSafeRect);
+          const fitted = applyBBoxFit(dx, dy, dw, dh, scan, opts.shapeSafeRect, ovalRadii);
           // Shrinking exposes the canvas: carry the image's own pale backdrop
           // across it, so it doesn't sit in a visible square.
           if (fitted.dw < dw && scan?.backdrop) {
@@ -747,7 +750,7 @@ function Index() {
         let dxN = (W - dwN) / 2, dyN = (H - dhN) / 2;
         if (opts.shapeSafeRect) {
           const scan = await detectSubject(opts.baseImageUrl);
-          const fitted = applyBBoxFit(dxN / W, dyN / H, dwN / W, dhN / H, scan, opts.shapeSafeRect);
+          const fitted = applyBBoxFit(dxN / W, dyN / H, dwN / W, dhN / H, scan, opts.shapeSafeRect, ovalRadii);
           if (fitted.dw < dwN / W && scan?.backdrop) {
             ctx.fillStyle = `rgb(${scan.backdrop.join(",")})`;
             ctx.fillRect(0, 0, W, H);

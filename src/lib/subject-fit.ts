@@ -14,8 +14,8 @@ const BACKDROP_MIN_CHANNEL = 215;
 const BACKDROP_TOLERANCE = 14;
 const BACKDROP_MIN_SHARE = 0.9;
 
-/** Share of the ellipse radius the subject may reach, leaving room for a border. */
-export const ELLIPSE_FILL = 0.88;
+/** Share of the drawn oval's radius the subject may reach, leaving room for a border. */
+export const ELLIPSE_FILL = 0.9;
 
 function detectBackdrop(data: ArrayLike<number>, w: number, h: number): [number, number, number] | null {
   const edge: number[] = [];
@@ -105,13 +105,14 @@ export function scanSubject(data: ArrayLike<number>, w: number, h: number): Subj
 
 /**
  * Largest scale (never above 1) at which the subject's real outline, centred on
- * its bounding box, stays inside an ellipse spanning the canvas. `dw`/`dh` are
- * the image's current draw size as fractions of the canvas.
+ * its bounding box, stays inside a centred ellipse. `dw`/`dh` are the image's
+ * current draw size and `rx`/`ry` the ellipse's radii, all as fractions of the
+ * canvas. The drawn oval sits inside a margin, so its radii are under 0.5.
  */
-export function ellipseScale(scan: SubjectScan, dw: number, dh: number): number {
+export function ellipseScale(scan: SubjectScan, dw: number, dh: number, rx: number, ry: number): number {
   const cx = (scan.bbox.minX + scan.bbox.maxX) / 2;
   const cy = (scan.bbox.minY + scan.bbox.maxY) / 2;
   let reach = 0;
-  for (const [x, y] of scan.outline) reach = Math.max(reach, Math.hypot(((x - cx) * dw) / 0.5, ((y - cy) * dh) / 0.5));
+  for (const [x, y] of scan.outline) reach = Math.max(reach, Math.hypot(((x - cx) * dw) / rx, ((y - cy) * dh) / ry));
   return reach > 0 ? Math.min(1, ELLIPSE_FILL / reach) : 1;
 }

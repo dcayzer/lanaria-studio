@@ -33,9 +33,10 @@ Deno.test("a photographic edge gives no backdrop", () => {
   check(scanSubject(image(120, [[60, 60, 140, 140]]), SIZE, SIZE)!.backdrop === null, "no backdrop");
 });
 
-Deno.test("scale never magnifies and keeps the outline inside the ellipse", () => {
+Deno.test("scale never magnifies and keeps the outline inside the drawn oval", () => {
   const s = scanSubject(image(255, [[90, 90, 110, 110]]), SIZE, SIZE)!;
-  check(ellipseScale(s, 1, 1) === 1, "small subject untouched");
+  check(ellipseScale(s, 1, 1, 0.375, 0.4) === 1, "small subject untouched");
   const big = scanSubject(image(255, [[0, 0, 200, 200]]), SIZE, SIZE)!;
-  check(ellipseScale(big, 1, 1) < 0.7, "full-square subject shrunk");
+  const k = ellipseScale(big, 1, 1, 0.375, 0.4);
+  for (const [x, y] of big.outline) check(Math.hypot(((x - 0.5) * k) / 0.375, ((y - 0.5) * k) / 0.4) < 1, "inside the oval");
 });
