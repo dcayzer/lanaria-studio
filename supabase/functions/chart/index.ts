@@ -28,6 +28,7 @@ import {
 } from "./palette-derivation.ts";
 import { shapeMask } from "./shape-outline.ts";
 import { evenStroke } from "./line-evening.ts";
+import { findEyePoints, placeEyes, type EyePoint } from "./eyes.ts";
 import { CHART_DIAG, resetChartDiag } from "./diag.ts";
 import {
   depthsForMask,
@@ -3353,6 +3354,19 @@ Deno.serve(async (req) => {
     const gridH = Math.max(1, Math.round(finishedHeightInches * mesh));
 
     const img = await decodeImage(imageUrl);
+    // Ask where the eyes are now, in parallel with charting (see eyes.ts).
+    const eyePointsPromise: Promise<EyePoint[]> = (async () => {
+      try {
+        const scale = Math.min(1, 768 / Math.max(img.width, img.height));
+        const small = img.clone().resize(Math.max(1, Math.round(img.width * scale)), Math.max(1, Math.round(img.height * scale)));
+        const png = await small.encode();
+        let bin = "";
+        for (let i = 0; i < png.length; i += 0x8000) bin += String.fromCharCode(...png.subarray(i, i + 0x8000));
+        return await findEyePoints("data:image/png;base64," + btoa(bin));
+      } catch {
+        return [];
+      }
+    })();
     // contain into gridW x gridH preserving aspect
     const srcRatio = img.width / img.height;
     const dstRatio = gridW / gridH;
@@ -5207,6 +5221,34 @@ Deno.serve(async (req) => {
     if (confettiMin > 0) {
       const folded = foldRareShades(remapped, outPalette, outUsage);
       console.log("rare shades folded:", JSON.stringify(folded));
+    }
+
+    // Eyes: make each one at least a stitch (eyes.ts). After every tidy pass,
+    // so nothing folds it away again.
+    {
+      const eyePoints = await eyePointsPromise;
+      if (eyePoints.length) {
+        const placedEyes = placeEyes(
+          eyePoints, srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy,
+          outPalette, outUsage, new Set(["NOT_STITCHABLE", "__NOT_STITCHABLE__"]),
+          (rgb) => {
+            const palIdx = nearestPaletteIndex(rgb, palRgb);
+            const existing = oldToNew.get(palIdx);
+            if (existing !== undefined) return existing;
+            const newIdx = outPalette.length;
+            const p = palette[palIdx];
+            outPalette.push({ id: p.id, name: p.n, family: p.f, hex: p.hex });
+            oldToNew.set(palIdx, newIdx);
+            let sec = sections.find((sct) => sct.name === p.f);
+            if (!sec) { sec = { name: p.f, paletteIndexes: [] }; sections.push(sec); }
+            sec.paletteIndexes.push(newIdx);
+            outUsage[String(newIdx)] = 0;
+            symMap[String(newIdx)] = SYMBOLS[newIdx % SYMBOLS.length];
+            return newIdx;
+          },
+        );
+        console.log("eyes:", JSON.stringify({ found: eyePoints.length, placed: placedEyes.length }));
+      }
     }
 
     // Final phantom-entry sweep. Five cleanup passes since the last
