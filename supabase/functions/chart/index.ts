@@ -3654,6 +3654,7 @@ Deno.serve(async (req) => {
     // guard: ink of markedly different darkness is never the same line
     // colour, whatever the Lab distance says.
     const SEGMENT_COLOUR_CLUSTER_MAX_DL = 12;
+    const SEGMENT_COLOUR_CLUSTER_MAX_DHUE = 30; // degrees, coloured strokes only
     type SegColourCluster = { seedLab: [number, number, number]; lab: [number, number, number]; rgb: [number, number, number]; count: number };
     const segColourClusters: SegColourCluster[] = [];
     for (const seg of lineSegments) {
@@ -3668,6 +3669,15 @@ Deno.serve(async (req) => {
         if ((Math.hypot(segLab[1], segLab[2]) < NEUTRAL_SOURCE_CHROMA) !==
           (Math.hypot(cluster.seedLab[1], cluster.seedLab[2]) < NEUTRAL_SOURCE_CHROMA)) continue;
         if (Math.abs(segLab[0] - cluster.seedLab[0]) > SEGMENT_COLOUR_CLUSTER_MAX_DL) continue;
+        // Two coloured strokes of clearly different hue are different inks
+        // even when both are muted: a brown collar outline joined a green
+        // oval's cluster and was stitched green.
+        if (Math.hypot(segLab[1], segLab[2]) >= NEUTRAL_SOURCE_CHROMA) {
+          const hA = Math.atan2(segLab[2], segLab[1]), hB = Math.atan2(cluster.seedLab[2], cluster.seedLab[1]);
+          let dh = Math.abs(hA - hB) * 180 / Math.PI;
+          if (dh > 180) dh = 360 - dh;
+          if (dh > SEGMENT_COLOUR_CLUSTER_MAX_DHUE) continue;
+        }
         // Nearest matching seed, not merely the first -- with a fixed seed
         // the first match is an arbitrary function of segment ordering.
         if (d < bestD) { bestD = d; matched = cluster; }
@@ -4409,6 +4419,154 @@ Deno.serve(async (req) => {
       const SEGMENT_ADMIT_MAX = 4;        // hard cap on newly admitted threads
       const SEGMENT_ADMIT_MIN_CELLS = 3;  // ignore 1-2 cell specks
       let segmentAdmitted = 0;
+
+      // Long outlines (an oval or frame round a picture, a stem): a stroke
+      // about one stitch wide rarely lines up with the stitch grid, so where
+      // it straddles two rows the vote sees half ink, half ground and picks a
+      // third, in-between thread (grey dots in a green oval), and where the
+      // centreline jumps a row the line breaks. Both are fixed here using the
+      // source pixels, and only for this stroke:
+      //   * a cell the stroke's ink really passes through, whose filling
+      //     rejoins two separated pieces of the line, takes the line colour;
+      //   * a short run of an in-between thread lying only along the line,
+      //     with little of the line's ink in it, goes back to the ground
+      //     around it.
+      // Thin strokes are never thickened: a cell is only added when it is
+      // the one joining the line up.
+      const OUTLINE_MIN_CELLS = 24;
+      const INK_TOL = 90;
+      let outlineBridged = 0, outlineSpecksCleared = 0;
+      const inkFraction = (cell: number, ink: [number, number, number]): number => {
+        const gx = cell % gridW - ox, gy = ((cell / gridW) | 0) - oy;
+        if (gx < 0 || gy < 0 || gx >= rw || gy >= rh) return 0;
+        const x0 = Math.ceil(gx * srcW / rw), x1 = Math.ceil((gx + 1) * srcW / rw);
+        const y0 = Math.ceil(gy * srcH / rh), y1 = Math.ceil((gy + 1) * srcH / rh);
+        let n = 0, t = 0;
+        for (let y = y0; y < y1 && y < srcH; y++) {
+          for (let x = x0; x < x1 && x < srcW; x++) {
+            const o = (y * srcW + x) * 3;
+            t++;
+            if (Math.abs(srcPixelRgb[o] - ink[0]) + Math.abs(srcPixelRgb[o + 1] - ink[1]) + Math.abs(srcPixelRgb[o + 2] - ink[2]) <= INK_TOL) n++;
+          }
+        }
+        return t ? n / t : 0;
+      };
+      const cellInkMean = (cell: number, ink: [number, number, number]): [number, number, number] => {
+        const gx = cell % gridW - ox, gy = ((cell / gridW) | 0) - oy;
+        const x0 = Math.ceil(gx * srcW / rw), x1 = Math.ceil((gx + 1) * srcW / rw);
+        const y0 = Math.ceil(gy * srcH / rh), y1 = Math.ceil((gy + 1) * srcH / rh);
+        let r = 0, g = 0, b = 0, t = 0;
+        for (let y = Math.max(0, y0); y < y1 && y < srcH; y++) {
+          for (let x = Math.max(0, x0); x < x1 && x < srcW; x++) {
+            const o = (y * srcW + x) * 3;
+            if (Math.abs(srcPixelRgb[o] - ink[0]) + Math.abs(srcPixelRgb[o + 1] - ink[1]) + Math.abs(srcPixelRgb[o + 2] - ink[2]) > INK_TOL) continue;
+            r += srcPixelRgb[o]; g += srcPixelRgb[o + 1]; b += srcPixelRgb[o + 2]; t++;
+          }
+        }
+        return t ? [r / t, g / t, b / t] : ink;
+      };
+      const RING: Array<[number, number]> = [[-1,-1],[0,-1],[1,-1],[1,0],[1,1],[0,1],[-1,1],[-1,0]];
+      // Number of separate pieces of `line` among a cell's 8 neighbours.
+      const linePieces = (cell: number, line: Set<number>): number => {
+        const cx = cell % gridW, cy = (cell / gridW) | 0;
+        const on = RING.map(([dx, dy]) => {
+          const x = cx + dx, y = cy + dy;
+          return x >= 0 && y >= 0 && x < gridW && y < gridH && line.has(y * gridW + x);
+        });
+        // An edge neighbour joins its adjacent corners; count runs round the ring.
+        let pieces = 0;
+        for (let i = 0; i < 8; i++) if (on[i] && !on[(i + 7) % 8]) pieces++;
+        if (pieces === 0 && on.every(Boolean)) pieces = 1;
+        // Corners touching only through an edge neighbour that is off are
+        // still 8-connected to each other only via that edge; treat a corner
+        // and the next corner as separate, which is what the run count does.
+        return pieces;
+      };
+      const tidyOutlineStroke = (line: Set<number>, thread: number, ink: [number, number, number]) => {
+        let bridged = 0, cleared = 0;
+        for (let pass = 0; pass < 2; pass++) {
+          const candidates = new Set<number>();
+          for (const cell of line) {
+            const cx = cell % gridW, cy = (cell / gridW) | 0;
+            for (const [dx, dy] of RING) {
+              const x = cx + dx, y = cy + dy;
+              if (x < 0 || y < 0 || x >= gridW || y >= gridH) continue;
+              const n = y * gridW + x;
+              if (!line.has(n) && remapped[n] !== thread) candidates.add(n);
+            }
+          }
+          let changed = false;
+          for (const cell of candidates) {
+            if (segmentStampedCells.has(cell)) continue;
+            if (linePieces(cell, line) >= 2 && inkFraction(cell, ink) >= 0.25) {
+              const old = remapped[cell];
+              outUsage[String(old)] = Math.max(0, (outUsage[String(old)] ?? 0) - 1);
+              remapped[cell] = thread;
+              outUsage[String(thread)] = (outUsage[String(thread)] ?? 0) + 1;
+              line.add(cell);
+              bridged++; changed = true;
+            }
+          }
+          if (!changed) break;
+        }
+        // In-between specks lying along the line.
+        const seen = new Set<number>();
+        for (const cell of [...line]) {
+          const cx = cell % gridW, cy = (cell / gridW) | 0;
+          for (const [dx, dy] of RING) {
+            const x = cx + dx, y = cy + dy;
+            if (x < 0 || y < 0 || x >= gridW || y >= gridH) continue;
+            const start = y * gridW + x;
+            if (seen.has(start) || line.has(start)) continue;
+            const colour = remapped[start];
+            if (colour === thread || bgThreadIdxSet.has(colour)) continue;
+            // 4-connected run of this colour, capped.
+            const run = [start]; seen.add(start);
+            let ok = true;
+            for (let i = 0; i < run.length && ok; i++) {
+              const c = run[i], rx = c % gridW, ry = (c / gridW) | 0;
+              for (const [ex, ey] of [[1,0],[-1,0],[0,1],[0,-1]] as const) {
+                const nx = rx + ex, ny = ry + ey;
+                if (nx < 0 || ny < 0 || nx >= gridW || ny >= gridH) continue;
+                const nn = ny * gridW + nx;
+                if (remapped[nn] !== colour || seen.has(nn)) continue;
+                seen.add(nn); run.push(nn);
+                if (run.length > 3) { ok = false; break; }
+              }
+            }
+            if (!ok) continue;
+            // Every cell of the run must touch the line, and none may be
+            // mostly ink (that would be the stroke itself) or protected.
+            const ground: Record<number, number> = {};
+            for (const c of run) {
+              if (segmentStampedCells.has(c) || inkFraction(c, ink) >= 0.6) { ok = false; break; }
+              const rx = c % gridW, ry = (c / gridW) | 0;
+              let touches = false;
+              for (const [ex, ey] of RING) {
+                const nx = rx + ex, ny = ry + ey;
+                if (nx < 0 || ny < 0 || nx >= gridW || ny >= gridH) continue;
+                const nn = ny * gridW + nx;
+                if (line.has(nn)) { touches = true; continue; }
+                const v = remapped[nn];
+                if (v !== colour) ground[v] = (ground[v] ?? 0) + 1;
+              }
+              if (!touches) { ok = false; break; }
+            }
+            if (!ok) continue;
+            let to = -1, best = 0;
+            for (const k in ground) if (ground[+k] > best) { best = ground[+k]; to = +k; }
+            if (to < 0) continue;
+            for (const c of run) {
+              outUsage[String(colour)] = Math.max(0, (outUsage[String(colour)] ?? 0) - 1);
+              remapped[c] = to;
+              outUsage[String(to)] = (outUsage[String(to)] ?? 0) + 1;
+              cleared++;
+            }
+          }
+        }
+        return { bridged, cleared };
+      };
+
       for (const seg of lineSegments) {
 
         // Use the shared cluster colour (from Fix 1) instead of this
@@ -4547,10 +4705,27 @@ Deno.serve(async (req) => {
         for (const cell of seg.outputCells) {
           const old = remapped[cell];
           if (old === segThread) { stampedThisSeg.add(cell); continue; }
+          // When most of the cell's source pixels are this line's own ink, the
+          // cell IS the line, whatever thread the vote gave it (a green oval
+          // voted to a dark grey because both are dark). The guards below
+          // protect neighbouring fills from a line's halo, which this is not.
+          // ...and only when that ink is nearer the line's own colour than the
+          // thread already there, so a blended segment colour can never
+          // replace a cell that already has the right colour. (The line keeps
+          // one thread along its length: the comparison is with the line's
+          // colour, not with the nearest thread to this one cell.)
+          let cellIsInk = false;
+          if (seg.outputCells.size >= OUTLINE_MIN_CELLS && inkFraction(cell, clusterColour) >= 0.5) {
+            const m = cellInkMean(cell, clusterColour);
+            const [oR, oG, oB] = hexToRgb(outPalette[old].hex);
+            const dLine = Math.abs(m[0] - clusterColour[0]) + Math.abs(m[1] - clusterColour[1]) + Math.abs(m[2] - clusterColour[2]);
+            const dOld = Math.abs(m[0] - oR) + Math.abs(m[1] - oG) + Math.abs(m[2] - oB);
+            cellIsInk = dLine < dOld;
+          }
           // A faded grey edge must not wash out a stitch that already has colour.
           // Real black ink (pixSum under 250) still stamps over anything.
-          if (clusterPixSum >= 250 && isNeutralHex(outPalette[segThread].hex) && !isNeutralHex(outPalette[old].hex)) continue;
-          if (isDarkSegment) {
+          if (!cellIsInk && clusterPixSum >= 250 && isNeutralHex(outPalette[segThread].hex) && !isNeutralHex(outPalette[old].hex)) continue;
+          if (isDarkSegment && !cellIsInk) {
             const [oR, oG, oB] = hexToRgb(outPalette[old].hex);
             if ((oR + oG + oB) - clusterPixSum < DARK_SEGMENT_MIN_CONTRAST) continue;
           }
@@ -4597,7 +4772,14 @@ Deno.serve(async (req) => {
             }
           }
         }
+        if (stampedThisSeg.size >= OUTLINE_MIN_CELLS) {
+          const r = tidyOutlineStroke(stampedThisSeg, segThread, clusterColour);
+          outlineBridged += r.bridged; outlineSpecksCleared += r.cleared;
+        }
         for (const cell of stampedThisSeg) segmentStampedCells.add(cell);
+      }
+      if (outlineBridged || outlineSpecksCleared) {
+        console.log("outline tidy:", JSON.stringify({ bridged: outlineBridged, specksCleared: outlineSpecksCleared }));
       }
       CHART_DIAG.segmentAdmitted = [...segmentAdmittedHexes];
       console.log("dark stamp summary:", JSON.stringify({
