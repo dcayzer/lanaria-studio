@@ -12,7 +12,7 @@
 //     so negativePrompt is accepted but not sent.
 
 const MAX_PROMPT = 2048;
-const PRIMARY_MODEL = "flux-2-klein-4b";
+const PRIMARY_MODEL = "flux-2-klein-9b"; // Trial; previous choice: flux-2-klein-4b
 const FALLBACK_MODEL = "flux-1-schnell";
 
 const corsHeaders = {
