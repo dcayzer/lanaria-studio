@@ -28,16 +28,18 @@ const HOUSE = "Symmetrical building with simple rectangular four-pane windows an
 const DRINK = "Salt rim and citrus pith in cream, not pure white.";
 const WHOLE = "Full-length view of the entire subject from top to bottom, every part of it visible, with space around it.";
 
-// Only requests that say where something goes are rewritten.
-const PLACEMENT = /\b(on|around|round|upon|wearing|wears|holding|holds|in its|in his|in her|in their)\b/i;
+// Only requests that put something on, or in the grip of, a subject are
+// rewritten. "A house on a hill" is left exactly as typed.
+const PLACEMENT = /\b(wearing|wears|holding|holds|(on|around|round|upon|over|under|in|to) (its|his|her|their)|(on|around|round) the (head|neck|tail|back|paws?|legs?|ears?|nose))\b/i;
 // The user asked for part of the subject, so do not demand all of it.
 const PARTIAL = /\b(portrait|bust|close[- ]?up|headshot|head study|head and shoulders|head only|(head|face) of|[a-z]+'s (head|face))\b/i;
 
 const REWRITE_RULES = [
   "You edit descriptions for an image generator, which draws familiar objects in their usual place even when told otherwise.",
   "Rewrite the description so every object that is worn, held or placed is described by its physical shape and its exact location.",
-  "Describe its distinctive shape, material and ornament closely enough that it could not be mistaken for a plainer object.",
-  "If an object's name suggests a different location from the one requested, do not use that name: describe what it looks like instead, and say that its usual location, a different place from the requested one, is bare.",
+  "For each such object, state first the outline that makes it recognisable (for example its points, brim, loops or handle), then its material.",
+  "Mention only ornament and colours that the user asked for or that such an object always has. Keep it under 25 words per object.",
+  "If an object's name suggests a different location from the one requested, do not use that name: describe what it looks like instead, and add the words 'head bare' or similar, naming its usual location, which must differ from the requested one.",
   "Keep every subject, colour, pose and style word exactly. Add no new objects, colours or scenery. Do not use negations other than the word bare.",
   "If nothing needs changing, return the description unchanged.",
   "Reply with the description only, on one line.",
