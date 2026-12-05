@@ -14,6 +14,7 @@
 const MAX_PROMPT = 2048;
 const PRIMARY_MODEL = "flux-2-klein-4b";
 const FALLBACK_MODEL = "flux-1-schnell";
+const REWRITE_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -25,6 +26,22 @@ const corsHeaders = {
 const STYLE = "Flat illustration with solid colour areas and crisp edges, no gradients, no shadows, no fabric or stitch texture.";
 const HOUSE = "Symmetrical building with simple rectangular four-pane windows and one chimney.";
 const DRINK = "Salt rim and citrus pith in cream, not pure white.";
+const WHOLE = "The whole subject is complete and entirely inside the frame.";
+
+// Only requests that say where something goes are rewritten.
+const PLACEMENT = /\b(on|around|round|upon|wearing|wears|holding|holds|in its|in his|in her|in their)\b/i;
+// The user asked for part of the subject, so do not demand all of it.
+const PARTIAL = /\b(portrait|bust|close[- ]?up|headshot|head study|head and shoulders|head only|(head|face) of|[a-z]+'s (head|face))\b/i;
+
+const REWRITE_RULES = [
+  "You edit descriptions for an image generator, which draws familiar objects in their usual place even when told otherwise.",
+  "Rewrite the description so every object that is worn, held or placed is described by its physical shape and its exact location.",
+  "If an object's name suggests a different location from the one requested, do not use that name: describe what it looks like instead, and say that the usual location is bare.",
+  "Keep every subject, colour, pose and style word exactly. Add no new objects, colours or scenery. Do not use negations other than the word bare.",
+  "If nothing needs changing, return the description unchanged.",
+  "Reply with the description only, on one line.",
+  "Example: a cat with a bow tie on its tail -> a cat, neck bare, with a small ribbon tied in a symmetrical two-loop knot around its tail",
+].join(" ");
 
 // Period words describe how a picture is drawn, not only its colours. Lines are
 // kept bold and shading stepped so the result can still be charted.
@@ -32,8 +49,18 @@ const ANTIQUE = "Drawn as a 19th-century antique engraving, hand-tinted natural 
 const VINTAGE = "Drawn as a vintage early 20th-century lithograph book illustration: hand-drawn outline, gentle stepped shading, soft muted colours.";
 const CHARTABLE = "Bold clear lines and distinct colour areas, no smooth gradients, no fabric or stitch texture.";
 
-function buildPrompt(subject: string): string {
+/** The user's own words, without the style wording the app appends. */
+function userWords(prompt: string): { words: string; appended: string } {
+  const text = prompt.trim();
+  const cut = text.search(/, (single subject|flat painterly style)/);
+  return cut > 0 ? { words: text.slice(0, cut), appended: text.slice(cut + 2) } : { words: text, appended: "" };
+}
+
+// Style and subject checks read the user's original words; "rewritten" only
+// changes how the objects are described to the image model.
+function buildPrompt(subject: string, rewritten?: string): string {
   let text = subject.trim();
+  const original = userWords(text).words;
   const period = /\b(antique|heritage|victorian|georgian|engraving|engraved)\b/i.test(text)
     ? ANTIQUE
     : /\bvintage\b/i.test(text) ? VINTAGE : "";
@@ -46,11 +73,13 @@ function buildPrompt(subject: string): string {
   if (muted) extras.push("Muted, faded palette.");
   if (/\b(house|cottage|manor|townhouse|building)\b/i.test(text)) extras.push(HOUSE);
   if (/\b(cocktail|margarita|martini|lime|lemon|salt rim)\b/i.test(text)) extras.push(DRINK);
+  if (text.includes(", single subject") && !PARTIAL.test(original)) extras.push(WHOLE);
   // The drawing style goes straight after the user's own words, ahead of the
   // app's appended wording, so the model gives it weight.
   const cut = text.indexOf(", single subject");
-  const first = cut > 0 ? text.slice(0, cut) : text;
+  let first = cut > 0 ? text.slice(0, cut) : text;
   const rest = cut > 0 ? text.slice(cut + 2) : "";
+  if (rewritten) first = rewritten;
   return [`${first}.`, ...extras, rest && `${rest}.`, period ? CHARTABLE : STYLE]
     .filter(Boolean).join(" ").slice(0, MAX_PROMPT);
 }
@@ -60,6 +89,30 @@ function reply(body: unknown, status = 200): Response {
     status,
     headers: { ...corsHeaders, "Content-Type": "application/json" },
   });
+}
+
+/** Returns undefined (keep the user's words) unless a sound rewrite comes back. */
+async function rewritePlacement(words: string, accountId: string, apiToken: string): Promise<string | undefined> {
+  if (!PLACEMENT.test(words) || words.length > 600) return undefined;
+  try {
+    const res = await fetch(`https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/${REWRITE_MODEL}`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${apiToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        messages: [{ role: "system", content: REWRITE_RULES }, { role: "user", content: words }],
+        temperature: 0.1,
+        max_tokens: 200,
+      }),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) return undefined;
+    const out = String((await res.json())?.result?.response ?? "").trim().replace(/^["']|["'.]+$/g, "");
+    const sound = out.length >= words.length * 0.6 && out.length <= words.length * 3 + 120 && !/\n|->|:/.test(out);
+    return sound && out !== words ? out : undefined;
+  } catch (err) {
+    console.error("rewrite failed", String(err));
+    return undefined;
+  }
 }
 
 async function callModel(
@@ -95,7 +148,10 @@ Deno.serve(async (req) => {
       return reply({ error: "CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_API_TOKEN is not configured" }, 500);
     }
 
-    const prompt = buildPrompt(positivePrompt);
+    const { words } = userWords(positivePrompt);
+    const rewritten = await rewritePlacement(words, accountId, apiToken);
+    if (rewritten) console.log("rewritten:", words, "=>", rewritten);
+    const prompt = buildPrompt(positivePrompt, rewritten);
     const run = `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/@cf/black-forest-labs/`;
     const auth = { Authorization: `Bearer ${apiToken}` };
 
