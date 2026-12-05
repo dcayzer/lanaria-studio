@@ -267,6 +267,51 @@ export function tiles(total: number, perPage: number, overlap: number): Array<[n
   }
 }
 
+/** The colour that surrounds the design: it covers most of the outer edge. */
+export function backgroundColour({ width, height, cells }: Model): number {
+  const counts = new Map<number, number>();
+  let total = 0;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x += y === 0 || y === height - 1 ? 1 : Math.max(1, width - 1)) {
+      const c = cells[y * width + x];
+      counts.set(c, (counts.get(c) ?? 0) + 1);
+      total++;
+    }
+  }
+  const [colour, most] = [...counts].sort((a, b) => b[1] - a[1])[0];
+  return most / total >= 0.8 ? colour : -1;
+}
+
+/**
+ * The part of one axis the template has to show. Normally all of it. When only
+ * plain background would push it onto an extra page, trim that background
+ * evenly; the motif itself is never cut.
+ */
+export function templateWindow(total: number, first: number, last: number, perPage: number, overlap: number): [number, number] {
+  const pagesFor = (len: number) => tiles(len, perPage, overlap).length;
+  const needed = pagesFor(last - first);
+  if (needed >= pagesFor(total)) return [0, total];
+  const room = Math.min(total, perPage + (needed - 1) * (perPage - overlap));
+  const start = Math.round((first + last) / 2 - room / 2);
+  const clamped = Math.max(0, Math.min(total - room, Math.max(last - room, Math.min(first, start))));
+  return [clamped, clamped + room];
+}
+
+/** Smallest box holding everything that is not background. */
+function motifBox(m: Model, background: number) {
+  let x0 = m.width, x1 = 0, y0 = m.height, y1 = 0;
+  for (let i = 0; i < m.cells.length; i++) {
+    if (m.cells[i] === background) continue;
+    const x = i % m.width;
+    const y = (i / m.width) | 0;
+    x0 = Math.min(x0, x);
+    x1 = Math.max(x1, x + 1);
+    y0 = Math.min(y0, y);
+    y1 = Math.max(y1, y + 1);
+  }
+  return x1 > x0 ? { x0, x1, y0, y1 } : { x0: 0, x1: m.width, y0: 0, y1: m.height };
+}
+
 // ---------------------------------------------------------------- pages
 
 const TOP = 92; // grid starts below the page heading
@@ -336,8 +381,18 @@ function templatePages(m: Model, o: ChartPdfOptions): Page[] {
   const perX = Math.floor((PAGE_W - 2 * M) / cell);
   const perY = Math.floor((PAGE_H - TOP - BOTTOM) / cell);
   const overlap = 5;
-  const xs = tiles(m.width, perX, overlap);
-  const ys = tiles(m.height, perY, overlap);
+  const background = backgroundColour(m);
+  const box = background >= 0 ? motifBox(m, background) : { x0: 0, x1: m.width, y0: 0, y1: m.height };
+  const [wx0, wx1] = templateWindow(m.width, box.x0, box.x1, perX, overlap);
+  const [wy0, wy1] = templateWindow(m.height, box.y0, box.y1, perY, overlap);
+  const shift = (start: number) => ([a, b]: [number, number]): [number, number] => [a + start, b + start];
+  const xs = tiles(wx1 - wx0, perX, overlap).map(shift(wx0));
+  const ys = tiles(wy1 - wy0, perY, overlap).map(shift(wy0));
+  // Plain background left off the template, to be added on the canvas.
+  const beyond = [[wx0, "left"], [m.width - wx1, "right"], [wy0, "top"], [m.height - wy1, "bottom"]]
+    .filter(([k]) => (k as number) > 0)
+    .map(([k, side]) => `${k} at the ${side}`)
+    .join(", ");
   const labels = regionLabels(m);
   const font = Math.min(7, cell * 0.85);
   const pages: Page[] = [];
@@ -355,6 +410,9 @@ function templatePages(m: Model, o: ChartPdfOptions): Page[] {
 
       // Overlap bands.
       const band: Rgb = [0.92, 0.92, 0.92];
+      if (beyond) {
+        p.text(M, 76, `Plain background (${m.colours[background]?.symbol ?? "unstitched"}) continues beyond the template: add ${beyond} (stitches).`, 9, { bold: true });
+      }
       const bw = overlap * cell;
       if (col > 0) p.rect(px(x0), py(y0), bw, py(y1) - py(y0), band);
       if (col < xs.length - 1) p.rect(px(x1) - bw, py(y0), bw, py(y1) - py(y0), band);
