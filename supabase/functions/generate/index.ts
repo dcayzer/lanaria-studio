@@ -24,26 +24,34 @@ const corsHeaders = {
 };
 
 const STYLE = "Flat illustration with solid colour areas and crisp edges, no gradients, no shadows, no fabric or stitch texture.";
-const HOUSE = "Symmetrical building with simple rectangular four-pane windows and one chimney.";
+const HOUSE = "Symmetrical building with a front door, simple rectangular four-pane windows and one chimney.";
 const DRINK = "Salt rim and citrus pith in cream, not pure white.";
+const SIDE = "Side profile view, seen directly from the side.";
+// Only when the user asks for it.
+const SIDE_ASKED = /\b(side[- ]?(view|on|profile|facing)|(in|side) profile|profile view|(viewed |seen )?from the side)\b/i;
 const WHOLE = "Full-length view of the entire subject from top to bottom, every part of it visible, with space around it.";
 
-// Only requests that put something on, or in the grip of, a subject are
-// rewritten. "A house on a hill" is left exactly as typed.
-const PLACEMENT = /\b(wearing|wears|holding|holds|(on|around|round|upon|over|under|in|to) (its|his|her|their)|(on|around|round) the (head|neck|tail|back|paws?|legs?|ears?|nose))\b/i;
+// The model draws headwear on the head wherever it is asked to go, so only
+// headwear placed elsewhere (or held) is reworded. All other requests are sent
+// exactly as typed.
+const HEADWEAR = "(?:crown|coronet|tiara|diadem|circlet|hat|bonnet|helmet)s?";
+const GAP = "(?:(?!(?:with|and|wearing)\\b)[\\w-]+ )";
+const OFF_HEAD = new RegExp(
+  `\\b${HEADWEAR} ${GAP}{0,3}?(?:on|around|round|upon|over|under|to|about) (?:its|his|her|their|the) (?:neck|tail|back|paws?|legs?|ears?|nose|shoulders?|feet|foot)\\b` +
+    `|\\b(?:holding|holds|carrying|carries) (?:a|an|the|its|his|her|their) ${GAP}{0,2}?${HEADWEAR}\\b`,
+  "i",
+);
 // The user asked for part of the subject, so do not demand all of it.
 const PARTIAL = /\b(portrait|bust|close[- ]?up|headshot|head study|head and shoulders|head only|(head|face) of|[a-z]+'s (head|face))\b/i;
 
 const REWRITE_RULES = [
-  "You edit descriptions for an image generator, which draws familiar objects in their usual place even when told otherwise.",
-  "Rewrite the description so every object that is worn, held or placed is described by its physical shape and its exact location.",
-  "For each such object, state first the outline that makes it recognisable (for example its points, brim, loops or handle), then its material.",
-  "Mention only ornament and colours that the user asked for or that such an object always has. Keep it under 25 words per object.",
-  "If an object's name suggests a different location from the one requested, do not use that name: describe what it looks like instead, and add the words 'head bare' or similar, naming its usual location, which must differ from the requested one.",
-  "Keep every subject, colour, pose and style word exactly. Add no new objects, colours or scenery. Do not use negations other than the word bare.",
-  "If nothing needs changing, return the description unchanged.",
+  "You edit descriptions for an image generator, which draws headwear on the head even when told to put it elsewhere.",
+  "Change only the name of the headwear: replace it with a description of its physical shape, outline first (for example its points or brim), then its material. Keep it under 25 words.",
+  "Copy every other word of the description exactly as written, including the colour, style, view and pose words.",
+  "Keep any colour or ornament the user gave the headwear, and add none that it does not always have.",
+  "Add the words 'head bare' after the subject. Add no new objects, colours or scenery.",
   "Reply with the description only, on one line.",
-  "Example: a cat with a bow tie on its tail -> a cat, neck bare, with a small ribbon tied in a symmetrical two-loop knot around its tail",
+  "Example: a cat with a red hat on its tail -> a cat, head bare, with a red rounded dome with a flat brim, made of felt, on its tail",
 ].join(" ");
 
 // Period words describe how a picture is drawn, not only its colours. Lines are
@@ -76,14 +84,14 @@ function buildPrompt(subject: string, rewritten?: string): string {
   if (period) extras.push(period);
   if (muted) extras.push("Muted, faded palette.");
   if (/\b(house|cottage|manor|townhouse|building)\b/i.test(text)) extras.push(HOUSE);
-  if (/\b(cocktail|margarita|martini|lime|lemon|salt rim)\b/i.test(text)) extras.push(DRINK);
+  if (/\b(margarita|salt(ed)?[- ]rim(med)?)\b/i.test(original)) extras.push(DRINK);
   // The drawing style goes straight after the user's own words, ahead of the
   // app's appended wording, so the model gives it weight.
   const cut = text.indexOf(", single subject");
   let first = cut > 0 ? text.slice(0, cut) : text;
   const rest = cut > 0 ? text.slice(cut + 2) : "";
   if (rewritten) first = rewritten;
-  return [`${first}.`, ...extras, rest && `${rest}.`, period ? CHARTABLE : STYLE]
+  return [SIDE_ASKED.test(original) && SIDE, `${first}.`, ...extras, rest && `${rest}.`, period ? CHARTABLE : STYLE]
     .filter(Boolean).join(" ").slice(0, MAX_PROMPT);
 }
 
@@ -100,9 +108,16 @@ function dropContradictions(text: string): string {
     new RegExp(`\\b(on|around|round|upon|to) (its|his|her|their|the) ${part}\\b`, "i").test(text) ? "" : match);
 }
 
+/** True when every word the user typed, other than the headwear's name, survives. */
+function keepsWords(words: string, out: string): boolean {
+  const have = new Set(out.toLowerCase().match(/[a-z0-9'-]+/g) ?? []);
+  const skip = new RegExp(`^(?:a|an|the|its|his|her|their|${HEADWEAR})$`);
+  return (words.toLowerCase().match(/[a-z0-9'-]+/g) ?? []).every((w) => skip.test(w) || have.has(w));
+}
+
 /** Returns undefined (keep the user's words) unless a sound rewrite comes back. */
 async function rewritePlacement(words: string, accountId: string, apiToken: string): Promise<string | undefined> {
-  if (!PLACEMENT.test(words) || words.length > 600) return undefined;
+  if (!OFF_HEAD.test(words) || words.length > 600) return undefined;
   try {
     const res = await fetch(`https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/${REWRITE_MODEL}`, {
       method: "POST",
@@ -117,7 +132,11 @@ async function rewritePlacement(words: string, accountId: string, apiToken: stri
     if (!res.ok) return undefined;
     const out = String((await res.json())?.result?.response ?? "").trim().replace(/^["']|["'.]+$/g, "");
     const sound = out.length >= words.length * 0.6 && out.length <= words.length * 3 + 120 && !/\n|->|:/.test(out);
-    return sound && out !== words ? dropContradictions(out) : undefined;
+    if (!sound || out === words || !keepsWords(words, out)) {
+      console.log("rewrite rejected:", words, "=>", out);
+      return undefined;
+    }
+    return dropContradictions(out);
   } catch (err) {
     console.error("rewrite failed", String(err));
     return undefined;
