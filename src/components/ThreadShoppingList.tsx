@@ -8,7 +8,7 @@
 // number[] and pass `palette` alongside, so the bridge resolves real
 // codes/names for each row.
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { ChartData, ChartPaletteEntry } from "@/components/StitchChart";
 import type { ThreadBrand } from "@/data/threadPalettes";
 import { NOT_STITCHABLE } from "@/lib/canvas-shape-mask";
@@ -24,6 +24,14 @@ interface Props {
   /** The signed-in user's thread stash, for "you already have a close match"
    *  suggestions. Omit (or pass []) to render exactly as before. */
   stash?: StashEntry[];
+  /** Tells the page which thread and stitch are showing, for the PDF. */
+  onChoiceChange?: (choice: ThreadChoice | null) => void;
+}
+
+export interface ThreadChoice {
+  key: KnownThreadKey;
+  stitchType: StitchType;
+  label: string;
 }
 
 
@@ -68,7 +76,7 @@ function fmt(n: number, dp = 1): string {
   return n.toFixed(dp);
 }
 
-export function ThreadShoppingList({ chart, meshCount, threadBrand, stash = [] }: Props) {
+export function ThreadShoppingList({ chart, meshCount, threadBrand, stash = [], onChoiceChange }: Props) {
   const [stitchType, setStitchType] = useState<StitchType>("basketweave");
   /** null means "follow the mesh"; set only when the user overrides. */
   const [variantOverride, setVariantOverride] = useState<KnownThreadKey | null>(null);
@@ -79,6 +87,13 @@ export function ThreadShoppingList({ chart, meshCount, threadBrand, stash = [] }
   const overrideValid = variantOverride != null && variants.some((v) => v.key === variantOverride);
   const knownThreadKey = overrideValid ? variantOverride : defaultVariantFor(threadBrand, meshCount);
   const activeVariant = variants.find((v) => v.key === knownThreadKey) ?? null;
+
+  const variantLabel = activeVariant?.label;
+  useEffect(() => {
+    onChoiceChange?.(
+      knownThreadKey && variantLabel ? { key: knownThreadKey, stitchType, label: variantLabel } : null,
+    );
+  }, [knownThreadKey, stitchType, variantLabel, onChoiceChange]);
 
   const summary = useMemo(() => {
     if (!chart || !knownThreadKey) return null;
