@@ -1,15 +1,19 @@
-// Generate an image from prompts using Cloudflare Workers AI (flux-1-schnell).
+// Generate an image from prompts using Cloudflare Workers AI.
 // Returns { imageUrl } as a data URL the client can render directly.
 //
-// Constraints of the model:
-//  1. It accepts ONLY prompt / steps / seed. width or height => request rejected.
-//  2. prompt must be <= 2048 characters.
-//  3. It reads only about the first 256 tokens, so the subject MUST come first
-//     and the style rules must stay short.
-//  4. It has no negative prompt. Naming unwanted things tends to draw them, so
-//     negativePrompt is accepted but not sent.
+// First choice is FLUX.2 [klein] 4B, which follows descriptions (such as where
+// an object is worn or placed) more closely. flux-1-schnell is the fallback.
+//
+// Model constraints:
+//  1. klein takes multipart form data: prompt, width, height.
+//  2. schnell takes ONLY JSON prompt / steps / seed, reads about the first 256
+//     tokens (so the subject MUST come first) and has a 2048 character limit.
+//  3. Neither has a negative prompt. Naming unwanted things tends to draw them,
+//     so negativePrompt is accepted but not sent.
 
 const MAX_PROMPT = 2048;
+const PRIMARY_MODEL = "flux-2-klein-4b";
+const FALLBACK_MODEL = "flux-1-schnell";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -58,6 +62,21 @@ function reply(body: unknown, status = 200): Response {
   });
 }
 
+async function callModel(
+  url: string,
+  init: () => RequestInit,
+): Promise<{ b64?: string; status?: number; detail?: string }> {
+  try {
+    const res = await fetch(url, init());
+    const text = await res.text();
+    if (!res.ok) return { status: res.status, detail: text.slice(0, 500) };
+    const b64 = JSON.parse(text)?.result?.image;
+    return b64 ? { b64 } : { status: res.status, detail: text.slice(0, 500) };
+  } catch (err) {
+    return { detail: String(err).slice(0, 500) };
+  }
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
@@ -76,34 +95,38 @@ Deno.serve(async (req) => {
       return reply({ error: "CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_API_TOKEN is not configured" }, 500);
     }
 
-    const aiRes = await fetch(
-      `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/@cf/black-forest-labs/flux-1-schnell`,
-      {
+    const prompt = buildPrompt(positivePrompt);
+    const run = `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/@cf/black-forest-labs/`;
+    const auth = { Authorization: `Bearer ${apiToken}` };
+
+    let result = await callModel(`${run}${PRIMARY_MODEL}`, () => {
+      const form = new FormData();
+      form.append("prompt", prompt);
+      form.append("width", "1024");
+      form.append("height", "1024");
+      return { method: "POST", headers: auth, body: form };
+    });
+    let model = PRIMARY_MODEL;
+
+    if (!result.b64) {
+      console.error("primary model failed, using fallback", result.status, result.detail);
+      model = FALLBACK_MODEL;
+      result = await callModel(`${run}${FALLBACK_MODEL}`, () => ({
         method: "POST",
-        headers: {
-          Authorization: `Bearer ${apiToken}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ prompt: buildPrompt(positivePrompt), steps: 6 }),
-      },
-    );
-
-    if (!aiRes.ok) {
-      const text = await aiRes.text();
-      console.error("Workers AI error", aiRes.status, text);
-      return reply({ error: "Image generation failed", status: aiRes.status, detail: text.slice(0, 500) }, 502);
+        headers: { ...auth, "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt, steps: 6 }),
+      }));
     }
 
-    const data = await aiRes.json();
-    const b64: string | undefined = data?.result?.image;
-
+    const b64 = result.b64;
     if (!b64) {
-      const snippet = JSON.stringify(data).slice(0, 500);
-      console.error("No image in response", snippet);
-      return reply({ error: "No image returned", detail: snippet }, 502);
+      console.error("Workers AI error", result.status, result.detail);
+      return reply({ error: "Image generation failed", status: result.status, detail: result.detail }, 502);
     }
+    console.log("generated with", model);
 
-    return reply({ imageUrl: `data:image/jpeg;base64,${b64}`, width, height });
+    const mime = b64.startsWith("iVBOR") ? "image/png" : "image/jpeg";
+    return reply({ imageUrl: `data:${mime};base64,${b64}`, width, height, model });
   } catch (err) {
     console.error("generate error", err);
     return reply({ error: "Unexpected error", detail: String(err).slice(0, 500) }, 500);
