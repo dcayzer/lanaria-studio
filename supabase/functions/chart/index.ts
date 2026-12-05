@@ -9,6 +9,7 @@ import { decode, Image } from "https://deno.land/x/imagescript@1.2.17/mod.ts";
 import { repairJunctionErosion } from "./junction-repair.ts";
 import { runStructuralPass, identifyOutermostRegion } from "./structural-model.ts";
 import { regularizeSymmetricShapes } from "./subject-symmetry.ts";
+import { tidyStrayStitches } from "./stray-tidy.ts";
 import { holeFill, gapBridge } from "./cleanup-passes.ts";
 import { mergeNearDuplicatePaletteEntries, cullTinyEntries } from "./palette-merge.ts";
 import { ciede2000 } from "./chartability.ts";
@@ -4893,6 +4894,14 @@ Deno.serve(async (req) => {
     if (inputType !== "photo" && shape !== "brick") {
       const symmetry = regularizeSymmetricShapes(remapped, gridW, gridH, outPalette, outUsage);
       console.log("symmetric shapes:", JSON.stringify(symmetry.shapes));
+    }
+
+    // Fold lone near-shade stitches into their surroundings. Runs last so it
+    // also catches strays left by the passes above; the user's cleanup "off"
+    // setting is respected.
+    if (confettiMin > 0) {
+      const tidied = tidyStrayStitches(remapped, gridW, gridH, outPalette, outUsage, structuralProtected);
+      console.log("near-shade strays tidied:", tidied);
     }
 
     // Final phantom-entry sweep. Five cleanup passes since the last
