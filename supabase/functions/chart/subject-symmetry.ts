@@ -15,6 +15,7 @@ const NEAR_BACKGROUND = 34;          // RGB distance that still counts as paper
 const DARK_LUMA = 100;
 const OUTLINE_WINDOW = 24;           // rows either side that vote on a colour
 const OUTLINE_MAJORITY = 0.4;
+const BODY_WIDTH = 0.95;             // share of full width where the straight body starts
 const HALO_REACH = 3;
 
 export type SymmetryReport = { shapes: Array<{ axis: number; rows: number; moved: number; recoloured: number }> };
@@ -185,13 +186,20 @@ export function regularizeSymmetricShapes(
       (byRow.get(y) ?? byRow.set(y, []).get(y)!).push(grid[i]);
     }
     const dark = [...rim.filter(isDark), ...[...inner].filter((i) => isDark(i) && scattered(i))];
+    // From where the shape reaches full width down to its base, one thread.
+    // Above that (neck, shoulders) the colour is voted on locally.
+    const widest = Math.max(...half);
+    const bodyTop = ys[half.findIndex((h) => h >= widest * BODY_WIDTH)];
     const changes: Array<[number, number]> = [];
     for (const i of dark) {
       const y = (i / gridW) | 0;
       const votes = new Map<number, number>();
       let total = 0;
-      for (let dy = -OUTLINE_WINDOW; dy <= OUTLINE_WINDOW; dy++) {
-        for (const c of byRow.get(y + dy) ?? []) { votes.set(c, (votes.get(c) ?? 0) + 1); total++; }
+      const body = y >= bodyTop;
+      const from = body ? bodyTop : y - OUTLINE_WINDOW;
+      const to = body ? ys[ys.length - 1] : Math.min(y + OUTLINE_WINDOW, bodyTop - 1);
+      for (let row = from; row <= to; row++) {
+        for (const c of byRow.get(row) ?? []) { votes.set(c, (votes.get(c) ?? 0) + 1); total++; }
       }
       if (!total) continue;
       const [winner, count] = [...votes].sort((a, b) => b[1] - a[1])[0];
