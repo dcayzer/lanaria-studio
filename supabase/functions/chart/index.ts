@@ -8,6 +8,7 @@
 import { decode, Image } from "https://deno.land/x/imagescript@1.2.17/mod.ts";
 import { repairJunctionErosion } from "./junction-repair.ts";
 import { runStructuralPass, identifyOutermostRegion } from "./structural-model.ts";
+import { regularizeSymmetricShapes } from "./subject-symmetry.ts";
 import { holeFill, gapBridge } from "./cleanup-passes.ts";
 import { mergeNearDuplicatePaletteEntries, cullTinyEntries } from "./palette-merge.ts";
 import { ciede2000 } from "./chartability.ts";
@@ -4886,6 +4887,13 @@ Deno.serve(async (req) => {
     outPalette.forEach((_, i) => {
       if (!symMap[String(i)]) symMap[String(i)] = SYMBOLS[i % SYMBOLS.length];
     });
+
+    // Even up shapes that are meant to be symmetrical. Photographs are left
+    // alone, as is the brick (five separate panels on one canvas).
+    if (inputType !== "photo" && shape !== "brick") {
+      const symmetry = regularizeSymmetricShapes(remapped, gridW, gridH, outPalette, outUsage);
+      console.log("symmetric shapes:", JSON.stringify(symmetry.shapes));
+    }
 
     // Final phantom-entry sweep. Five cleanup passes since the last
     // compaction (despeckle, confetti, hole-fill, gap-bridge, stem/base
