@@ -503,6 +503,123 @@ type Floating = {
 };
 type FloatHandle = "move" | "nw" | "ne" | "sw" | "se";
 
+/** One labelled slider with - and + buttons for single-step nudges. */
+function SizeSlider({
+  label,
+  value,
+  min,
+  max,
+  step,
+  display,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  display: string;
+  onChange: (v: number) => void;
+}) {
+  const clamp = (v: number) => Math.max(min, Math.min(max, v));
+  const nudge =
+    "h-8 w-8 shrink-0 rounded border border-border bg-background text-sm disabled:opacity-40";
+  return (
+    <div className="flex w-full items-center gap-2">
+      <span className="w-12 shrink-0 text-xs">{label}</span>
+      <button
+        type="button"
+        aria-label={`Smaller ${label.toLowerCase()}`}
+        className={nudge}
+        disabled={value <= min}
+        onClick={() => onChange(clamp(value - step))}
+      >
+        −
+      </button>
+      <input
+        type="range"
+        aria-label={label}
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        onChange={(e) => onChange(clamp(Number(e.target.value)))}
+        className="min-w-0 flex-1 accent-primary"
+      />
+      <button
+        type="button"
+        aria-label={`Larger ${label.toLowerCase()}`}
+        className={nudge}
+        disabled={value >= max}
+        onClick={() => onChange(clamp(value + step))}
+      >
+        +
+      </button>
+      <span className="w-24 shrink-0 text-right text-xs tabular-nums text-muted-foreground">
+        {display}
+      </span>
+    </div>
+  );
+}
+
+/**
+ * Resize a moved or pasted piece. With the aspect ratio locked, one Size
+ * slider scales it against its original size (in 5% steps, each step at
+ * least one stitch apart via the +/- buttons); unlocked, Width and Height
+ * are set in stitches.
+ */
+function FloatingSizeSliders({
+  floating,
+  maxW,
+  maxH,
+  onSize,
+}: {
+  floating: Floating;
+  maxW: number;
+  maxH: number;
+  onSize: (w: number, h: number) => void;
+}) {
+  const { w, h, srcW, srcH } = floating;
+  if (floating.lockAspect !== false) {
+    const maxPct = Math.max(100, Math.floor(Math.min(4, maxW / srcW, maxH / srcH) * 100));
+    const minPct = Math.min(100, Math.max(10, Math.ceil(100 / Math.min(srcW, srcH))));
+    const pct = Math.round((w / srcW) * 100);
+    return (
+      <SizeSlider
+        label="Size"
+        value={pct}
+        min={minPct}
+        max={maxPct}
+        step={5}
+        display={`${pct}% · ${w}×${h}`}
+        onChange={(p) => onSize((srcW * p) / 100, (srcH * p) / 100)}
+      />
+    );
+  }
+  return (
+    <>
+      <SizeSlider
+        label="Width"
+        value={w}
+        min={1}
+        max={Math.min(maxW, Math.max(srcW * 4, w))}
+        step={1}
+        display={`${w} st`}
+        onChange={(v) => onSize(v, h)}
+      />
+      <SizeSlider
+        label="Height"
+        value={h}
+        min={1}
+        max={Math.min(maxH, Math.max(srcH * 4, h))}
+        step={1}
+        display={`${h} st`}
+        onChange={(v) => onSize(w, v)}
+      />
+    </>
+  );
+}
+
 function normRect(s: SelRect): SelRect {
   return {
     r0: Math.min(s.r0, s.r1),
@@ -663,6 +780,7 @@ export function StitchChart({
   const [highlightIdx, setHighlightIdx] = useState<number | null>(null);
   // Colour key row whose "Change to" choices are open.
   const [keySwapIdx, setKeySwapIdx] = useState<number | null>(null);
+  const [keySwapMode, setKeySwapMode] = useState<"change" | "swap">("change");
   // First-time guide to the chart gestures (shown once per device).
   const [showGuide, setShowGuide] = useState<boolean>(() => {
     try {
@@ -680,7 +798,14 @@ export function StitchChart({
     }
   };
   // Paint mirrored left-to-right about the chart's centre.
-  const [mirrorPaint, setMirrorPaint] = useState(false);
+  // Symmetry while painting: each stitch is repeated in its mirror images.
+  //   lr   left and right (about the vertical centre line)
+  //   tb   top and bottom (about the horizontal centre line)
+  //   four all four quarters
+  //   rot  rotated copies about the centre: four (90 degrees apart) on a
+  //        square chart, two (180 degrees) otherwise
+  const [symmetry, setSymmetry] = useState<"off" | "lr" | "tb" | "four" | "rot">("off");
+  const mirrorPaint = symmetry !== "off";
   // Paint sub-tool: brush, fill an area, or pick a colour from the chart.
   const [paintTool, setPaintTool] = useState<"brush" | "fill" | "pick">("brush");
   const pixels = useMemo(() => expandRLE(chart.pixelsRLE, chart.width * chart.height), [chart]);
@@ -1547,6 +1672,25 @@ export function StitchChart({
       }
     }
 
+    // Mirror guides: the centre line(s) the symmetry reflects about.
+    if (symmetry !== "off" && (mode === "paint" || mode === "shapes")) {
+      ctx.save();
+      ctx.strokeStyle = "rgba(37, 99, 235, 0.85)";
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      if (symmetry !== "tb") {
+        ctx.moveTo(w / 2, 0);
+        ctx.lineTo(w / 2, h);
+      }
+      if (symmetry !== "lr") {
+        ctx.moveTo(0, h / 2);
+        ctx.lineTo(w, h / 2);
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+
     // Progress overlay -- shown whenever a progress grid exists, regardless
     // of the current tool, so completed stitches stay visible while painting
     // or selecting. NOT_STITCHABLE cells never show as done -- there is
@@ -2080,6 +2224,7 @@ export function StitchChart({
     viewportSize,
     highlightIdx,
     mirrorPaint,
+    symmetry,
   ]);
 
   const canEdit = !!palette && !!onChange && palette.length > 0;
@@ -2115,12 +2260,26 @@ export function StitchChart({
   // strokes lag on larger charts). With mirror on, each stitch's mirror
   // image across the chart's vertical centre line is painted too.
   const withMirror = (idxs: number[]): number[] => {
-    if (!mirrorPaint) return idxs;
+    if (symmetry === "off") return idxs;
+    const W = chart.width,
+      H = chart.height;
     const out = new Set(idxs);
+    const at = (x: number, y: number) => {
+      if (x >= 0 && y >= 0 && x < W && y < H) out.add(y * W + x);
+    };
     for (const i of idxs) {
-      const x = i % chart.width,
-        y = (i / chart.width) | 0;
-      out.add(y * chart.width + (chart.width - 1 - x));
+      const x = i % W,
+        y = (i / W) | 0;
+      if (symmetry === "lr" || symmetry === "four") at(W - 1 - x, y);
+      if (symmetry === "tb" || symmetry === "four") at(x, H - 1 - y);
+      if (symmetry === "four") at(W - 1 - x, H - 1 - y);
+      if (symmetry === "rot") {
+        at(W - 1 - x, H - 1 - y);
+        if (W === H) {
+          at(W - 1 - y, x);
+          at(y, H - 1 - x);
+        }
+      }
     }
     return [...out];
   };
@@ -2129,6 +2288,7 @@ export function StitchChart({
     idxs: number[],
     color: ThreadColor,
     asEntry?: ChartPaletteEntry,
+    mirror = true,
   ) => {
     const entryToUse = asEntry ?? threadToEntry(color);
     let cIdx = base.palette.findIndex((p) => p.id === entryToUse.id);
@@ -2138,7 +2298,7 @@ export function StitchChart({
       nextPal.push(entryToUse);
       cIdx = nextPal.length - 1;
     }
-    const todo = withMirror(idxs).filter(
+    const todo = (mirror ? withMirror(idxs) : idxs).filter(
       (i) => base.pixels[i] !== cIdx && chart.palette[pixels[i]]?.id !== NOT_STITCHABLE,
     );
     if (!todo.length && nextPal === base.palette) return base;
@@ -2381,12 +2541,21 @@ export function StitchChart({
       // Fill: every touching stitch of the tapped colour, one undo step.
       if (!paintColor) return;
       const notStitchableFill = chart.palette.findIndex((p) => p.id === NOT_STITCHABLE);
-      const region = regionAt(
-        { cells: pixels, width: chart.width, height: chart.height },
-        cell.x,
-        cell.y,
-        notStitchableFill >= 0 ? { sentinel: notStitchableFill } : {},
-      );
+      // With symmetry on, each mirror image of the tapped stitch fills its
+      // own area (not the mirror image of this area, which may cross other
+      // colours on a design that isn't symmetrical).
+      const regionSet = new Set<number>();
+      for (const seed of withMirror([cell.idx])) {
+        if (regionSet.has(seed)) continue;
+        for (const i of regionAt(
+          { cells: pixels, width: chart.width, height: chart.height },
+          seed % chart.width,
+          (seed / chart.width) | 0,
+          notStitchableFill >= 0 ? { sentinel: notStitchableFill } : {},
+        ))
+          regionSet.add(i);
+      }
+      const region = [...regionSet];
       // Filling the background sets the background's colour: it stays "B".
       const fillEntry = isBackground(chart.palette[pixels[cell.idx]])
         ? backgroundEntry(paintColor)
@@ -2396,6 +2565,7 @@ export function StitchChart({
         region,
         paintColor,
         fillEntry,
+        false,
       );
       if (next.pixels !== pixels)
         commit({ ...chart, ...rebuildChart(chart.width, chart.height, next.palette, next.pixels) });
@@ -2814,7 +2984,7 @@ export function StitchChart({
             pixels: new Uint16Array(pixels),
             palette: chart.palette.slice(),
           };
-          for (const i of result.cells) next = paintIdxInLive(next, i, paintColor);
+          next = paintCellsInLive(next, result.cells, paintColor);
           commit({
             ...chart,
             ...rebuildChart(chart.width, chart.height, next.palette, next.pixels),
@@ -3022,10 +3192,25 @@ export function StitchChart({
    * of each. Drives the swap list below, so the user only ever sees colours
    * that are really in their selection.
    */
+  // The stitches "find and replace" works on: the lasso, the Select rectangle
+  // (while it isn't being moved) or the Background tool's selection.
+  const findCells = useMemo((): Set<number> | null => {
+    if (mode === "lasso") return lassoSelection.size ? lassoSelection : null;
+    if (mode === "background") return selection.size ? selection : null;
+    if (mode === "select" && selRect && !floating) {
+      const r = normRect(selRect);
+      const out = new Set<number>();
+      for (let y = Math.max(0, r.r0); y <= Math.min(chart.height - 1, r.r1); y++)
+        for (let x = Math.max(0, r.c0); x <= Math.min(chart.width - 1, r.c1); x++)
+          out.add(y * chart.width + x);
+      return out;
+    }
+    return null;
+  }, [mode, lassoSelection, selection, selRect, floating, chart.width, chart.height]);
   const lassoColours = useMemo(() => {
-    if (lassoSelection.size === 0) return [];
+    if (!findCells) return [];
     const counts = new Map<number, number>();
-    for (const idx of lassoSelection) {
+    for (const idx of findCells) {
       const p = pixels[idx];
       counts.set(p, (counts.get(p) ?? 0) + 1);
     }
@@ -3033,7 +3218,7 @@ export function StitchChart({
       .filter(([pi]) => chart.palette[pi] && chart.palette[pi].id !== NOT_STITCHABLE)
       .map(([paletteIdx, count]) => ({ paletteIdx, count, entry: chart.palette[paletteIdx] }))
       .sort((a, b) => b.count - a.count);
-  }, [lassoSelection, pixels, chart.palette]);
+  }, [findCells, pixels, chart.palette]);
 
   /** Which colour inside the selection the user is currently swapping. */
   const [lassoSwapIdx, setLassoSwapIdx] = useState<number | null>(null);
@@ -3044,7 +3229,7 @@ export function StitchChart({
    * whole point of scoping the swap to a selection.
    */
   const swapColourInLasso = (fromPaletteIdx: number, to: ThreadColor) => {
-    if (!canEdit || lassoSelection.size === 0) return;
+    if (!canEdit || !findCells) return;
     const pal = chart.palette.slice();
     let toIdx = pal.findIndex((p) => p.id === to.code);
     if (toIdx < 0) {
@@ -3054,7 +3239,7 @@ export function StitchChart({
     if (toIdx === fromPaletteIdx) return;
     const px = new Uint16Array(pixels);
     let changed = 0;
-    for (const idx of lassoSelection) {
+    for (const idx of findCells) {
       if (px[idx] === fromPaletteIdx) {
         px[idx] = toIdx;
         changed++;
@@ -3063,6 +3248,17 @@ export function StitchChart({
     if (!changed) return;
     commit({ ...chart, ...rebuildChart(chart.width, chart.height, pal, px) });
     setLassoSwapIdx(null);
+  };
+
+  /** Exchange two colours everywhere: every stitch of one becomes the other. */
+  const swapTwoColours = (a: number, b: number) => {
+    if (!canEdit || a === b) return;
+    const px = new Uint16Array(pixels);
+    for (let i = 0; i < px.length; i++) {
+      if (px[i] === a) px[i] = b;
+      else if (px[i] === b) px[i] = a;
+    }
+    commit({ ...chart, ...rebuildChart(chart.width, chart.height, chart.palette, px) });
   };
 
   // ── Confetti cleanup actions ────────────────────────────────────────────────
@@ -3270,12 +3466,12 @@ export function StitchChart({
     if (next) commit(next);
   };
   const cancelFloating = () => setFloating(null);
-  const scaleFloating = (factor: number) => {
+  const setFloatingSize = (w: number, h: number) => {
     if (!floating) return;
     setFloating({
       ...floating,
-      w: Math.max(1, Math.round(floating.w * factor)),
-      h: Math.max(1, Math.round(floating.h * factor)),
+      w: Math.max(1, Math.min(chart.width, Math.round(w))),
+      h: Math.max(1, Math.min(chart.height, Math.round(h))),
     });
   };
   const resetFloatingSize = () => {
@@ -3358,6 +3554,79 @@ export function StitchChart({
           ? "crosshair"
           : "default";
 
+  const selectionColoursList = canEdit && palette && lassoColours.length > 0 && (
+    <div className="space-y-2 rounded border border-border bg-background/60 p-2">
+      <p className="text-xs font-medium">
+        Colours in this selection — tap one to change it here only
+      </p>
+      {lassoColours.map(({ paletteIdx, count, entry }) => (
+        <div key={paletteIdx} className="space-y-1">
+          <button
+            type="button"
+            onClick={() => setLassoSwapIdx(lassoSwapIdx === paletteIdx ? null : paletteIdx)}
+            className={
+              "flex w-full items-center gap-2 rounded border px-2 py-1 text-left text-xs " +
+              (lassoSwapIdx === paletteIdx
+                ? "border-primary bg-primary/10"
+                : "border-border bg-background")
+            }
+          >
+            <SymbolSwatch
+              entry={entry}
+              symbol={isBackground(entry) ? BACKGROUND_SYMBOL : resolvedSymbols.byIndex[paletteIdx]}
+            />
+            <span className="flex-1 truncate">
+              {isBackground(entry) ? backgroundLabel(entry) : (entry.name ?? entry.id)}
+            </span>
+            <span className="tabular-nums text-muted-foreground">{count} st</span>
+          </button>
+          {lassoSwapIdx === paletteIdx && (
+            <div className="flex flex-wrap items-center gap-2 pl-7">
+              <span className="text-xs text-muted-foreground">Change to:</span>
+              <QuickColours
+                chips={colourChips.filter((c) => c.colour.code !== entry.id)}
+                recent={recentColours}
+                value={null}
+                onChange={(nc) => {
+                  noteRecent(nc);
+                  swapColourInLasso(paletteIdx, nc);
+                }}
+                palette={palette}
+              />
+            </div>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+  const symmetryControl = (
+    <div className="flex w-full flex-wrap items-center gap-1.5" role="group" aria-label="Mirror">
+      <span className="text-xs">Mirror:</span>
+      {(
+        [
+          ["off", "Off"],
+          ["lr", "Left–right"],
+          ["tb", "Top–bottom"],
+          ["four", "Four-way"],
+          ["rot", chart.width === chart.height ? "Rotate ×4" : "Rotate ×2"],
+        ] as const
+      ).map(([id, label]) => (
+        <button
+          key={id}
+          type="button"
+          onClick={() => setSymmetry(id)}
+          aria-pressed={symmetry === id}
+          className={`rounded border px-2 py-1 text-xs ${
+            symmetry === id
+              ? "border-primary bg-primary text-primary-foreground"
+              : "border-border bg-background text-foreground"
+          }`}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
   keysRef.current = {
     undo: () => {
       if (canEdit && past.length) undo();
@@ -3603,14 +3872,7 @@ export function StitchChart({
           <span className="text-xs font-medium">
             {paintStrokeCount > 0 ? `${paintStrokeCount} st this stroke` : ""}
           </span>
-          <label className="flex items-center gap-1.5 text-xs">
-            <input
-              type="checkbox"
-              checked={mirrorPaint}
-              onChange={(e) => setMirrorPaint(e.target.checked)}
-            />
-            Mirror left and right
-          </label>
+          {symmetryControl}
           <span className="text-xs text-muted-foreground">
             {paintTool === "fill"
               ? "Tap an area to fill every touching stitch of that colour."
@@ -3706,6 +3968,7 @@ export function StitchChart({
       {mode === "shapes" && canEdit && palette && (
         <div className="space-y-3 rounded-md border border-border bg-card p-3">
           <div className="flex flex-wrap items-center gap-2">
+            {symmetryControl}
             <span className="text-sm">Colour:</span>
             <QuickColours
               chips={colourChips}
@@ -3996,55 +4259,7 @@ export function StitchChart({
               Clear selection
             </button>
           </div>
-          {lassoColours.length > 0 && (
-            <div className="space-y-2 rounded border border-border bg-background/60 p-2">
-              <p className="text-xs font-medium">
-                Colours in this selection — tap one to change it here only
-              </p>
-              {lassoColours.map(({ paletteIdx, count, entry }) => (
-                <div key={paletteIdx} className="space-y-1">
-                  <button
-                    type="button"
-                    onClick={() => setLassoSwapIdx(lassoSwapIdx === paletteIdx ? null : paletteIdx)}
-                    className={
-                      "flex w-full items-center gap-2 rounded border px-2 py-1 text-left text-xs " +
-                      (lassoSwapIdx === paletteIdx
-                        ? "border-primary bg-primary/10"
-                        : "border-border bg-background")
-                    }
-                  >
-                    <SymbolSwatch
-                      entry={entry}
-                      symbol={
-                        isBackground(entry)
-                          ? BACKGROUND_SYMBOL
-                          : resolvedSymbols.byIndex[paletteIdx]
-                      }
-                    />
-                    <span className="flex-1 truncate">
-                      {isBackground(entry) ? backgroundLabel(entry) : (entry.name ?? entry.id)}
-                    </span>
-                    <span className="tabular-nums text-muted-foreground">{count} st</span>
-                  </button>
-                  {lassoSwapIdx === paletteIdx && (
-                    <div className="flex flex-wrap items-center gap-2 pl-7">
-                      <span className="text-xs text-muted-foreground">Change to:</span>
-                      <QuickColours
-                        chips={colourChips.filter((c) => c.colour.code !== entry.id)}
-                        recent={recentColours}
-                        value={null}
-                        onChange={(nc) => {
-                          noteRecent(nc);
-                          swapColourInLasso(paletteIdx, nc);
-                        }}
-                        palette={palette}
-                      />
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
+          {selectionColoursList}
           <p className="text-[11px] italic text-muted-foreground">
             Move switches to Select mode automatically -- Apply/Cancel and the resize handles are
             the exact same floating-layer controls Select's own Move uses.
@@ -4062,6 +4277,7 @@ export function StitchChart({
                 : "Drag on the chart to select an area"}
             </span>
           </div>
+          {selectionColoursList}
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
@@ -4178,20 +4394,12 @@ export function StitchChart({
                 />
                 Lock aspect ratio
               </label>
-              <button
-                type="button"
-                onClick={() => scaleFloating(0.5)}
-                className="rounded border border-border bg-background px-2 py-1 text-xs"
-              >
-                ½×
-              </button>
-              <button
-                type="button"
-                onClick={() => scaleFloating(2)}
-                className="rounded border border-border bg-background px-2 py-1 text-xs"
-              >
-                2×
-              </button>
+              <FloatingSizeSliders
+                floating={floating}
+                maxW={chart.width}
+                maxH={chart.height}
+                onSize={setFloatingSize}
+              />
               <button
                 type="button"
                 onClick={resetFloatingSize}
@@ -4368,6 +4576,7 @@ export function StitchChart({
           >
             Clear selection
           </button>
+          {selectionColoursList}
         </div>
       )}
       {mode === "background" && canEdit && palette && (
@@ -4934,22 +5143,91 @@ export function StitchChart({
                         )}
                         {canEdit && palette && mode === "none" && keySwapIdx === idx && (
                           <div className="w-full border-t border-border pt-2">
-                            <p className="mb-1.5 text-xs text-muted-foreground">
-                              {bg ? "Background colour:" : "Change every stitch of this colour to:"}
-                            </p>
-                            <QuickColours
-                              chips={colourChips.filter(
-                                (c) => !c.background && c.colour.code !== entry.id,
-                              )}
-                              recent={recentColours.filter((c) => c.code !== threadCodeOf(entry))}
-                              value={null}
-                              onChange={(c) => {
-                                noteRecent(c);
-                                commit(replaceColor(chart, idx, c));
-                                setKeySwapIdx(null);
-                              }}
-                              palette={palette}
-                            />
+                            {!bg && (
+                              <div className="mb-2 flex gap-1.5" role="group">
+                                {(
+                                  [
+                                    ["change", "Change to"],
+                                    ["swap", "Swap with"],
+                                  ] as const
+                                ).map(([id, label]) => (
+                                  <button
+                                    key={id}
+                                    type="button"
+                                    aria-pressed={keySwapMode === id}
+                                    onClick={() => setKeySwapMode(id)}
+                                    className={`rounded border px-2 py-1 text-xs ${
+                                      keySwapMode === id
+                                        ? "border-primary bg-primary text-primary-foreground"
+                                        : "border-border bg-background"
+                                    }`}
+                                  >
+                                    {label}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                            {!bg && keySwapMode === "swap" ? (
+                              <>
+                                <p className="mb-1.5 text-xs text-muted-foreground">
+                                  Swap with another colour in the chart (each takes the other's
+                                  stitches):
+                                </p>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {chart.palette.map((other, oIdx) => {
+                                    if (
+                                      oIdx === idx ||
+                                      !other ||
+                                      other.id === NOT_STITCHABLE ||
+                                      isBackground(other) ||
+                                      usageFor(chart.usage, oIdx, other.id) <= 0
+                                    )
+                                      return null;
+                                    return (
+                                      <button
+                                        key={oIdx}
+                                        type="button"
+                                        aria-label={`Swap with ${other.name ?? other.id}`}
+                                        onClick={() => {
+                                          swapTwoColours(idx, oIdx);
+                                          setKeySwapIdx(null);
+                                        }}
+                                        className="flex items-center gap-1.5 rounded border border-border bg-background px-2 py-1 text-xs"
+                                      >
+                                        <SymbolSwatch
+                                          entry={other}
+                                          symbol={resolvedSymbols.byIndex[oIdx]}
+                                        />
+                                        {threadCodeOf(other)}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </>
+                            ) : (
+                              <>
+                                <p className="mb-1.5 text-xs text-muted-foreground">
+                                  {bg
+                                    ? "Background colour:"
+                                    : "Change every stitch of this colour to:"}
+                                </p>
+                                <QuickColours
+                                  chips={colourChips.filter(
+                                    (c) => !c.background && c.colour.code !== entry.id,
+                                  )}
+                                  recent={recentColours.filter(
+                                    (c) => c.code !== threadCodeOf(entry),
+                                  )}
+                                  value={null}
+                                  onChange={(c) => {
+                                    noteRecent(c);
+                                    commit(replaceColor(chart, idx, c));
+                                    setKeySwapIdx(null);
+                                  }}
+                                  palette={palette}
+                                />
+                              </>
+                            )}
                           </div>
                         )}
                       </li>
