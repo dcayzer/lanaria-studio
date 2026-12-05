@@ -11,6 +11,7 @@ import { runStructuralPass, identifyOutermostRegion } from "./structural-model.t
 import { regularizeSymmetricShapes } from "./subject-symmetry.ts";
 import { tidyStrayStitches } from "./stray-tidy.ts";
 import { redrawSmallLettering } from "./lettering.ts";
+import { foldRareShades } from "./rare-shades.ts";
 import { holeFill, gapBridge } from "./cleanup-passes.ts";
 import { mergeNearDuplicatePaletteEntries, cullTinyEntries } from "./palette-merge.ts";
 import { ciede2000 } from "./chartability.ts";
@@ -4925,6 +4926,11 @@ Deno.serve(async (req) => {
     if (confettiMin > 0) {
       const tidied = tidyStrayStitches(remapped, gridW, gridH, outPalette, outUsage, structuralProtected);
       console.log("near-shade strays tidied:", tidied);
+    }
+
+    if (confettiMin > 0) {
+      const folded = foldRareShades(remapped, outPalette, outUsage);
+      console.log("rare shades folded:", JSON.stringify(folded));
     }
 
     // Final phantom-entry sweep. Five cleanup passes since the last
