@@ -503,6 +503,123 @@ type Floating = {
 };
 type FloatHandle = "move" | "nw" | "ne" | "sw" | "se";
 
+/** One labelled slider with - and + buttons for single-step nudges. */
+function SizeSlider({
+  label,
+  value,
+  min,
+  max,
+  step,
+  display,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  display: string;
+  onChange: (v: number) => void;
+}) {
+  const clamp = (v: number) => Math.max(min, Math.min(max, v));
+  const nudge =
+    "h-8 w-8 shrink-0 rounded border border-border bg-background text-sm disabled:opacity-40";
+  return (
+    <div className="flex w-full items-center gap-2">
+      <span className="w-12 shrink-0 text-xs">{label}</span>
+      <button
+        type="button"
+        aria-label={`Smaller ${label.toLowerCase()}`}
+        className={nudge}
+        disabled={value <= min}
+        onClick={() => onChange(clamp(value - step))}
+      >
+        −
+      </button>
+      <input
+        type="range"
+        aria-label={label}
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        onChange={(e) => onChange(clamp(Number(e.target.value)))}
+        className="min-w-0 flex-1 accent-primary"
+      />
+      <button
+        type="button"
+        aria-label={`Larger ${label.toLowerCase()}`}
+        className={nudge}
+        disabled={value >= max}
+        onClick={() => onChange(clamp(value + step))}
+      >
+        +
+      </button>
+      <span className="w-24 shrink-0 text-right text-xs tabular-nums text-muted-foreground">
+        {display}
+      </span>
+    </div>
+  );
+}
+
+/**
+ * Resize a moved or pasted piece. With the aspect ratio locked, one Size
+ * slider scales it against its original size (in 5% steps, each step at
+ * least one stitch apart via the +/- buttons); unlocked, Width and Height
+ * are set in stitches.
+ */
+function FloatingSizeSliders({
+  floating,
+  maxW,
+  maxH,
+  onSize,
+}: {
+  floating: Floating;
+  maxW: number;
+  maxH: number;
+  onSize: (w: number, h: number) => void;
+}) {
+  const { w, h, srcW, srcH } = floating;
+  if (floating.lockAspect !== false) {
+    const maxPct = Math.max(100, Math.floor(Math.min(4, maxW / srcW, maxH / srcH) * 100));
+    const minPct = Math.min(100, Math.max(10, Math.ceil(100 / Math.min(srcW, srcH))));
+    const pct = Math.round((w / srcW) * 100);
+    return (
+      <SizeSlider
+        label="Size"
+        value={pct}
+        min={minPct}
+        max={maxPct}
+        step={5}
+        display={`${pct}% · ${w}×${h}`}
+        onChange={(p) => onSize((srcW * p) / 100, (srcH * p) / 100)}
+      />
+    );
+  }
+  return (
+    <>
+      <SizeSlider
+        label="Width"
+        value={w}
+        min={1}
+        max={Math.min(maxW, Math.max(srcW * 4, w))}
+        step={1}
+        display={`${w} st`}
+        onChange={(v) => onSize(v, h)}
+      />
+      <SizeSlider
+        label="Height"
+        value={h}
+        min={1}
+        max={Math.min(maxH, Math.max(srcH * 4, h))}
+        step={1}
+        display={`${h} st`}
+        onChange={(v) => onSize(w, v)}
+      />
+    </>
+  );
+}
+
 function normRect(s: SelRect): SelRect {
   return {
     r0: Math.min(s.r0, s.r1),
@@ -3349,12 +3466,12 @@ export function StitchChart({
     if (next) commit(next);
   };
   const cancelFloating = () => setFloating(null);
-  const scaleFloating = (factor: number) => {
+  const setFloatingSize = (w: number, h: number) => {
     if (!floating) return;
     setFloating({
       ...floating,
-      w: Math.max(1, Math.round(floating.w * factor)),
-      h: Math.max(1, Math.round(floating.h * factor)),
+      w: Math.max(1, Math.min(chart.width, Math.round(w))),
+      h: Math.max(1, Math.min(chart.height, Math.round(h))),
     });
   };
   const resetFloatingSize = () => {
@@ -4277,20 +4394,12 @@ export function StitchChart({
                 />
                 Lock aspect ratio
               </label>
-              <button
-                type="button"
-                onClick={() => scaleFloating(0.5)}
-                className="rounded border border-border bg-background px-2 py-1 text-xs"
-              >
-                ½×
-              </button>
-              <button
-                type="button"
-                onClick={() => scaleFloating(2)}
-                className="rounded border border-border bg-background px-2 py-1 text-xs"
-              >
-                2×
-              </button>
+              <FloatingSizeSliders
+                floating={floating}
+                maxW={chart.width}
+                maxH={chart.height}
+                onSize={setFloatingSize}
+              />
               <button
                 type="button"
                 onClick={resetFloatingSize}
