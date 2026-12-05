@@ -4436,6 +4436,8 @@ Deno.serve(async (req) => {
       // Thin strokes are never thickened: a cell is only added when it is
       // the one joining the line up.
       const OUTLINE_MIN_CELLS = 24;
+      const OUTLINE_GROUND_SHARE = 0.9;
+      const outlineShares: number[] = [];
       const INK_TOL = 90;
       let outlineBridged = 0, outlineSpecksCleared = 0;
       const inkFraction = (cell: number, ink: [number, number, number]): number => {
@@ -4558,6 +4560,14 @@ Deno.serve(async (req) => {
             let to = -1, best = 0;
             for (const k in ground) if (ground[+k] > best) { best = ground[+k]; to = +k; }
             if (to < 0) continue;
+            // Only a true in-between shade (part line, part ground) is a
+            // blend speck; a stitch of another colour (an eye) stays.
+            {
+              const L = (i: number) => { const [r, g, b] = hexToRgb(outPalette[i].hex); return rgbToLab(r, g, b); };
+              const sp = L(colour), ln = L(thread), gd = L(to);
+              const d = (a: number[], b: number[]) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+              if (d(sp, ln) + d(sp, gd) > 1.3 * d(ln, gd)) continue;
+            }
             for (const c of run) {
               outUsage[String(colour)] = Math.max(0, (outUsage[String(colour)] ?? 0) - 1);
               remapped[c] = to;
@@ -4704,6 +4714,32 @@ Deno.serve(async (req) => {
         // fill differs by far less and is correctly left alone.
         const DARK_SEGMENT_MIN_CONTRAST = 150;
         const stampedThisSeg = new Set<number>();
+        // Is this a standalone outline drawn across plain ground (an oval or
+        // frame round a picture), or a line drawn inside a subject (a dog's
+        // ear, a jaw, shading strokes)? Only the first gets the outline
+        // repairs below: inside a subject the cells beside the line are real
+        // detail -- an eye, a nose, a dark ear mark -- and must be kept.
+        // Test: the cells either side of the line are almost all one or two
+        // colours.
+        let standaloneOutline = false;
+        if (seg.outputCells.size >= OUTLINE_MIN_CELLS) {
+          const ring = new Map<number, number>();
+          let ringN = 0;
+          for (const c of seg.outputCells) {
+            const cx = c % gridW, cy = (c / gridW) | 0;
+            for (const [dx, dy] of RING) {
+              const x = cx + dx, y = cy + dy;
+              if (x < 0 || y < 0 || x >= gridW || y >= gridH) continue;
+              const n = y * gridW + x;
+              if (seg.outputCells.has(n)) continue;
+              ring.set(remapped[n], (ring.get(remapped[n]) ?? 0) + 1); ringN++;
+            }
+          }
+          const top = [...ring.values()].sort((a, b) => b - a);
+          const share = ringN ? ((top[0] ?? 0) + (top[1] ?? 0)) / ringN : 0;
+          standaloneOutline = share >= OUTLINE_GROUND_SHARE;
+          outlineShares.push(Math.round(share * 100));
+        }
         for (const cell of seg.outputCells) {
           const old = remapped[cell];
           if (old === segThread) { stampedThisSeg.add(cell); continue; }
@@ -4717,7 +4753,7 @@ Deno.serve(async (req) => {
           // one thread along its length: the comparison is with the line's
           // colour, not with the nearest thread to this one cell.)
           let cellIsInk = false;
-          if (seg.outputCells.size >= OUTLINE_MIN_CELLS && inkFraction(cell, clusterColour) >= 0.5) {
+          if (standaloneOutline && inkFraction(cell, clusterColour) >= 0.5) {
             const m = cellInkMean(cell, clusterColour);
             const [oR, oG, oB] = hexToRgb(outPalette[old].hex);
             const dLine = Math.abs(m[0] - clusterColour[0]) + Math.abs(m[1] - clusterColour[1]) + Math.abs(m[2] - clusterColour[2]);
@@ -4774,7 +4810,7 @@ Deno.serve(async (req) => {
             }
           }
         }
-        if (stampedThisSeg.size >= OUTLINE_MIN_CELLS) {
+        if (standaloneOutline && stampedThisSeg.size >= OUTLINE_MIN_CELLS) {
           const r = tidyOutlineStroke(stampedThisSeg, segThread, clusterColour);
           outlineBridged += r.bridged; outlineSpecksCleared += r.cleared;
         }
@@ -4782,7 +4818,7 @@ Deno.serve(async (req) => {
         strokeRecords.push({ cells: stampedThisSeg, thread: segThread });
       }
       if (outlineBridged || outlineSpecksCleared) {
-        console.log("outline tidy:", JSON.stringify({ bridged: outlineBridged, specksCleared: outlineSpecksCleared }));
+        console.log("outline tidy:", JSON.stringify({ bridged: outlineBridged, specksCleared: outlineSpecksCleared, groundShares: outlineShares }));
       }
       CHART_DIAG.segmentAdmitted = [...segmentAdmittedHexes];
       console.log("dark stamp summary:", JSON.stringify({
