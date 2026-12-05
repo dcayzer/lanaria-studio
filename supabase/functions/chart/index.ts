@@ -4190,6 +4190,26 @@ Deno.serve(async (req) => {
           { protectedIndices: nonWhite, deCeiling: 5.0, ignoreMinorityShare: true },
         );
         remapProtected(outlineProtectedIndices, whiteMerge.oldToSurvivor);
+        // The background white and a white in the subject that no one could
+        // tell apart once stitched (dE00 under 3) are one thread: a stitcher
+        // should not buy two. They were kept apart only so the background
+        // could be recoloured on its own; the Background tool now selects a
+        // colour's background stitches (those reaching the chart's edge)
+        // first, so that still works. Real white/cream pairs (dE00 5+) and
+        // every other colour are untouched.
+        {
+          const onlyWhites = new Set<number>();
+          for (let i = 0; i < outPalette.length; i++) {
+            const [r, g, b] = hexToRgb(outPalette[i].hex);
+            if (!isPlainWhite(r, g, b, 230)) onlyWhites.add(i);
+          }
+          const twinMerge = mergeNearDuplicatePaletteEntries(
+            remapped, outPalette, outUsage, symMap, sections, oldToNew,
+            { protectedIndices: onlyWhites, deCeiling: 3.0, ignoreMinorityShare: true },
+          );
+          remapProtected(outlineProtectedIndices, twinMerge.oldToSurvivor);
+          if (twinMerge.merged) console.log("indistinguishable whites merged:", JSON.stringify(twinMerge.merges.map((m) => Math.round(m.dE * 100) / 100)));
+        }
         if (whiteMerge.merged) {
           console.log("near-white consolidation:", JSON.stringify({
             merges: whiteMerge.merges.map((m) => ({ dE: Math.round(m.dE * 100) / 100 })),
