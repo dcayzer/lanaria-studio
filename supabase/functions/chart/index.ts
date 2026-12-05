@@ -1156,6 +1156,11 @@ function pickThreadInFamily(
   let pick = pool[0];
   let pickCost = Infinity;
   for (const i of pool) { const c = shadeCost(i); if (c < pickCost) { pickCost = c; pick = i; } }
+  // A fresh shade is only worth having if it is nearly as good. Otherwise a
+  // pale shadow takes whatever is left in the family, which can be the darkest.
+  for (const i of best.idx) {
+    if (Math.sqrt(shadeCost(i)) + UNUSED_SHADE_MARGIN < Math.sqrt(pickCost)) { pickCost = shadeCost(i); pick = i; }
+  }
   return keepNeutral(sl, keepHue(sl, pick, palRgb), palRgb);
 }
 
@@ -1181,6 +1186,7 @@ const KEEP_HUE_MIN_GAIN = 3;
 const SEGMENT_HUE_DEGREES = 12;
 const NEUTRAL_MAX_LIGHTNESS_GAP = 15;
 const NEUTRAL_PREFERENCE_DE = 4;
+const UNUSED_SHADE_MARGIN = 10;
 
 function isNeutralHex(hex: string): boolean {
   const n = parseInt(hex.slice(1), 16);

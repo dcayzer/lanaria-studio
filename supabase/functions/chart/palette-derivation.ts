@@ -441,6 +441,50 @@ function reserveNeutralTones(
   return { reserved, reservedPopulations, usedIdx };
 }
 
+const BACKDROP_MIN_SHARE = 0.5;
+const BACKDROP_MIN_CHANNEL = 215;
+const BACKDROP_TOLERANCE = 8;
+const BACKDROP_MAX_SWALLOWED = 0.05;
+
+/**
+ * Set a dominant pale backdrop aside as one colour. Left in the pool it takes
+ * several median-cut boxes and swallows the subject's highlights into them, so
+ * a grey dog's chest is stitched as background.
+ */
+function splitBackdrop(samples: Rgb[]): { backdrop: ClusterColour | null; subject: Rgb[] } {
+  const none = { backdrop: null, subject: samples };
+  const bins = new Map<number, number>();
+  let modal = -1, modalCount = 0;
+  for (const [r, g, b] of samples) {
+    if (Math.min(r, g, b) < BACKDROP_MIN_CHANNEL) continue;
+    const key = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
+    const n = (bins.get(key) ?? 0) + 1;
+    bins.set(key, n);
+    if (n > modalCount) { modalCount = n; modal = key; }
+  }
+  if (modal < 0) return none;
+  const centre = [((modal >> 10) << 3) + 4, (((modal >> 5) & 31) << 3) + 4, ((modal & 31) << 3) + 4];
+  const backing: Rgb[] = [], subject: Rgb[] = [];
+  for (const s of samples) {
+    (centre.every((v, c) => Math.abs(s[c] - v) <= BACKDROP_TOLERANCE) ? backing : subject).push(s);
+  }
+  if (backing.length < samples.length * BACKDROP_MIN_SHARE || !subject.length) return none;
+  const mean = (c: number) => Math.round(backing.reduce((t, s) => t + s[c], 0) / backing.length);
+  return { backdrop: { rgb: [mean(0), mean(1), mean(2)] as Rgb, population: backing.length, protected: true }, subject };
+}
+
+/** Share of the subject that has no thread of its own and would be stitched as backdrop. */
+function swallowedShare(subject: Rgb[], backdrop: Rgb, clusters: ClusterColour[]): number {
+  const dist = (a: Rgb, b: Rgb) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+  let lost = 0;
+  for (const s of subject) {
+    let nearest = clusters[0].rgb;
+    for (const c of clusters) if (dist(s, c.rgb) < dist(s, nearest)) nearest = c.rgb;
+    if (dist(nearest, backdrop) <= BACKDROP_TOLERANCE * 2 && dist(s, backdrop) > BACKDROP_TOLERANCE * 3) lost++;
+  }
+  return lost / subject.length;
+}
+
 export function buildClusterColours(
   sourceRgb: Uint8Array,
   total: number,
@@ -472,19 +516,33 @@ export function buildClusterColours(
     : fallbackSamples;
   if (!chosen.length) chosen.push([255, 255, 255]);
 
+  const split = splitBackdrop(chosen);
+  const pooled = clusterSamples(chosen, targetCount, null);
+  if (!split.backdrop) return pooled;
+  // Only step in when pooling actually loses part of the subject: on artwork
+  // it already serves, spare clusters just turn into edge blends.
+  const share = swallowedShare(split.subject, split.backdrop.rgb, pooled);
+  console.log("backdrop swallow share:", share.toFixed(3));
+  return share > BACKDROP_MAX_SWALLOWED ? clusterSamples(split.subject, targetCount, split.backdrop) : pooled;
+}
+
+function clusterSamples(subject: Rgb[], targetCount: number, backdrop: ClusterColour | null): ClusterColour[] {
+  const target = backdrop ? Math.max(1, targetCount - 1) : targetCount;
+  const base = backdrop ? [backdrop] : [];
+
   const reserveCap = Math.max(1, Math.floor(targetCount / 3));
-  const vivid = reserveVividColours(chosen, reserveCap);
-  const neutral = reserveNeutralTones(chosen, vivid.usedIdx);
+  const vivid = reserveVividColours(subject, reserveCap);
+  const neutral = reserveNeutralTones(subject, vivid.usedIdx);
   const reserved = [...vivid.reserved, ...neutral.reserved];
   const reservedPopulations = [...vivid.reservedPopulations, ...neutral.reservedPopulations];
   const usedIdx = new Set<number>([...vivid.usedIdx, ...neutral.usedIdx]);
-  if (!reserved.length) return medianCut(chosen, targetCount);
+  if (!reserved.length) return [...base, ...medianCut(subject, target)];
 
-  const remaining = chosen.filter((_, i) => !usedIdx.has(i));
-  const remainingTarget = Math.max(1, targetCount - reserved.length);
+  const remaining = subject.filter((_, i) => !usedIdx.has(i));
+  const remainingTarget = Math.max(1, target - reserved.length);
   const rest = remaining.length ? medianCut(remaining, remainingTarget) : [];
   const reservedClusters: ClusterColour[] = reserved.map((rgb, i) => ({ rgb, population: reservedPopulations[i], protected: true }));
-  return [...reservedClusters, ...rest];
+  return [...base, ...reservedClusters, ...rest];
 }
 
 /**
