@@ -1543,6 +1543,20 @@ function detectLineSegments(
       }
       const colour: [number, number, number] = [bestEntry.r, bestEntry.g, bestEntry.b];
 
+      const INK_TOLERANCE = 90; // summed RGB difference
+      const inkNear = (cx: number, cy: number): boolean => {
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const nx = cx + dx, ny = cy + dy;
+            if (nx < 0 || ny < 0 || nx >= srcW || ny >= srcH) continue;
+            const o = (ny * srcW + nx) * 3;
+            if (Math.abs(srcPixelRgb[o] - colour[0]) + Math.abs(srcPixelRgb[o + 1] - colour[1]) + Math.abs(srcPixelRgb[o + 2] - colour[2]) <= INK_TOLERANCE) return true;
+          }
+        }
+        return false;
+      };
+      let offColourSkeleton = 0;
+
       // Map skeleton pixels to output grid cells.
       const outputCells = new Set<number>();
       const skelCellsList: Array<[number, number]> = [];
@@ -1551,6 +1565,14 @@ function detectLineSegments(
           if (bmp[y * compW + x] !== 1) continue;
           const srcPx = x + baseX;
           const srcPy = y + baseY;
+          // Only stamp where the line's own colour is actually present. A
+          // thin-pixel component can run on from a real line into the soft
+          // edge of a neighbouring filled shape (a stem joining a flower
+          // head); that edge is a blend of the shape and the ground, nowhere
+          // near the line's colour, and stamping it drew a ring of the line's
+          // colour round the shape. A genuine stroke always has pixels of its
+          // own colour on or right beside its centreline.
+          if (!inkNear(srcPx, srcPy)) { offColourSkeleton++; continue; }
           const gx = Math.floor(srcPx * rw / srcW) + ox;
           const gy = Math.floor(srcPy * rh / srcH) + oy;
           if (gx >= 0 && gx < gridW && gy >= 0 && gy < gridH) {
@@ -1583,7 +1605,7 @@ function detectLineSegments(
         }
       }
 
-      console.log("segment skeleton mapped:", { bboxW, bboxH, sourcePixelCount: pixels.length, skeletonCellCount: outputCells.size, colour });
+      console.log("segment skeleton mapped:", { bboxW, bboxH, sourcePixelCount: pixels.length, skeletonCellCount: outputCells.size, offColourSkeleton, colour });
       if (outputCells.size > 0) {
         segments.push({ colour, outputCells });
       }
