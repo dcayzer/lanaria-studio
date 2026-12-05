@@ -26,7 +26,7 @@ const corsHeaders = {
 const STYLE = "Flat illustration with solid colour areas and crisp edges, no gradients, no shadows, no fabric or stitch texture.";
 const HOUSE = "Symmetrical building with simple rectangular four-pane windows and one chimney.";
 const DRINK = "Salt rim and citrus pith in cream, not pure white.";
-const WHOLE = "The whole subject is complete and entirely inside the frame.";
+const WHOLE = "Full-length view of the entire subject from top to bottom, every part of it visible, with space around it.";
 
 // Only requests that say where something goes are rewritten.
 const PLACEMENT = /\b(on|around|round|upon|wearing|wears|holding|holds|in its|in his|in her|in their)\b/i;
@@ -36,7 +36,8 @@ const PARTIAL = /\b(portrait|bust|close[- ]?up|headshot|head study|head and shou
 const REWRITE_RULES = [
   "You edit descriptions for an image generator, which draws familiar objects in their usual place even when told otherwise.",
   "Rewrite the description so every object that is worn, held or placed is described by its physical shape and its exact location.",
-  "If an object's name suggests a different location from the one requested, do not use that name: describe what it looks like instead, and say that the usual location is bare.",
+  "Describe its distinctive shape, material and ornament closely enough that it could not be mistaken for a plainer object.",
+  "If an object's name suggests a different location from the one requested, do not use that name: describe what it looks like instead, and say that its usual location, a different place from the requested one, is bare.",
   "Keep every subject, colour, pose and style word exactly. Add no new objects, colours or scenery. Do not use negations other than the word bare.",
   "If nothing needs changing, return the description unchanged.",
   "Reply with the description only, on one line.",
@@ -51,7 +52,7 @@ const CHARTABLE = "Bold clear lines and distinct colour areas, no smooth gradien
 
 /** The user's own words, without the style wording the app appends. */
 function userWords(prompt: string): { words: string; appended: string } {
-  const text = prompt.trim();
+  const text = prompt.trim().replace(/["“”]/g, "");
   const cut = text.search(/, (single subject|flat painterly style)/);
   return cut > 0 ? { words: text.slice(0, cut), appended: text.slice(cut + 2) } : { words: text, appended: "" };
 }
@@ -59,7 +60,7 @@ function userWords(prompt: string): { words: string; appended: string } {
 // Style and subject checks read the user's original words; "rewritten" only
 // changes how the objects are described to the image model.
 function buildPrompt(subject: string, rewritten?: string): string {
-  let text = subject.trim();
+  let text = subject.trim().replace(/["\u201C\u201D]/g, "");
   const original = userWords(text).words;
   const period = /\b(antique|heritage|victorian|georgian|engraving|engraved)\b/i.test(text)
     ? ANTIQUE
@@ -69,11 +70,11 @@ function buildPrompt(subject: string, rewritten?: string): string {
   if (period) text = text.replace(/,\s*(flat painterly style|bold colour)/gi, "");
   if (muted) text = text.replace(/,\s*bold colour/gi, "");
   const extras: string[] = [];
+  if (text.includes(", single subject") && !PARTIAL.test(original)) extras.push(WHOLE);
   if (period) extras.push(period);
   if (muted) extras.push("Muted, faded palette.");
   if (/\b(house|cottage|manor|townhouse|building)\b/i.test(text)) extras.push(HOUSE);
   if (/\b(cocktail|margarita|martini|lime|lemon|salt rim)\b/i.test(text)) extras.push(DRINK);
-  if (text.includes(", single subject") && !PARTIAL.test(original)) extras.push(WHOLE);
   // The drawing style goes straight after the user's own words, ahead of the
   // app's appended wording, so the model gives it weight.
   const cut = text.indexOf(", single subject");
@@ -89,6 +90,12 @@ function reply(body: unknown, status = 200): Response {
     status,
     headers: { ...corsHeaders, "Content-Type": "application/json" },
   });
+}
+
+/** "neck bare ... around its neck" would cancel the placement, so drop the "bare". */
+function dropContradictions(text: string): string {
+  return text.replace(/,?\s*\b(\w+) bare\b/gi, (match, part) =>
+    new RegExp(`\\b(on|around|round|upon|to) (its|his|her|their|the) ${part}\\b`, "i").test(text) ? "" : match);
 }
 
 /** Returns undefined (keep the user's words) unless a sound rewrite comes back. */
@@ -108,7 +115,7 @@ async function rewritePlacement(words: string, accountId: string, apiToken: stri
     if (!res.ok) return undefined;
     const out = String((await res.json())?.result?.response ?? "").trim().replace(/^["']|["'.]+$/g, "");
     const sound = out.length >= words.length * 0.6 && out.length <= words.length * 3 + 120 && !/\n|->|:/.test(out);
-    return sound && out !== words ? out : undefined;
+    return sound && out !== words ? dropContradictions(out) : undefined;
   } catch (err) {
     console.error("rewrite failed", String(err));
     return undefined;
