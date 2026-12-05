@@ -10,6 +10,7 @@ import { repairJunctionErosion } from "./junction-repair.ts";
 import { runStructuralPass, identifyOutermostRegion } from "./structural-model.ts";
 import { regularizeSymmetricShapes } from "./subject-symmetry.ts";
 import { tidyStrayStitches } from "./stray-tidy.ts";
+import { redrawSmallLettering } from "./lettering.ts";
 import { holeFill, gapBridge } from "./cleanup-passes.ts";
 import { mergeNearDuplicatePaletteEntries, cullTinyEntries } from "./palette-merge.ts";
 import { ciede2000 } from "./chartability.ts";
@@ -1653,6 +1654,7 @@ const WHITE_MINORITY_MIN_COUNT = 2;          // mirror case: a confidently-white
 const GENERAL_MINORITY_MIN_COUNT = 2;        // a genuinely distinct (non-white) colour minority against a non-white majority
 const GENERAL_MINORITY_MIN_DIST_SQ = 900;    // must be genuinely high-contrast from the majority (~30 Lab units); excludes diffuse glass highlights/gradients (~800 distSq), preserves real distinct boundaries like lime rind vs liquid (~1000+ distSq)
 const WHITE_LAB = rgbToLab(255, 255, 255);
+const MAX_LETTERING_PIXELS = 4_000_000;      // keeps the lettering pass within the function's limits
 
 function areaAverageResize(src: Image, rw: number, rh: number): Image {
   const sw = src.width;
@@ -4894,6 +4896,27 @@ Deno.serve(async (req) => {
     if (inputType !== "photo" && shape !== "brick") {
       const symmetry = regularizeSymmetricShapes(remapped, gridW, gridH, outPalette, outUsage);
       console.log("symmetric shapes:", JSON.stringify(symmetry.shapes));
+    }
+
+    // Small printed lettering is redrawn from the source pixels as one ink on
+    // one ground. The source is laid out exactly as the grid was (contain,
+    // centred, white padding).
+    if (inputType !== "photo" && shape !== "brick") {
+      const cw = img.width / rw, ch = img.height / rh;
+      const lw = Math.round(gridW * cw), lh = Math.round(gridH * ch);
+      if (lw * lh <= MAX_LETTERING_PIXELS) {
+        const left = Math.round(ox * cw), top = Math.round(oy * ch);
+        const full = new Uint8Array(lw * lh * 3).fill(255);
+        for (let y = 0; y < img.height && y + top < lh; y++) {
+          for (let x = 0; x < img.width && x + left < lw; x++) {
+            const from = (y * img.width + x) * 4, to = ((y + top) * lw + x + left) * 3;
+            const alpha = img.bitmap[from + 3] / 255;
+            for (let c = 0; c < 3; c++) full[to + c] = Math.round(img.bitmap[from + c] * alpha + 255 * (1 - alpha));
+          }
+        }
+        const lettering = redrawSmallLettering(full, lw, lh, remapped, gridW, gridH, outPalette, outUsage);
+        console.log("lettering redrawn:", JSON.stringify(lettering));
+      }
     }
 
     // Fold lone near-shade stitches into their surroundings. Runs last so it
