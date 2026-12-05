@@ -11,6 +11,8 @@
 //  3. Neither has a negative prompt. Naming unwanted things tends to draw them,
 //     so negativePrompt is accepted but not sent.
 
+import { MESSAGES, release, reserve } from "./limits.ts";
+
 const MAX_PROMPT = 2048;
 const PRIMARY_MODEL = "flux-2-klein-9b"; // Trial; previous choice: flux-2-klein-4b
 const FALLBACK_MODEL = "flux-1-schnell";
@@ -129,6 +131,8 @@ Deno.serve(async (req) => {
     return new Response(null, { headers: corsHeaders });
   }
 
+  // Held until an image is delivered; returned to the user if anything fails.
+  let held: number | undefined;
   try {
     const { positivePrompt, width = 1024, height = 1024 } = await req.json();
 
@@ -141,6 +145,12 @@ Deno.serve(async (req) => {
     if (!accountId || !apiToken) {
       return reply({ error: "CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_API_TOKEN is not configured" }, 500);
     }
+
+    const reservation = await reserve(req);
+    if (!reservation.ok) {
+      return reply({ error: MESSAGES[reservation.code], code: reservation.code }, reservation.status);
+    }
+    held = reservation.id;
 
     const { words } = userWords(positivePrompt);
     const rewritten = placeObjects(words);
@@ -171,14 +181,20 @@ Deno.serve(async (req) => {
     const b64 = result.b64;
     if (!b64) {
       console.error("Workers AI error", result.status, result.detail);
+      await release(held);
+      held = undefined;
+      // Cloudflare's own daily allowance running out reads as today's limit.
+      if (result.status === 429) return reply({ error: MESSAGES.daily, code: "daily" }, 429);
       return reply({ error: "Image generation failed", status: result.status, detail: result.detail }, 502);
     }
     console.log("generated with", model);
 
     const mime = b64.startsWith("iVBOR") ? "image/png" : "image/jpeg";
-    return reply({ imageUrl: `data:${mime};base64,${b64}`, width, height, model });
+    held = undefined;
+    return reply({ imageUrl: `data:${mime};base64,${b64}`, width, height, model, remaining: reservation.remaining });
   } catch (err) {
     console.error("generate error", err);
+    if (held !== undefined) await release(held);
     return reply({ error: "Unexpected error", detail: String(err).slice(0, 500) }, 500);
   }
 });
