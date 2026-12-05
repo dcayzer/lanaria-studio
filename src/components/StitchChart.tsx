@@ -2047,40 +2047,17 @@ export function StitchChart({
     }
   };
 
-  // Background-key "tap colour to select".
-  // One white thread can serve both the background and white parts of the
-  // subject (a shirt, a highlight), so tapping a colour first selects only
-  // its background stitches: the patches of that colour reaching the edge of
-  // the chart. A second tap adds every other stitch of that colour; a third
-  // clears it.
+  // Background-key "tap colour to select all"
   const toggleAllOfColor = (paletteIdx: number) => {
     setSelection((prev) => {
       const next = new Set(prev);
-      const W = chart.width, H = chart.height;
       const allIndexes: number[] = [];
       for (let i = 0; i < pixels.length; i++) {
         if (pixels[i] === paletteIdx) allIndexes.push(i);
       }
-      const outer: number[] = [];
-      const seen = new Uint8Array(pixels.length);
-      const stack: number[] = [];
-      for (let x = 0; x < W; x++) stack.push(x, (H - 1) * W + x);
-      for (let y = 0; y < H; y++) stack.push(y * W, y * W + W - 1);
-      while (stack.length) {
-        const i = stack.pop()!;
-        if (i < 0 || i >= pixels.length || seen[i] || pixels[i] !== paletteIdx) continue;
-        seen[i] = 1;
-        outer.push(i);
-        const x = i % W;
-        if (x > 0) stack.push(i - 1);
-        if (x < W - 1) stack.push(i + 1);
-        stack.push(i - W, i + W);
-      }
       const allSelected = allIndexes.every((i) => next.has(i));
-      const outerSelected = outer.length > 0 && outer.every((i) => next.has(i));
       if (allSelected) for (const i of allIndexes) next.delete(i);
-      else if (outerSelected || outer.length === 0) for (const i of allIndexes) next.add(i);
-      else for (const i of outer) next.add(i);
+      else for (const i of allIndexes) next.add(i);
       return next;
     });
   };
@@ -3432,7 +3409,7 @@ export function StitchChart({
       {mode === "background" && canEdit && (
         <div className="flex flex-wrap items-center gap-3 rounded-md border border-border bg-card p-3">
           <span className="text-xs text-muted-foreground">
-            Drag on the chart, or tap a colour in the key: once for its background stitches, again for every stitch of it.
+            Drag on the chart or tap a colour in the key to select stitches.
           </span>
           <span className="text-xs text-muted-foreground">
             Selected: {selection.size} st
@@ -3777,7 +3754,7 @@ export function StitchChart({
         )}
         {mode === "background" && (
           <p className="mt-1 text-xs text-muted-foreground">
-            Tap a colour once for its background stitches (those reaching the edge), again for every stitch of that shade.
+            Tap a colour row to select every stitch of that shade.
           </p>
         )}
         <div className="mt-4 space-y-6">
