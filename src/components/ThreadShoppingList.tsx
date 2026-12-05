@@ -16,6 +16,7 @@ import { estimateProjectThreads } from "@/lib/thread-calculator-bridge";
 import type { KnownThreadKey, StitchType } from "@/lib/thread-calculator";
 import type { StashEntry } from "@/lib/thread-inventory";
 import { suggestFromStash } from "@/lib/thread-swap-bridge";
+import { BACKGROUND_CODE, isBackground, threadCodeOf } from "@/lib/background";
 
 interface Props {
   chart: ChartData | null;
@@ -72,6 +73,29 @@ function normaliseChartUsage(chart: ChartData): number[] {
   );
 }
 
+/** One line per thread to buy. The background (B) is its own line until a
+ *  colour is chosen; once it has one, it joins any design colour in the same
+ *  thread, so that thread is bought once. */
+interface BuyGroup { key: string; entry: ChartPaletteEntry; count: number; background: "none" | "unchosen" | "included" }
+function buyGroups(chart: ChartData): BuyGroup[] {
+  const usage = normaliseChartUsage(chart);
+  const groups = new Map<string, BuyGroup>();
+  chart.palette.forEach((entry, i) => {
+    const code = threadCodeOf(entry);
+    const key = code ?? BACKGROUND_CODE;
+    const bg = isBackground(entry);
+    const g = groups.get(key);
+    if (!g) {
+      groups.set(key, { key, entry, count: usage[i], background: bg ? (code ? "included" : "unchosen") : "none" });
+    } else {
+      g.count += usage[i];
+      if (bg) g.background = "included";
+      else if (isBackground(g.entry)) g.entry = entry; // name the line after the design thread
+    }
+  });
+  return [...groups.values()];
+}
+
 function fmt(n: number, dp = 1): string {
   return n.toFixed(dp);
 }
@@ -97,10 +121,10 @@ export function ThreadShoppingList({ chart, meshCount, threadBrand, stash = [], 
 
   const summary = useMemo(() => {
     if (!chart || !knownThreadKey) return null;
-    const usage = normaliseChartUsage(chart);
+    const groups = buyGroups(chart);
     return estimateProjectThreads({
-      usage,
-      palette: chart.palette,
+      usage: groups.map((g) => g.count),
+      palette: groups.map((g) => ({ id: g.key, name: g.entry.name })),
       mesh: meshCount,
       stitchType,
       thread: { knownThreadKey },
@@ -127,9 +151,7 @@ export function ThreadShoppingList({ chart, meshCount, threadBrand, stash = [], 
     );
   }
 
-  const paletteById = new Map<string, ChartPaletteEntry>(
-    chart.palette.map((p) => [p.id, p]),
-  );
+  const groupByKey = new Map(buyGroups(chart).map((g) => [g.key, g]));
 
   return (
     <div className="rounded-md border border-border bg-card p-4">
@@ -194,10 +216,16 @@ export function ThreadShoppingList({ chart, meshCount, threadBrand, stash = [], 
 
       <ul className="mt-3 divide-y divide-border">
         {summary?.lines.map((line) => {
-          const entry = paletteById.get(line.colourId);
+          const group = groupByKey.get(line.colourId);
+          const entry = group?.entry;
           const hex = entry?.hex ?? "#cccccc";
-          const displayName = line.label ?? entry?.name ?? line.colourId;
-          const code = entry?.id ?? line.colourId;
+          const unchosenBg = group?.background === "unchosen";
+          const displayName = unchosenBg
+            ? "Background: choose a colour"
+            : isBackground(entry)
+              ? entry?.name ?? line.colourId
+              : `${entry?.name ?? line.colourId}${group?.background === "included" ? " (incl. background)" : ""}`;
+          const code = unchosenBg ? "B" : line.colourId;
 
           if (line.error) {
             return (
@@ -260,6 +288,7 @@ export function ThreadShoppingList({ chart, meshCount, threadBrand, stash = [], 
                 )}
                 {(() => {
                   if (!threadBrand) return null;
+                  if (unchosenBg) return <p className="mt-1 text-xs text-muted-foreground">Pick the background colour in the colour key; the amount needed is the same whatever colour you choose.</p>;
                   const s = suggestFromStash(threadBrand, code, stash);
                   if (!s) return null;
                   if (s.exact) {

@@ -19,6 +19,7 @@
 import type { ChartData, ChartPaletteEntry } from "@/components/StitchChart";
 import type { ThreadColor } from "@/data/threadPalettes";
 import type { Layer } from "./layer-model";
+import { symbolForEntry } from "./background";
 
 function threadToEntry(c: ThreadColor): ChartPaletteEntry {
   return { id: c.code, name: c.name, family: c.family, hex: c.hex };
@@ -73,12 +74,10 @@ export function codeGridToChart(
     }
   }
 
-  const SYMBOLS =
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*+=?<>/\\|~○●□■△▲▽▼◇◆☆★";
   const usage: Record<string, number> = {};
   const symMap: Record<string, string> = {};
-  palette.forEach((_, idx) => {
-    symMap[String(idx)] = SYMBOLS[idx % SYMBOLS.length];
+  palette.forEach((p, idx) => {
+    symMap[String(idx)] = symbolForEntry(p, idx);
   });
   for (let n = 0; n < pxIdx.length; n++) {
     const k = String(pxIdx[n]);

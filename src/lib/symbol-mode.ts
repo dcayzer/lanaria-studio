@@ -24,6 +24,8 @@
 // and the palette entry field names must be checked against StitchChart.tsx's
 // exported ChartData before use. Both symMap forms are accepted here.
 
+import { isBackground, BACKGROUND_SYMBOL } from "./background";
+
 export type RenderMode = "colour" | "symbol" | "both";
 
 export interface PaletteColourLike {
@@ -53,7 +55,7 @@ export interface SymbolOptions {
 // readable at small size. Grows into punctuation/symbols only after letters
 // and clear digits are exhausted.
 export const DEFAULT_GLYPH_POOL: string[] = [
-  "A","B","C","D","E","F","G","H","J","K","L","M","N","P","Q","R","S","T","U","V","W","X","Y","Z",
+  "A","C","D","E","F","G","H","J","K","L","M","N","P","Q","R","S","T","U","V","W","X","Y","Z",
   "2","3","4","5","6","7","9",
   "a","b","c","d","e","f","g","h","k","m","n","p","q","r","s","t","u","w","y",
   "+","=","/","\\","#","%","&","@","*","<",">","~","^","!","?",
@@ -87,10 +89,14 @@ export function resolveSymbols(
 
   // Pass 1: take existing symbols (symMap wins, then palette.symbol), keeping
   // the first occurrence when two colours claim the same glyph.
+  // "B" belongs to the background entry alone (see background.ts).
   for (let i = 0; i < palette.length; i++) {
-    if (options.sentinelIndex === i) continue;
+    if (isBackground({ id: palette[i]?.code ?? "" })) { byIndex[i] = BACKGROUND_SYMBOL; used.add(BACKGROUND_SYMBOL); }
+  }
+  for (let i = 0; i < palette.length; i++) {
+    if (options.sentinelIndex === i || byIndex[i]) continue;
     const existing = symFromMap(symMap, i) ?? palette[i]?.symbol;
-    if (existing && !used.has(existing)) {
+    if (existing && existing !== BACKGROUND_SYMBOL && !used.has(existing)) {
       byIndex[i] = existing;
       used.add(existing);
     }

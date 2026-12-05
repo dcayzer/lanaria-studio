@@ -29,6 +29,7 @@ import {
 import { shapeMask } from "./shape-outline.ts";
 import { evenStroke } from "./line-evening.ts";
 import { findEyePoints, placeEyes, type EyePoint } from "./eyes.ts";
+import { findBackgroundCells, BACKGROUND_CODE, BACKGROUND_SYMBOL } from "./background.ts";
 import { CHART_DIAG, resetChartDiag } from "./diag.ts";
 import {
   depthsForMask,
@@ -1878,7 +1879,8 @@ function areaAverageResize(src: Image, rw: number, rh: number): Image {
 }
 
 const SYMBOLS =
-  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789★☆●○◆◇■□▲△▼▽♠♥♦♣✚✦✪✱✳✺✿❀❂❄❉❋☀☂☘⚑⚙⚛⚜⚪⚫".split("");
+  // No "B": it marks the background alone (background.ts).
+  "ACDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789★☆●○◆◇■□▲△▼▽♠♥♦♣✚✦✪✱✳✺✿❀❂❄❉❋☀☂☘⚑⚙⚛⚜⚪⚫".split("");
 
 type BorderInput = { style?: string; colors?: (string | null | undefined)[] } | null | undefined;
 
@@ -5248,6 +5250,31 @@ Deno.serve(async (req) => {
           },
         );
         console.log("eyes:", JSON.stringify({ found: eyePoints.length, placed: placedEyes.length }));
+      }
+    }
+
+    // Background as "B" (background.ts): the plain area round the design
+    // becomes its own entry, separate from the design's threads, shown in the
+    // colour found there until the stitcher chooses one.
+    {
+      const bgFound = findBackgroundCells(remapped, gridW, gridH);
+      if (bgFound) {
+        const from = bgFound.colour;
+        const bgIdx = outPalette.length;
+        outPalette.push({ id: BACKGROUND_CODE, name: "Background (your choice)", family: "Background", hex: outPalette[from].hex });
+        sections.push({ name: "Background", paletteIndexes: [bgIdx] });
+        for (const c of bgFound.cells) remapped[c] = bgIdx;
+        outUsage[String(from)] = Math.max(0, (outUsage[String(from)] ?? 0) - bgFound.cells.length);
+        outUsage[String(bgIdx)] = bgFound.cells.length;
+        // "B" is the background's alone.
+        for (const k of Object.keys(symMap)) {
+          if (symMap[k] === BACKGROUND_SYMBOL) {
+            const taken = new Set(Object.values(symMap));
+            symMap[k] = SYMBOLS.find((g) => !taken.has(g) && g !== BACKGROUND_SYMBOL) ?? symMap[k];
+          }
+        }
+        symMap[String(bgIdx)] = BACKGROUND_SYMBOL;
+        console.log("background:", JSON.stringify({ stitches: bgFound.cells.length, shownAs: outPalette[from].hex }));
       }
     }
 

@@ -29,6 +29,7 @@ import {
   ZoomOut,
   type LucideIcon,
 } from "lucide-react";
+import { backgroundEntry, unchosenBackgroundEntry, isBackground, symbolForEntry, backgroundLabel, threadCodeOf, BACKGROUND_SYMBOL } from "@/lib/background";
 
 export type ChartPaletteEntry = {
   id: string;
@@ -93,8 +94,6 @@ function bargelloColumnOffsets(
   return offsets;
 }
 
-const SYMBOLS =
-  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*+=?<>/\\|~○●□■△▲▽▼◇◆☆★";
 
 export type FillSpec =
   | { type: "solid"; colours: ThreadColor[] }
@@ -168,8 +167,8 @@ export function rebuildChart(
     usage[String(ni)] = (usage[String(ni)] ?? 0) + 1;
   }
   const symMap: Record<string, string> = {};
-  newPalette.forEach((_, i) => {
-    symMap[String(i)] = SYMBOLS[i % SYMBOLS.length];
+  newPalette.forEach((p, i) => {
+    symMap[String(i)] = symbolForEntry(p, i);
   });
   const sectionMap = new Map<string, number[]>();
   newPalette.forEach((p, i) => {
@@ -216,8 +215,11 @@ export function buildBlankChart(
   const h = Math.max(1, Math.floor(height));
   const total = w * h;
   const pxIdx = new Uint16Array(total); // all zeros → palette[0]
-  const entry = threadToEntry(fill);
-  return rebuildChart(w, h, [entry], pxIdx) as ChartData;
+  // A blank canvas is all background: its own "B" entry, shown in the
+  // suggested ivory until the stitcher chooses a colour.
+  const entry = unchosenBackgroundEntry(fill.hex);
+  const chart = rebuildChart(w, h, [entry], pxIdx) as ChartData;
+  return { ...chart, sections: [{ name: "Background", paletteIndexes: [0] }] };
 }
 
 
@@ -227,6 +229,16 @@ function replaceColor(
   oldIdx: number,
   newColor: ThreadColor,
 ): ChartData {
+  // The background keeps its own entry and its "B" whatever colour it is
+  // given; it never merges into a design thread of the same colour.
+  if (isBackground(chart.palette[oldIdx])) {
+    const entry = backgroundEntry(newColor);
+    if (chart.palette[oldIdx].id === entry.id) return chart;
+    return {
+      ...chart,
+      palette: chart.palette.map((p, i) => (i === oldIdx ? entry : p)),
+    };
+  }
   const existingNewIdx = chart.palette.findIndex((p) => p.id === newColor.code);
   if (existingNewIdx === oldIdx) return chart;
 
@@ -990,11 +1002,18 @@ export function StitchChart({
     const _maxLum = Math.max(..._palLums);
     // Any palette entry with luminance > 0.90 that is NOT the brightest
     // (background) entry is a near-white design thread — show it visibly.
+    // With a "B" background entry the background is known exactly, so every
+    // other near-white is a design thread whatever its brightness.
+    const _hasBg = drawPalette.some((e) => isBackground(e));
     const _nearWhiteDesign = new Set(
       _palLums.flatMap((lum, i) =>
-        lum > 0.90 && lum < _maxLum - 0.005 ? [i] : [],
+        _hasBg
+          ? (lum > 0.90 && !isBackground(drawPalette[i]) ? [i] : [])
+          : (lum > 0.90 && lum < _maxLum - 0.005 ? [i] : []),
       ),
     );
+    const _font = `${Math.floor(cellSize * 0.6)}px ui-sans-serif, system-ui, sans-serif`;
+    const _boldFont = `800 ${Math.floor(cellSize * 0.66)}px ui-sans-serif, system-ui, sans-serif`;
     for (let y = 0; y < chart.height; y++) {
       for (let x = 0; x < chart.width; x++) {
         const idx = drawPixels[y * chart.width + x];
@@ -1019,7 +1038,10 @@ export function StitchChart({
           } else {
             ctx.fillStyle = rendered.symbolInk;
           }
+          const _bg = isBackground(entry);
+          if (_bg) ctx.font = _boldFont;
           ctx.fillText(rendered.symbol, x * cellSize + cellSize / 2, y * cellSize + cellSize / 2 + 1);
+          if (_bg) ctx.font = _font;
         }
       }
     }
@@ -3758,7 +3780,8 @@ export function StitchChart({
           </p>
         )}
         <div className="mt-4 space-y-6">
-          {chart.sections
+          {[...chart.sections]
+            .sort((a, b) => Number(b.name === "Background") - Number(a.name === "Background"))
             .filter((section) =>
               section.paletteIndexes.some((idx) => chart.palette[idx]?.id !== NOT_STITCHABLE),
             )
@@ -3774,8 +3797,10 @@ export function StitchChart({
                     if (entry.id === NOT_STITCHABLE) return null;
                     const sym = symbolFor(chart.symMap, idx, entry.id);
                   const count = usageFor(chart.usage, idx, entry.id);
+                  const bg = isBackground(entry);
+                  const bgCode = bg ? threadCodeOf(entry) : null;
                   const current: ThreadColor | null = palette
-                    ? palette.find((c) => c.code === entry.id) ?? {
+                    ? palette.find((c) => c.code === (bg ? bgCode : entry.id)) ?? {
                         code: entry.id,
                         name: entry.name,
                         family: entry.family ?? "Other",
@@ -3785,16 +3810,19 @@ export function StitchChart({
                   const rowContent = (
                     <>
                       <span
-                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded border border-border font-mono text-sm"
+                        className={`flex h-8 w-8 shrink-0 items-center justify-center rounded border font-mono ${bg ? "border-foreground text-base font-extrabold" : "border-border text-sm"}`}
                         style={{ backgroundColor: entry.hex, color: "#000" }}
                       >
-                        {sym}
+                        {bg ? BACKGROUND_SYMBOL : sym}
                       </span>
                       <div className="min-w-0 flex-1 text-sm text-left">
-                        <div className="truncate font-medium">{entry.name}</div>
+                        <div className="truncate font-medium">{bg ? backgroundLabel(entry) : entry.name}</div>
                         <div className="text-xs text-muted-foreground">
-                          {entry.id}
-                          {entry.family ? ` · ${entry.family}` : ""} · {count} st
+                          {bg
+                            ? bgCode
+                              ? `${bgCode} · ${count} st`
+                              : `${count} st · ${canEdit ? "pick a shade with the swatch" : "your choice"}`
+                            : <>{entry.id}{entry.family ? ` · ${entry.family}` : ""} · {count} st</>}
                         </div>
                       </div>
                     </>

@@ -5,6 +5,7 @@
 import type { ChartData } from "@/components/StitchChart";
 import { NOT_STITCHABLE } from "./canvas-shape-mask";
 import { resolveSymbols } from "./symbol-mode";
+import { BACKGROUND_SYMBOL, backgroundLabel, isBackground, threadCodeOf } from "./background";
 import { estimateProjectThreads } from "./thread-calculator-bridge";
 import type { KnownThreadKey, StitchType } from "./thread-calculator";
 
@@ -196,8 +197,9 @@ export function closePairs(colours: Array<{ rgb: Rgb; count: number }>): Array<[
 }
 
 /** Give colours that look alike symbols that do not. Others keep theirs. */
-function separateSymbols(colours: Array<{ symbol: string }>, pairs: Array<[number, number]>) {
-  const alike = [...new Set(pairs.flat())];
+function separateSymbols(colours: Array<{ symbol: string; background?: boolean }>, pairs: Array<[number, number]>) {
+  // The background keeps its "B"; only the design colour beside it changes.
+  const alike = [...new Set(pairs.flat())].filter((i) => !colours[i].background);
   const taken = new Set(colours.filter((_, i) => !alike.includes(i)).map((c) => c.symbol));
   const free = SHAPES.filter((s) => !taken.has(s));
   for (const i of alike) {
@@ -218,6 +220,8 @@ function separateSymbols(colours: Array<{ symbol: string }>, pairs: Array<[numbe
 
 interface Colour {
   code: string;
+  /** Background (B) entry: kept apart from the design's threads. */
+  background?: boolean;
   name: string;
   rgb: Rgb;
   symbol: string;
@@ -263,7 +267,15 @@ export function buildPdfModel(chart: ChartData): Model {
     if (at === undefined) {
       at = colours.length;
       byCode.set(p.id, at);
-      colours.push({ code: p.id, name: p.name, rgb: hexRgb(p.hex), symbol: byIndex[i], count: 0 });
+      const bg = isBackground(p);
+      colours.push({
+        code: bg ? (threadCodeOf(p) ?? "Your choice") : p.id,
+        name: bg ? backgroundLabel(p) : p.name,
+        rgb: hexRgb(p.hex),
+        symbol: bg ? BACKGROUND_SYMBOL : byIndex[i],
+        count: 0,
+        background: bg,
+      });
     }
     return at;
   });
@@ -601,6 +613,10 @@ function chartPages(m: Model, o: ChartPdfOptions): Page[] {
   return pages;
 }
 
+/** Quantities are worked out per key row; the background has its own row
+ *  even when it shares a thread with a design colour. */
+const qtyKey = (c: { code: string; background?: boolean }) => (c.background ? `B:${c.code}` : c.code);
+
 const span = (r: { min: number; max: number }, dp: number) => {
   const a = r.min.toFixed(dp);
   const b = r.max.toFixed(dp);
@@ -615,7 +631,7 @@ export function threadQuantities(
   const out = new Map<string, { yards: string; skeins: string }>();
   if (!o.thread) return out;
   const { lines } = estimateProjectThreads({
-    usage: colours.map((c) => ({ id: c.code, count: c.count })),
+    usage: colours.map((c) => ({ id: qtyKey(c), count: c.count })),
     mesh: o.meshCount,
     stitchType: o.thread.stitchType,
     thread: { knownThreadKey: o.thread.key },
@@ -661,6 +677,11 @@ function keyPages(m: Model, o: ChartPdfOptions): Page[] {
     rows.slice(start, start + perPage).forEach((c, i) => {
       const y = TOP + 2 + i * rowH;
       p.text(M + 16, y + 13, c.symbol, 11, { bold: true, align: "centre" });
+      if (c.background) {
+        // Boxed, to set the background apart from the design's colours.
+        p.line(M + 9, y + 3, M + 23, y + 3, 0.8); p.line(M + 9, y + 17, M + 23, y + 17, 0.8);
+        p.line(M + 9, y + 3, M + 9, y + 17, 0.8); p.line(M + 23, y + 3, M + 23, y + 17, 0.8);
+      }
       p.rect(M + 40, y + 3, 38, 13, c.rgb);
       p.text(M + 90, y + 13, c.code, 10);
       const me = m.colours.indexOf(c);
@@ -670,8 +691,8 @@ function keyPages(m: Model, o: ChartPdfOptions): Page[] {
       if (alike.length) p.text(M + 140, y + 18, `Very close to ${alike.slice(0, 4).join("  ")}`, 7, { bold: true });
       p.text(right.stitches, y + 13, c.count.toLocaleString("en-GB"), 10, { align: "right" });
       if (o.thread) {
-        p.text(right.yards, y + 13, need.get(c.code)?.yards ?? "-", 10, { align: "right" });
-        p.text(right.skeins, y + 13, need.get(c.code)?.skeins ?? "-", 10, { align: "right" });
+        p.text(right.yards, y + 13, need.get(qtyKey(c))?.yards ?? "-", 10, { align: "right" });
+        p.text(right.skeins, y + 13, need.get(qtyKey(c))?.skeins ?? "-", 10, { align: "right" });
       }
       p.line(M, y + rowH, PAGE_W - M, y + rowH, 0.25, GREY);
     });
