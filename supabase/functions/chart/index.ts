@@ -27,6 +27,7 @@ import {
   findSalientColourIslands,
 } from "./palette-derivation.ts";
 import { shapeMask } from "./shape-outline.ts";
+import { evenStroke } from "./line-evening.ts";
 import { CHART_DIAG, resetChartDiag } from "./diag.ts";
 import {
   depthsForMask,
@@ -4402,6 +4403,7 @@ Deno.serve(async (req) => {
     // into the surrounding fill, even though they're known-real structural
     // stitches, not inferred ones.
     const segmentStampedCells = new Set<number>();
+    const strokeRecords: Array<{ cells: Set<number>; thread: number }> = [];
     // Hoisted out of the stamping block so the final phantom-entry sweep can
     // protect segment-admitted threads.
     const segmentAdmittedHexes = new Set<string>();
@@ -4777,6 +4779,7 @@ Deno.serve(async (req) => {
           outlineBridged += r.bridged; outlineSpecksCleared += r.cleared;
         }
         for (const cell of stampedThisSeg) segmentStampedCells.add(cell);
+        strokeRecords.push({ cells: stampedThisSeg, thread: segThread });
       }
       if (outlineBridged || outlineSpecksCleared) {
         console.log("outline tidy:", JSON.stringify({ bridged: outlineBridged, specksCleared: outlineSpecksCleared }));
@@ -4845,6 +4848,39 @@ Deno.serve(async (req) => {
     // never treat them as noise nor overwrite them. Union with segment-stamped cells.
     const structuralProtected = new Set(segmentStampedCells);
     for (const c of structuralOwnedCells) structuralProtected.add(c);
+    // Even out the stitch steps along each traced line. Runs after the
+    // structural pass, so frames and bars it drew (and every crossing) are
+    // protected and never moved.
+    {
+      let added = 0, removed = 0, runs = 0;
+      for (const rec of strokeRecords) {
+        // The drawn line is every cell of its thread on or beside the traced
+        // centreline: the vote often supplies part of the width itself.
+        const strokeCells = new Set<number>();
+        for (const c of rec.cells) {
+          const x = c % gridW, y = (c / gridW) | 0;
+          for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+            const nx = x + dx, ny = y + dy;
+            if (nx < 0 || ny < 0 || nx >= gridW || ny >= gridH) continue;
+            const n = ny * gridW + nx;
+            if (remapped[n] === rec.thread) strokeCells.add(n);
+          }
+        }
+        for (const c of rec.cells) segmentStampedCells.delete(c);
+        const before = new Set(strokeCells);
+        const r = evenStroke(remapped, gridW, gridH, strokeCells, rec.thread, (c) => segmentStampedCells.has(c) || structuralOwnedCells.has(c));
+        for (const c of before) if (!strokeCells.has(c)) rec.cells.delete(c);
+        for (const c of strokeCells) if (!before.has(c) || rec.cells.has(c)) rec.cells.add(c);
+        for (const c of rec.cells) segmentStampedCells.add(c);
+        added += r.added; removed += r.removed; runs += r.runs;
+      }
+      if (runs) {
+        for (const k of Object.keys(outUsage)) outUsage[k] = 0;
+        for (let i = 0; i < remapped.length; i++) outUsage[String(remapped[i])] = (outUsage[String(remapped[i])] ?? 0) + 1;
+        console.log("line evening:", JSON.stringify({ runs, added, removed }));
+      }
+    }
+    for (const c of segmentStampedCells) structuralProtected.add(c);
 
     // Confetti cleanup runs BEFORE border stamping, so deliberately-placed
 
