@@ -14,7 +14,6 @@
 const MAX_PROMPT = 2048;
 const PRIMARY_MODEL = "flux-2-klein-4b";
 const FALLBACK_MODEL = "flux-1-schnell";
-const REWRITE_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -29,30 +28,26 @@ const DRINK = "Salt rim and citrus pith in cream, not pure white.";
 const SIDE = "Side profile view, seen directly from the side.";
 // Only when the user asks for it.
 const SIDE_ASKED = /\b(side[- ]?(view|on|profile|facing)|(in|side) profile|profile view|(viewed |seen )?from the side)\b/i;
-const WHOLE = "Full-length view of the entire subject from top to bottom, every part of it visible, with space around it.";
+const WHOLE = "Full-length view of the entire subject from top to bottom, with space around it.";
 
-// The model draws headwear on the head wherever it is asked to go, so only
-// headwear placed elsewhere (or held) is reworded. All other requests are sent
-// exactly as typed.
-const HEADWEAR = "(?:crown|coronet|tiara|diadem|circlet|hat|bonnet|helmet)s?";
+// The model draws some objects in their usual place whatever it is told. These
+// fixed rules reword only those cases, the same way every time. Everything else
+// is sent exactly as typed.
+const CROWN = "(?:crown|coronet|tiara|diadem|circlet)s?";
 const GAP = "(?:(?!(?:with|and|wearing)\\b)[\\w-]+ )";
-const OFF_HEAD = new RegExp(
-  `\\b${HEADWEAR} ${GAP}{0,3}?(?:on|around|round|upon|over|under|to|about) (?:its|his|her|their|the) (?:neck|tail|back|paws?|legs?|ears?|nose|shoulders?|feet|foot)\\b` +
-    `|\\b(?:holding|holds|carrying|carries) (?:a|an|the|its|his|her|their) ${GAP}{0,2}?${HEADWEAR}\\b`,
-  "i",
+const OWNER = "(?:its|his|her|their|the)";
+const CROWN_OFF_HEAD = new RegExp(
+  `\\b${CROWN}(?= ${GAP}{0,3}?(?:on|around|round|upon|over|under|to|about) ${OWNER} (?:neck|tail|back|paws?|legs?|ears?|nose|shoulders?|feet|foot)\\b)` +
+    `|(?<=\\b(?:holding|holds|carrying|carries) (?:a|an|the|its|his|her|their) ${GAP}{0,2})${CROWN}\\b`,
+  "gi",
+);
+const CROWN_SHAPE = "band with a row of tall upright points";
+const BOW_ON_TAIL = new RegExp(
+  `\\b((?:bow|ribbon)s? ${GAP}{0,2}?)(?:tied )?(?:on|upon|around|round|to) (${OWNER}) tail\\b`,
+  "gi",
 );
 // The user asked for part of the subject, so do not demand all of it.
 const PARTIAL = /\b(portrait|bust|close[- ]?up|headshot|head study|head and shoulders|head only|(head|face) of|[a-z]+'s (head|face))\b/i;
-
-const REWRITE_RULES = [
-  "You edit descriptions for an image generator, which draws headwear on the head even when told to put it elsewhere.",
-  "Change only the name of the headwear: replace it with a description of its physical shape, outline first (for example its points or brim), then its material. Keep it under 25 words.",
-  "Copy every other word of the description exactly as written, including the colour, style, view and pose words.",
-  "Keep any colour or ornament the user gave the headwear, and add none that it does not always have.",
-  "Add the words 'head bare' after the subject. Add no new objects, colours or scenery.",
-  "Reply with the description only, on one line.",
-  "Example: a cat with a red hat on its tail -> a cat, head bare, with a red rounded dome with a flat brim, made of felt, on its tail",
-].join(" ");
 
 // Period words describe how a picture is drawn, not only its colours. Lines are
 // kept bold and shading stepped so the result can still be charted.
@@ -102,45 +97,17 @@ function reply(body: unknown, status = 200): Response {
   });
 }
 
-/** "neck bare ... around its neck" would cancel the placement, so drop the "bare". */
-function dropContradictions(text: string): string {
-  return text.replace(/,?\s*\b(\w+) bare\b/gi, (match, part) =>
-    new RegExp(`\\b(on|around|round|upon|to) (its|his|her|their|the) ${part}\\b`, "i").test(text) ? "" : match);
-}
-
-/** True when every word the user typed, other than the headwear's name, survives. */
-function keepsWords(words: string, out: string): boolean {
-  const have = new Set(out.toLowerCase().match(/[a-z0-9'-]+/g) ?? []);
-  const skip = new RegExp(`^(?:a|an|the|its|his|her|their|${HEADWEAR})$`);
-  return (words.toLowerCase().match(/[a-z0-9'-]+/g) ?? []).every((w) => skip.test(w) || have.has(w));
-}
-
-/** Returns undefined (keep the user's words) unless a sound rewrite comes back. */
-async function rewritePlacement(words: string, accountId: string, apiToken: string): Promise<string | undefined> {
-  if (!OFF_HEAD.test(words) || words.length > 600) return undefined;
-  try {
-    const res = await fetch(`https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/${REWRITE_MODEL}`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${apiToken}`, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        messages: [{ role: "system", content: REWRITE_RULES }, { role: "user", content: words }],
-        temperature: 0.1,
-        max_tokens: 200,
-      }),
-      signal: AbortSignal.timeout(8000),
-    });
-    if (!res.ok) return undefined;
-    const out = String((await res.json())?.result?.response ?? "").trim().replace(/^["']|["'.]+$/g, "");
-    const sound = out.length >= words.length * 0.6 && out.length <= words.length * 3 + 120 && !/\n|->|:/.test(out);
-    if (!sound || out === words || !keepsWords(words, out)) {
-      console.log("rewrite rejected:", words, "=>", out);
-      return undefined;
-    }
-    return dropContradictions(out);
-  } catch (err) {
-    console.error("rewrite failed", String(err));
-    return undefined;
-  }
+/** Returns undefined (keep the user's words) unless one of the fixed rules applies. */
+function placeObjects(words: string): string | undefined {
+  const bare: string[] = [];
+  let out = words.replace(CROWN_OFF_HEAD, CROWN_SHAPE);
+  // Do not ask for a bare head or neck if the user puts something there.
+  if (out !== words && !/\b(head|hat|bonnet|helmet)\b/i.test(words)) bare.push("head bare");
+  const bow = out.search(BOW_ON_TAIL) >= 0;
+  out = out.replace(BOW_ON_TAIL, "$1tied around $2 tail");
+  if (bow && !/\b(neck|collar|scarf|necklace)\b/i.test(words)) bare.push("neck bare");
+  if (out === words && !bare.length) return undefined;
+  return [out.replace(/[.\s]+$/, ""), ...bare].join(", ");
 }
 
 async function callModel(
@@ -177,7 +144,7 @@ Deno.serve(async (req) => {
     }
 
     const { words } = userWords(positivePrompt);
-    const rewritten = await rewritePlacement(words, accountId, apiToken);
+    const rewritten = placeObjects(words);
     if (rewritten) console.log("rewritten:", words, "=>", rewritten);
     const prompt = buildPrompt(positivePrompt, rewritten);
     const run = `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/@cf/black-forest-labs/`;
