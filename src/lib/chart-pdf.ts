@@ -121,6 +121,95 @@ async function writePdf(pages: Page[]): Promise<Uint8Array> {
   return out;
 }
 
+// ---------------------------------------------------------------- close shades
+
+/** Shades nearer than this are easy to confuse in a paint pot (CIEDE2000). */
+export const CLOSE_SHADE = 8;
+const MAX_PAIR_PAGES = 8;
+/** Bold, unlike shapes; neighbours in this list never resemble each other. */
+const SHAPES = ["+", "O", "#", "=", "^", "@", "/", "%", "<", "Z", "*", "X", ">", "&", "?", "~"];
+
+function lab([r, g, b]: Rgb): [number, number, number] {
+  const lin = (v: number) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+  const [R, G, B] = [lin(r), lin(g), lin(b)];
+  const f = (t: number) => (t > 216 / 24389 ? Math.cbrt(t) : ((24389 / 27) * t + 16) / 116);
+  const x = f((0.4124 * R + 0.3576 * G + 0.1805 * B) / 0.95047);
+  const y = f(0.2126 * R + 0.7152 * G + 0.0722 * B);
+  const z = f((0.0193 * R + 0.1192 * G + 0.9505 * B) / 1.08883);
+  return [116 * y - 16, 500 * (x - y), 200 * (y - z)];
+}
+
+/** Perceived colour difference (CIEDE2000). */
+export function deltaE(l1: [number, number, number], l2: [number, number, number]): number {
+  const rad = Math.PI / 180;
+  const [L1, a1, b1] = l1;
+  const [L2, a2, b2] = l2;
+  const c = (Math.hypot(a1, b1) + Math.hypot(a2, b2)) / 2;
+  const g = 0.5 * (1 - Math.sqrt(c ** 7 / (c ** 7 + 25 ** 7)));
+  const p1 = (1 + g) * a1;
+  const p2 = (1 + g) * a2;
+  const C1 = Math.hypot(p1, b1);
+  const C2 = Math.hypot(p2, b2);
+  const hue = (a: number, b: number) => (a === 0 && b === 0 ? 0 : (Math.atan2(b, a) / rad + 360) % 360);
+  const h1 = hue(p1, b1);
+  const h2 = hue(p2, b2);
+  let dh = C1 * C2 === 0 ? 0 : h2 - h1;
+  if (dh > 180) dh -= 360;
+  if (dh < -180) dh += 360;
+  const dH = 2 * Math.sqrt(C1 * C2) * Math.sin((dh / 2) * rad);
+  const L = (L1 + L2) / 2;
+  const C = (C1 + C2) / 2;
+  let H = h1 + h2;
+  if (C1 * C2 !== 0) H = Math.abs(h1 - h2) <= 180 ? H / 2 : H < 360 ? (H + 360) / 2 : (H - 360) / 2;
+  const T = 1 - 0.17 * Math.cos((H - 30) * rad) + 0.24 * Math.cos(2 * H * rad) +
+    0.32 * Math.cos((3 * H + 6) * rad) - 0.2 * Math.cos((4 * H - 63) * rad);
+  const SL = 1 + (0.015 * (L - 50) ** 2) / Math.sqrt(20 + (L - 50) ** 2);
+  const SC = 1 + 0.045 * C;
+  const SH = 1 + 0.015 * C * T;
+  const RT = -Math.sin(60 * Math.exp(-(((H - 275) / 25) ** 2)) * rad) * 2 * Math.sqrt(C ** 7 / (C ** 7 + 25 ** 7));
+  const dL = (L2 - L1) / SL;
+  const dC = (C2 - C1) / SC;
+  const dHs = dH / SH;
+  return Math.sqrt(dL * dL + dC * dC + dHs * dHs + RT * dC * dHs);
+}
+
+/** Pairs of stitched colours that look alike, closest first. */
+export function closePairs(colours: Array<{ rgb: Rgb; count: number }>): Array<[number, number]> {
+  const labs = colours.map((c) => lab(c.rgb));
+  const found: Array<{ a: number; b: number; d: number }> = [];
+  for (let a = 0; a < colours.length; a++) {
+    for (let b = a + 1; b < colours.length; b++) {
+      if (!colours[a].count || !colours[b].count) continue;
+      const d = deltaE(labs[a], labs[b]);
+      if (d < CLOSE_SHADE) {
+        // Lighter shade first: it is the one to paint first.
+        const lighter = labs[a][0] >= labs[b][0];
+        found.push({ a: lighter ? a : b, b: lighter ? b : a, d });
+      }
+    }
+  }
+  return found.sort((p, q) => p.d - q.d).map((p) => [p.a, p.b]);
+}
+
+/** Give colours that look alike symbols that do not. Others keep theirs. */
+function separateSymbols(colours: Array<{ symbol: string }>, pairs: Array<[number, number]>) {
+  const alike = [...new Set(pairs.flat())];
+  const taken = new Set(colours.filter((_, i) => !alike.includes(i)).map((c) => c.symbol));
+  const free = SHAPES.filter((s) => !taken.has(s));
+  for (const i of alike) {
+    const next = free.shift();
+    if (!next) break;
+    colours[i].symbol = next;
+    taken.add(next);
+  }
+  // Any colour left over must not now duplicate a newly given shape.
+  const seen = new Set<string>();
+  for (const c of colours) {
+    if (seen.has(c.symbol)) c.symbol = free.shift() ?? c.symbol;
+    seen.add(c.symbol);
+  }
+}
+
 // ---------------------------------------------------------------- chart model
 
 interface Colour {
@@ -137,6 +226,8 @@ interface Model {
   /** Index into colours per stitch, -1 where nothing is stitched. */
   cells: Int16Array;
   colours: Colour[];
+  /** Look-alike shades as [lighter, darker] indexes into colours. */
+  pairs: Array<[number, number]>;
 }
 
 const hexRgb = (hex: string): Rgb => {
@@ -182,7 +273,9 @@ export function buildPdfModel(chart: ChartData): Model {
       if (c >= 0) colours[c].count++;
     }
   }
-  return { width, height, cells, colours };
+  const pairs = closePairs(colours);
+  separateSymbols(colours, pairs);
+  return { width, height, cells, colours, pairs };
 }
 
 /** Steps from each stitch to the nearest edge of its patch of colour. */
@@ -335,7 +428,7 @@ function coverPage(m: Model, o: ChartPdfOptions, contents: string[]): Page {
   facts.forEach((f, i) => p.text(M, 108 + i * 15, f, 10));
 
   const boxW = PAGE_W - 2 * M;
-  const boxH = 380;
+  const boxH = 340;
   const cell = Math.min(boxW / m.width, boxH / m.height);
   const left = (PAGE_W - cell * m.width) / 2;
   const top = 192;
@@ -349,7 +442,7 @@ function coverPage(m: Model, o: ChartPdfOptions, contents: string[]): Page {
     }
   }
 
-  let ty = 604;
+  let ty = 560;
   const section = (heading: string, lines: string[]) => {
     p.text(M, ty, heading, 11, { bold: true });
     ty += 15;
@@ -365,7 +458,9 @@ function coverPage(m: Model, o: ChartPdfOptions, contents: string[]): Page {
     "2. Join the pages, then tape the canvas on top, threads square to the template lines.",
     "3. Check ten stitches against ten squares before you start.",
     "4. Use acrylic or fabric paint that is waterproof once dry. Keep it thin so holes stay open.",
-    "5. Leave to dry completely before stitching.",
+    "5. Paint one shade at a time, finishing every patch before opening the next. Lighter shades first.",
+    "6. Dab each paint on a scrap of canvas, write its symbol beside it, and compare in daylight.",
+    "7. Leave to dry completely before stitching.",
   ]);
   section("To stitch from the chart", ["Count from the chart onto blank canvas. Heavy gridlines mark every ten stitches."]);
   return p;
@@ -514,12 +609,16 @@ function keyPages(m: Model, o: ChartPdfOptions): Page[] {
     p.text(M + 110, TOP - 6, "Code", 8, { bold: true });
     p.text(M + 180, TOP - 6, "Name", 8, { bold: true });
     p.text(PAGE_W - M, TOP - 6, "Stitches", 8, { bold: true, align: "right" });
+    if (m.pairs.length) p.text(M, 76, "Some shades are very close: label both pots with their symbols before opening them.", 9, { bold: true });
     rows.slice(start, start + perPage).forEach((c, i) => {
-      const y = TOP + i * 19;
+      const y = TOP + 2 + i * 19;
       p.text(M + 16, y + 13, c.symbol, 11, { bold: true, align: "centre" });
       p.rect(M + 50, y + 3, 44, 13, c.rgb);
       p.text(M + 110, y + 13, c.code, 10);
       p.text(M + 180, y + 13, c.name, 10);
+      const me = m.colours.indexOf(c);
+      const alike = m.pairs.filter((q) => q.includes(me)).map(([a, b]) => m.colours[a === me ? b : a].symbol);
+      if (alike.length) p.text(M + 340, y + 13, `Very close to ${alike.slice(0, 4).join("  ")}`, 8, { bold: true });
       p.text(PAGE_W - M, y + 13, c.count.toLocaleString("en-GB"), 10, { align: "right" });
       p.line(M, y + 19, PAGE_W - M, y + 19, 0.25, GREY);
     });
@@ -528,16 +627,69 @@ function keyPages(m: Model, o: ChartPdfOptions): Page[] {
   return pages;
 }
 
+/** The whole design on one page, showing where each of two close shades goes. */
+function pairPages(m: Model, o: ChartPdfOptions): Page[] {
+  const boxTop = 128;
+  const cell = Math.min((PAGE_W - 2 * M) / m.width, (PAGE_H - boxTop - M) / m.height);
+  const left = (PAGE_W - cell * m.width) / 2;
+  const px = (x: number) => left + x * cell;
+  const py = (y: number) => boxTop + y * cell;
+  const at = (x: number, y: number) => (x < 0 || y < 0 || x >= m.width || y >= m.height ? -1 : m.cells[y * m.width + x]);
+  const light: Rgb = [0.72, 0.72, 0.72];
+
+  return m.pairs.slice(0, MAX_PAIR_PAGES).map(([a, b]) => {
+    const p = new Page();
+    const A = m.colours[a];
+    const B = m.colours[b];
+    heading(p, o, `close shades ${A.symbol} and ${B.symbol}`, "Not actual size. Use this to see where each shade goes.");
+    [[light, A, "Grey"], [BLACK, B, "Black"]].forEach(([fill, c, word], i) => {
+      const colour = c as Colour;
+      const y = 80 + i * 18;
+      p.rect(M, y, 20, 12, fill as Rgb);
+      p.text(M + 28, y + 10, `${word}:  ${colour.code}  ${colour.name},  symbol  ${colour.symbol}${i === 0 ? "   (paint first)" : ""}`, 10);
+      p.rect(PAGE_W - M - 44, y, 44, 12, colour.rgb);
+    });
+    for (let y = 0; y < m.height; y++) {
+      for (let x = 0; x < m.width; ) {
+        const c = at(x, y);
+        let run = 1;
+        while (x + run < m.width && at(x + run, y) === c) run++;
+        if (c === a || c === b) p.rect(px(x), py(y), run * cell + 0.1, cell + 0.1, c === a ? light : BLACK);
+        x += run;
+      }
+    }
+    for (let y = 0; y <= m.height; y++) {
+      for (let x = 0; x < m.width; ) {
+        let run = 0;
+        while (x + run < m.width && at(x + run, y - 1) !== at(x + run, y)) run++;
+        if (run) p.line(px(x), py(y), px(x + run), py(y), 0.3, GREY);
+        x += run || 1;
+      }
+    }
+    for (let x = 0; x <= m.width; x++) {
+      for (let y = 0; y < m.height; ) {
+        let run = 0;
+        while (y + run < m.height && at(x - 1, y + run) !== at(x, y + run)) run++;
+        if (run) p.line(px(x), py(y), px(x), py(y + run), 0.3, GREY);
+        y += run || 1;
+      }
+    }
+    return p;
+  });
+}
+
 export async function buildChartPdf(chart: ChartData, o: ChartPdfOptions): Promise<Uint8Array> {
   const m = buildPdfModel(chart);
   const template = templatePages(m, o);
   const symbols = chartPages(m, o);
   const key = keyPages(m, o);
+  const shades = pairPages(m, o);
   const count = (k: number) => `${k} page${k === 1 ? "" : "s"}`;
   const cover = coverPage(m, o, [
     `Painting template, actual size: ${count(template.length)}`,
     `Symbol chart: ${count(symbols.length)}`,
     `Thread key: ${count(key.length)}`,
+    ...(shades.length ? [`Close-shade guides: ${count(shades.length)}`] : []),
   ]);
-  return writePdf([cover, ...template, ...symbols, ...key]);
+  return writePdf([cover, ...template, ...symbols, ...key, ...shades]);
 }
