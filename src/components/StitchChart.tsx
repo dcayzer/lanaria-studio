@@ -4,7 +4,7 @@ import type { ThreadColor } from "@/data/threadPalettes";
 import { drawShapeOutline } from "@/lib/canvasShapeOutline";
 import type { CanvasShape } from "@/lib/canvasShapes";
 import { NOT_STITCHABLE } from "@/lib/canvas-shape-mask";
-import { setStitched, progressStats, type ProgressGrid } from "@/lib/progress-tracking";
+import { setStitched, progressStats, perColorProgress, type ProgressGrid } from "@/lib/progress-tracking";
 import { regionAt } from "@/lib/flood-fill";
 import { resolveSymbols, cellRender, type RenderMode, type PaletteColourLike } from "@/lib/symbol-mode";
 import { findConfetti, planConfettiCleanup, planSingleRegionCleanup, dominantSurroundingColour } from "@/lib/confetti-cleanup";
@@ -29,6 +29,7 @@ import {
   ZoomOut,
   type LucideIcon,
 } from "lucide-react";
+import { QuickColours, type ColourChip } from "@/components/QuickColours";
 import { backgroundEntry, unchosenBackgroundEntry, isBackground, symbolForEntry, backgroundLabel, threadCodeOf, BACKGROUND_SYMBOL } from "@/lib/background";
 
 export type ChartPaletteEntry = {
@@ -307,6 +308,21 @@ function replaceColor(
 }
 
 // Apply a background fill over a mask of stitch indexes. Mirrors prototype's
+/** A colour swatch carrying its chart symbol, as on the chart and in the key. */
+function SymbolSwatch({ entry, symbol, size = 20 }: { entry: ChartPaletteEntry; symbol?: string; size?: number }) {
+  const v = entry.hex.replace("#", "");
+  const lum = (0.299 * parseInt(v.slice(0, 2), 16) + 0.587 * parseInt(v.slice(2, 4), 16) + 0.114 * parseInt(v.slice(4, 6), 16)) / 255;
+  const bg = isBackground(entry);
+  return (
+    <span
+      className={`flex shrink-0 items-center justify-center rounded-sm border font-mono ${bg ? "border-foreground font-extrabold" : "border-border font-semibold"}`}
+      style={{ width: size, height: size, fontSize: size * 0.6, background: entry.hex, color: lum > 0.55 ? "#1a1a1a" : "#ffffff" }}
+    >
+      {symbol ?? ""}
+    </span>
+  );
+}
+
 // applyBackgroundFill: works in flat-pixel space then rebuilds chart metadata.
 function applyBackgroundFill(
   chart: ChartData,
@@ -597,6 +613,16 @@ export function StitchChart({
   const [chartWindowHeight, setChartWindowHeight] = useState(480);
   // Highlight one colour (others dimmed) -- for stitching a colour at a time.
   const [highlightIdx, setHighlightIdx] = useState<number | null>(null);
+  // Colour key row whose "Change to" choices are open.
+  const [keySwapIdx, setKeySwapIdx] = useState<number | null>(null);
+  // First-time guide to the chart gestures (shown once per device).
+  const [showGuide, setShowGuide] = useState<boolean>(() => {
+    try { return localStorage.getItem("lanaria.chartGuideSeen") !== "1"; } catch { return false; }
+  });
+  const dismissGuide = () => {
+    setShowGuide(false);
+    try { localStorage.setItem("lanaria.chartGuideSeen", "1"); } catch { /* private mode */ }
+  };
   // Paint mirrored left-to-right about the chart's centre.
   const [mirrorPaint, setMirrorPaint] = useState(false);
   // Paint sub-tool: brush, fill an area, or pick a colour from the chart.
@@ -979,6 +1005,13 @@ export function StitchChart({
   // One-finger pan (no tool selected, touch) and its release momentum.
   const panRef = useRef<{ x: number; y: number; left: number; top: number; vx: number; vy: number; t: number } | null>(null);
   const inertiaRaf = useRef(0);
+  // Long-press (finger held still ~half a second): Paint picks that stitch's
+  // colour, Progress marks its whole patch, no tool shows only its colour.
+  const longPressRef = useRef<{ timer: number; x: number; y: number } | null>(null);
+  const cancelLongPress = () => {
+    if (longPressRef.current) clearTimeout(longPressRef.current.timer);
+    longPressRef.current = null;
+  };
   const stopInertia = () => {
     if (inertiaRaf.current) cancelAnimationFrame(inertiaRaf.current);
     inertiaRaf.current = 0;
@@ -1179,6 +1212,51 @@ export function StitchChart({
     [paletteLike, existingSymArray, notStitchableIdx],
   );
 
+  // Colours offered by every tool: the chart's own colours with their chart
+  // symbols (background first, then most used), plus recently used threads.
+  const colourChips = useMemo((): ColourChip[] => {
+    const out: ColourChip[] = [];
+    chart.palette.forEach((entry, idx) => {
+      if (!entry || entry.id === NOT_STITCHABLE) return;
+      const count = usageFor(chart.usage, idx, entry.id);
+      if (count <= 0) return;
+      const bg = isBackground(entry);
+      const code = threadCodeOf(entry);
+      const thread = !bg && palette ? palette.find((c) => c.code === code) : undefined;
+      out.push({
+        colour: thread ?? { code: entry.id, name: bg ? backgroundLabel(entry) : entry.name, family: bg ? "Background" : entry.family ?? "Other", hex: entry.hex },
+        symbol: bg ? BACKGROUND_SYMBOL : resolvedSymbols.byIndex[idx],
+        count,
+        background: bg,
+      });
+    });
+    return out.sort((a, b) => Number(!!b.background) - Number(!!a.background) || (b.count ?? 0) - (a.count ?? 0));
+  }, [chart.palette, chart.usage, palette, resolvedSymbols]);
+  const recentKey = `lanaria.recentColours.${palette?.[0]?.code ?? "x"}`;
+  const [recentColours, setRecentColours] = useState<ThreadColor[]>(() => {
+    try { return JSON.parse(localStorage.getItem(recentKey) ?? "[]") as ThreadColor[]; } catch { return []; }
+  });
+  const noteRecent = useCallback((c: ThreadColor | null) => {
+    if (!c || c.code === "BG" || c.code.startsWith("BG:")) return;
+    setRecentColours((r) => {
+      const next = [c, ...r.filter((x) => x.code !== c.code)].slice(0, 8);
+      try { localStorage.setItem(recentKey, JSON.stringify(next)); } catch { /* private mode */ }
+      return next;
+    });
+  }, [recentKey]);
+  const choosePaint = (c: ThreadColor) => { setPaintColor(c); noteRecent(c); };
+  // Stitches done and left per colour, for marking off as you stitch.
+  const colourProgress = useMemo(() => {
+    const m = new Map<string, { total: number; completed: number }>();
+    if (!progress) return m;
+    for (const r of perColorProgress(progress, codeGrid, NOT_STITCHABLE)) m.set(r.code, { total: r.total, completed: r.completed });
+    return m;
+  }, [progress, codeGrid]);
+  const anyProgress = useMemo(() => {
+    for (const v of colourProgress.values()) if (v.completed > 0) return true;
+    return false;
+  }, [colourProgress]);
+
   // The canvas is only as big as the visible window onto the chart and is
   // redrawn for the current scroll position, so drawing cost and memory stay
   // the same at any zoom (a full-size canvas at high zoom overran the
@@ -1304,7 +1382,7 @@ export function StitchChart({
           const _bg = isBackground(entry);
           // With colours showing, the background's B is drawn faintly so the
           // design reads first; in symbols-only view it is full strength.
-          if (_bg) { ctx.font = _boldFont; if (viewMode !== "symbol") ctx.globalAlpha = 0.3; }
+          if (_bg) { ctx.font = _boldFont; if (viewMode !== "symbol") ctx.globalAlpha = 0.18; }
           ctx.fillText(rendered.symbol, x * cellSize + cellSize / 2, y * cellSize + cellSize / 2 + 1);
           if (_bg) { ctx.font = _font; ctx.globalAlpha = 1; }
         }
@@ -1891,6 +1969,37 @@ export function StitchChart({
   };
 
   // ── Pointer handlers ───────────────────────────────────────────────────────
+  const onLongPress = (cell: { x: number; y: number; idx: number }) => {
+    try { navigator.vibrate?.(12); } catch { /* not supported */ }
+    const entry = chart.palette[pixels[cell.idx]];
+    if (!entry || entry.id === NOT_STITCHABLE) return;
+    if (mode === "paint") {
+      // Drop the one-stitch stroke the press began, then pick the colour.
+      liveRef.current = null;
+      setLive(null);
+      paintRef.current.active = false;
+      const chip = colourChips.find((c) => c.colour.code === entry.id || c.colour.code === threadCodeOf(entry));
+      if (chip) choosePaint(chip.colour);
+      setPaintTool("brush");
+      return;
+    }
+    if (mode === "progress" && progress && onProgressChange) {
+      // Mark (or unmark) the whole patch of this colour, as the press's own
+      // first tap did for the one stitch.
+      const done = progressDragRef.current.add;
+      progressDragRef.current.active = false;
+      const region = regionAt({ cells: pixels, width: chart.width, height: chart.height }, cell.x, cell.y, {});
+      const next = progress.map((row) => row.slice());
+      for (const i of region) next[(i / chart.width) | 0][i % chart.width] = done;
+      onProgressChange(next);
+      return;
+    }
+    if (mode === "none") {
+      panRef.current = null;
+      setHighlightIdx((h) => (h === pixels[cell.idx] ? null : pixels[cell.idx]));
+    }
+  };
+
   const onPointerDown = (e: React.PointerEvent<HTMLElement>) => {
     // Pinch-zoom tracking happens BEFORE any mode-specific logic, and for
     // EVERY pointer (even when mode === "none", so pinch-zoom works while
@@ -1903,7 +2012,22 @@ export function StitchChart({
       // is still down).
       if (e.isPrimary) activePointersRef.current.clear();
       activePointersRef.current.set(e.pointerId, windowPoint(e));
+      cancelLongPress();
+      if (e.pointerType === "touch" && e.isPrimary) {
+        const lpCell = cellFromEvent(e);
+        if (lpCell) {
+          longPressRef.current = {
+            x: e.clientX,
+            y: e.clientY,
+            timer: window.setTimeout(() => {
+              longPressRef.current = null;
+              onLongPress(lpCell);
+            }, 450),
+          };
+        }
+      }
       if (activePointersRef.current.size === 2) {
+        cancelLongPress();
         // Second finger just landed -- cancel any single-pointer gesture
         // already in flight so it can't be corrupted by this new pointer,
         // then start pinch tracking.
@@ -1995,9 +2119,8 @@ export function StitchChart({
     if (mode === "paint" && paintTool === "pick") {
       // Eyedropper: take the colour of the tapped stitch, then back to the brush.
       const entry = chart.palette[pixels[cell.idx]];
-      const code = entry ? threadCodeOf(entry) : null;
-      const found = code && palette ? palette.find((c) => c.code === code) : null;
-      if (found) setPaintColor(found);
+      const chip = entry ? colourChips.find((c) => c.colour.code === entry.id || c.colour.code === threadCodeOf(entry)) : undefined;
+      if (chip) choosePaint(chip.colour);
       setPaintTool("brush");
       return;
     }
@@ -2139,6 +2262,7 @@ export function StitchChart({
     if (activePointersRef.current.has(e.pointerId)) {
       activePointersRef.current.set(e.pointerId, windowPoint(e));
     }
+    if (longPressRef.current && Math.hypot(e.clientX - longPressRef.current.x, e.clientY - longPressRef.current.y) > 10) cancelLongPress();
     if (pinchRef.current && activePointersRef.current.size >= 2) {
       const pts = Array.from(activePointersRef.current.values()).slice(0, 2);
       const dist = pointerDistance(pts[0], pts[1]);
@@ -2314,6 +2438,7 @@ export function StitchChart({
       /* noop */
     }
     activePointersRef.current.delete(e.pointerId);
+    cancelLongPress();
     if (activePointersRef.current.size < 2) {
       if (pinchRef.current) endPinchZoom();
       pinchRef.current = null;
@@ -3097,38 +3222,7 @@ export function StitchChart({
             ))}
           </div>
           <span className="text-sm font-medium">Paint colour:</span>
-          <div className="flex w-full flex-col gap-2">
-            {usedColours.length === 0 ? (
-              <span className="text-xs italic text-muted-foreground">
-                No colours on this chart yet
-              </span>
-            ) : (
-              <div className="flex flex-wrap gap-1">
-                {usedColours.map((c) => (
-                  <button
-                    key={c.code}
-                    type="button"
-                    onClick={() => setPaintColor(c)}
-                    title={`${c.name} (${c.code})`}
-                    aria-label={`${c.name} (${c.code})`}
-                    aria-pressed={paintColor?.code === c.code}
-                    className={`h-7 w-7 rounded border ${
-                      paintColor?.code === c.code
-                        ? "border-primary ring-2 ring-primary"
-                        : "border-border"
-                    }`}
-                    style={{ backgroundColor: c.hex }}
-                  />
-                ))}
-              </div>
-            )}
-            <SwatchPicker
-              palette={palette}
-              value={paintColor}
-              onChange={setPaintColor}
-              triggerLabel="More colours"
-            />
-          </div>
+          <QuickColours chips={colourChips} recent={recentColours} value={paintColor} onChange={choosePaint} palette={palette} />
           <label className="flex items-center gap-2 text-xs">
             Brush size:
             <input
@@ -3264,7 +3358,7 @@ export function StitchChart({
         <div className="space-y-3 rounded-md border border-border bg-card p-3">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-sm">Colour:</span>
-            <SwatchPicker palette={palette} value={paintColor} onChange={setPaintColor} />
+            <QuickColours chips={colourChips} recent={recentColours} value={paintColor} onChange={choosePaint} palette={palette} />
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs text-muted-foreground">Shape:</span>
@@ -3460,7 +3554,7 @@ export function StitchChart({
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-sm">Fill colour:</span>
-            <SwatchPicker palette={palette} value={paintColor} onChange={setPaintColor} />
+            <QuickColours chips={colourChips} recent={recentColours} value={paintColor} onChange={choosePaint} palette={palette} />
           </div>
           <div className="flex flex-wrap gap-2">
             <button
@@ -3531,20 +3625,19 @@ export function StitchChart({
                       (lassoSwapIdx === paletteIdx ? "border-primary bg-primary/10" : "border-border bg-background")
                     }
                   >
-                    <span
-                      className="h-5 w-5 shrink-0 rounded-sm border border-border"
-                      style={{ background: entry.hex }}
-                    />
-                    <span className="flex-1 truncate">{entry.name ?? entry.id}</span>
+                    <SymbolSwatch entry={entry} symbol={isBackground(entry) ? BACKGROUND_SYMBOL : resolvedSymbols.byIndex[paletteIdx]} />
+                    <span className="flex-1 truncate">{isBackground(entry) ? backgroundLabel(entry) : entry.name ?? entry.id}</span>
                     <span className="tabular-nums text-muted-foreground">{count} st</span>
                   </button>
                   {lassoSwapIdx === paletteIdx && (
                     <div className="flex flex-wrap items-center gap-2 pl-7">
                       <span className="text-xs text-muted-foreground">Change to:</span>
-                      <SwatchPicker
-                        palette={palette}
+                      <QuickColours
+                        chips={colourChips.filter((c) => c.colour.code !== entry.id)}
+                        recent={recentColours}
                         value={null}
-                        onChange={(nc) => { if (nc) swapColourInLasso(paletteIdx, nc); }}
+                        onChange={(nc) => { noteRecent(nc); swapColourInLasso(paletteIdx, nc); }}
+                        palette={palette}
                       />
                     </div>
                   )}
@@ -3725,7 +3818,7 @@ export function StitchChart({
           )}
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-sm">Fill colour:</span>
-            <SwatchPicker palette={palette} value={paintColor} onChange={setPaintColor} />
+            <QuickColours chips={colourChips} recent={recentColours} value={paintColor} onChange={choosePaint} palette={palette} />
           </div>
         </div>
       )}
@@ -3739,6 +3832,39 @@ export function StitchChart({
             <span className="text-xs font-medium">
               {progressStatsValue.completed} / {progressStatsValue.totalStitchable} st ({progressStatsValue.percent}%)
             </span>
+          )}
+          <span className="w-full text-xs text-muted-foreground">
+            Long-press a stitch to mark its whole patch. Tap a colour to see only it.
+          </span>
+          {colourProgress.size > 0 && (
+            <ul className="w-full space-y-1" aria-label="Stitches left per colour">
+              {chart.palette.map((entry, idx) => {
+                if (!entry || entry.id === NOT_STITCHABLE) return null;
+                const p = colourProgress.get(entry.id);
+                if (!p || p.total === 0) return null;
+                const left = p.total - p.completed;
+                return { entry, idx, p, left };
+              })
+                .filter((r): r is NonNullable<typeof r> => r !== null)
+                .sort((a, b) => b.left - a.left)
+                .map(({ entry, idx, p, left }) => (
+                  <li key={entry.id}>
+                    <button
+                      type="button"
+                      onClick={() => setHighlightIdx((h) => (h === idx ? null : idx))}
+                      aria-pressed={highlightIdx === idx}
+                      className={`flex w-full items-center gap-2 rounded border px-2 py-1 text-left text-xs ${highlightIdx === idx ? "border-primary bg-primary/10" : "border-border bg-background"}`}
+                    >
+                      <SymbolSwatch entry={entry} symbol={isBackground(entry) ? BACKGROUND_SYMBOL : resolvedSymbols.byIndex[idx]} />
+                      <span className="min-w-0 flex-1 truncate">{isBackground(entry) ? backgroundLabel(entry) : entry.name}</span>
+                      <span className="h-1.5 w-16 overflow-hidden rounded bg-muted">
+                        <span className="block h-full bg-primary" style={{ width: `${(100 * p.completed) / p.total}%` }} />
+                      </span>
+                      <span className="w-20 text-right tabular-nums">{left === 0 ? "done" : `${left} left`}</span>
+                    </button>
+                  </li>
+                ))}
+            </ul>
           )}
         </div>
       )}
@@ -3851,10 +3977,12 @@ export function StitchChart({
             {fillType === "solid" && (
               <div className="flex items-center gap-3">
                 <span className="text-sm">Thread:</span>
-                <SwatchPicker
-                  palette={palette}
+                <QuickColours
+                  chips={colourChips.filter((c) => !c.background)}
+                  recent={recentColours}
                   value={solidColor}
-                  onChange={setSolidColor}
+                  onChange={(c) => { setSolidColor(c); noteRecent(c); }}
+                  palette={palette}
                 />
               </div>
             )}
@@ -4156,7 +4284,24 @@ export function StitchChart({
           <button type="button" onClick={fitToWindow} aria-label="Fit chart to window" className="rounded px-2 text-xs font-medium">
             Fit
           </button>
+          <button type="button" onClick={() => setShowGuide(true)} aria-label="How to use the chart" className="rounded px-2 text-xs font-medium">
+            ?
+          </button>
         </div>
+        {showGuide && (
+          <div className="absolute inset-x-3 bottom-3 rounded-md border border-border bg-background/95 p-3 text-xs shadow-lg backdrop-blur" role="dialog" aria-label="How to use the chart">
+            <p className="mb-1.5 font-serif text-sm">Working on the chart</p>
+            <ul className="space-y-1 text-muted-foreground">
+              <li><span className="font-medium text-foreground">Two fingers</span> move and zoom, in any tool.</li>
+              <li><span className="font-medium text-foreground">One finger</span> uses the tool you have open; with no tool open it moves the chart.</li>
+              <li><span className="font-medium text-foreground">Hold a stitch</span> to pick its colour (Paint), mark its whole patch (Progress) or show only its colour (no tool).</li>
+              <li><span className="font-medium text-foreground">Undo, zoom and Fit</span> are in the top corner.</li>
+            </ul>
+            <button type="button" onClick={dismissGuide} className="mt-2 rounded bg-primary px-3 py-1.5 text-xs text-primary-foreground">
+              Got it
+            </button>
+          </div>
+        )}
       </div>
         </div>
       </div>
@@ -4165,7 +4310,7 @@ export function StitchChart({
         <h3 className="font-serif text-xl">Colour Key</h3>
         {canEdit && mode === "none" && (
           <p className="mt-1 text-xs text-muted-foreground">
-            Tap any swatch to swap it for another shade across the whole chart.
+            Tap Change on a colour to swap every stitch of it for another shade; the eye shows only that colour on the chart.
           </p>
         )}
         {mode === "background" && (
@@ -4215,8 +4360,13 @@ export function StitchChart({
                           {bg
                             ? bgCode
                               ? `${bgCode} · ${count} st`
-                              : `${count} st · ${canEdit ? "pick a shade with the swatch" : "your choice"}`
+                              : `${count} st · ${canEdit ? "tap Choose to pick a colour" : "your choice"}`
                             : <>{entry.id}{entry.family ? ` · ${entry.family}` : ""} · {count} st</>}
+                          {anyProgress && colourProgress.get(entry.id) && (() => {
+                            const cp = colourProgress.get(entry.id)!;
+                            const left = cp.total - cp.completed;
+                            return <> · <span className="font-medium text-foreground">{left === 0 ? "all done" : `${left} left`}</span></>;
+                          })()}
                         </div>
                       </div>
                     </>
@@ -4237,7 +4387,7 @@ export function StitchChart({
                   return (
                     <li
                       key={entry.id}
-                      className="flex items-center gap-3 rounded border border-border bg-card px-3 py-2"
+                      className={`flex flex-wrap items-center gap-3 rounded border bg-card px-3 py-2 ${keySwapIdx === idx ? "border-primary" : "border-border"}`}
                     >
                       {rowContent}
                       <button
@@ -4251,12 +4401,28 @@ export function StitchChart({
                         <Eye size={14} aria-hidden="true" />
                       </button>
                       {canEdit && palette && mode === "none" && (
-                        <SwatchPicker
-                          compact
-                          palette={palette}
-                          value={current}
-                          onChange={(c) => commit(replaceColor(chart, idx, c))}
-                        />
+                        <button
+                          type="button"
+                          onClick={() => setKeySwapIdx((k) => (k === idx ? null : idx))}
+                          aria-expanded={keySwapIdx === idx}
+                          className={`shrink-0 rounded border px-2 py-1 text-xs ${keySwapIdx === idx ? "border-primary bg-primary text-primary-foreground" : "border-border bg-background"}`}
+                        >
+                          {bg && !bgCode ? "Choose" : "Change"}
+                        </button>
+                      )}
+                      {canEdit && palette && mode === "none" && keySwapIdx === idx && (
+                        <div className="w-full border-t border-border pt-2">
+                          <p className="mb-1.5 text-xs text-muted-foreground">
+                            {bg ? "Background colour:" : "Change every stitch of this colour to:"}
+                          </p>
+                          <QuickColours
+                            chips={colourChips.filter((c) => !c.background && c.colour.code !== entry.id)}
+                            recent={recentColours.filter((c) => c.code !== threadCodeOf(entry))}
+                            value={null}
+                            onChange={(c) => { noteRecent(c); commit(replaceColor(chart, idx, c)); setKeySwapIdx(null); }}
+                            palette={palette}
+                          />
+                        </div>
                       )}
                     </li>
                   );
