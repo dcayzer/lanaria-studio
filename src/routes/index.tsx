@@ -1227,13 +1227,28 @@ function Index() {
     );
     if (!res.ok) {
       let msg = `Request failed (${res.status})`;
+      let code: string | undefined;
       try {
         const j = await res.json();
         msg = j?.error || j?.message || msg;
+        code = j?.code;
       } catch {}
-      throw new Error(msg);
+      throw Object.assign(new Error(msg), { code });
     }
     return (await res.json()) as T;
+  }
+
+  // Images left on this account; null when there is no personal limit.
+  const [imagesLeft, setImagesLeft] = useState<number | null>(null);
+  useEffect(() => { setImagesLeft(null); }, [user?.id]);
+
+  /** The server's wording for a limit or sign-in refusal, if that is what this is. */
+  function limitMessage(err: unknown): string | undefined {
+    const { code, message } = err as { code?: string; message?: string };
+    if (!code) return undefined;
+    if (code === "signin") setAuthModalOpen(true);
+    if (code === "allowance") setImagesLeft(0);
+    return message;
   }
 
   const handleGenerate = async () => {
@@ -1242,13 +1257,14 @@ function Index() {
     try {
       const positivePrompt = `${userText.trim()}, ${selectedStyle.positive}`;
       const negativePrompt = selectedStyle.negative;
-      const data = await callEdgeFunction<{ imageUrl: string }>("generate", {
+      const data = await callEdgeFunction<{ imageUrl: string; remaining?: number | null }>("generate", {
         positivePrompt,
         negativePrompt,
         width: 1024,
         height: 1024,
       });
       if (!data?.imageUrl) throw new Error("No image returned");
+      setImagesLeft(data.remaining ?? null);
       setIsPortrait(false);
       setOrderAcknowledged(false);
       setImageRect(null); // re-fit for new image
@@ -1261,7 +1277,7 @@ function Index() {
     } catch (err) {
       console.error(err);
       setGenerateError(
-        "Sorry, we couldn't generate your image. Please try again in a moment.",
+        limitMessage(err) ?? "Sorry, we couldn't generate your image. Please try again in a moment.",
       );
     } finally {
       setIsGenerating(false);
@@ -1283,13 +1299,14 @@ function Index() {
       // is the closest supported ratio, so the model composes to roughly the
       // right shape rather than having a square crop fitted into it.
       const isCenter = slot === "center";
-      const data = await callEdgeFunction<{ imageUrl: string }>("generate", {
+      const data = await callEdgeFunction<{ imageUrl: string; remaining?: number | null }>("generate", {
         positivePrompt: buildBrickSlotPrompt(slot, slotPrompt, meshCount, brickSlots[slot]?.contentMode ?? "pattern"),
         negativePrompt: selectedStyle.negative,
         width: isCenter ? 1536 : 1024,
         height: 1024,
       });
       if (!data?.imageUrl) throw new Error("No image returned");
+      setImagesLeft(data.remaining ?? null);
       setBrickSlots((cur) => ({
         ...cur,
         [slot]: {
@@ -1302,7 +1319,7 @@ function Index() {
       }));
     } catch (err) {
       console.error(err);
-      setBrickSlotError((cur) => ({ ...cur, [slot]: "Couldn't generate this piece. Try again." }));
+      setBrickSlotError((cur) => ({ ...cur, [slot]: limitMessage(err) ?? "Couldn't generate this piece. Try again." }));
     } finally {
       setBrickSlotGenerating(null);
     }
@@ -3493,6 +3510,11 @@ function Index() {
                                     </div>
                                   )}
                                 </>
+                              )}
+                              {imagesLeft !== null && (
+                                <p className="text-xs text-muted-foreground">
+                                  {imagesLeft} free {imagesLeft === 1 ? "image" : "images"} remaining.
+                                </p>
                               )}
                               {generateError && (
                                 <div className="rounded-md border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
