@@ -4,17 +4,17 @@ import { NavMenu } from "@/components/NavMenu";
 export const Route = createFileRoute("/about")({
   head: () => ({
     meta: [
-      { title: "About Us — Tessella Studio" },
+      { title: "About Us — Lanaria Studio" },
       {
         name: "description",
         content:
-          "Learn about Tessella Studio — the team behind the custom needlepoint and tapestry canvas designer.",
+          "Learn about Lanaria Studio — the team behind the custom needlepoint and tapestry canvas designer.",
       },
-      { property: "og:title", content: "About Us — Tessella Studio" },
+      { property: "og:title", content: "About Us — Lanaria Studio" },
       {
         property: "og:description",
         content:
-          "Learn about Tessella Studio — the team behind the custom needlepoint and tapestry canvas designer.",
+          "Learn about Lanaria Studio — the team behind the custom needlepoint and tapestry canvas designer.",
       },
     ],
   }),
@@ -39,7 +39,7 @@ function AboutPage() {
       <main className="mx-auto max-w-3xl px-6 py-12">
         <h2 className="font-serif text-4xl">About Us</h2>
         <p className="mt-6 text-base leading-relaxed text-muted-foreground whitespace-pre-line">
-          Tessella Studio is a custom needlepoint and tapestry canvas designer. Traditional needlepoint is a luxury and can have long lead times due to the handpainted nature of the craft.
+          Lanaria Studio is a custom needlepoint and tapestry canvas designer. Traditional needlepoint is a luxury and can have long lead times due to the handpainted nature of the craft.
 
           We help stitchers turn ideas, photographs, lettering and monograms into beautiful custom printed canvases ready for you in a fraction of the time. 
         </p>

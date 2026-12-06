@@ -4,17 +4,17 @@ import { NavMenu } from "@/components/NavMenu";
 export const Route = createFileRoute("/faqs")({
   head: () => ({
     meta: [
-      { title: "FAQs — Tessella Studio" },
+      { title: "FAQs — Lanaria Studio" },
       {
         name: "description",
         content:
-          "Answers to common questions about Tessella Studio canvases, thread brands, sizing and ordering.",
+          "Answers to common questions about Lanaria Studio canvases, thread brands, sizing and ordering.",
       },
-      { property: "og:title", content: "FAQs — Tessella Studio" },
+      { property: "og:title", content: "FAQs — Lanaria Studio" },
       {
         property: "og:description",
         content:
-          "Answers to common questions about Tessella Studio canvases, thread brands, sizing and ordering.",
+          "Answers to common questions about Lanaria Studio canvases, thread brands, sizing and ordering.",
       },
     ],
   }),

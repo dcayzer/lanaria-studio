@@ -57,6 +57,13 @@ class Page {
   rect(x: number, y: number, w: number, h: number, fill: Rgb) {
     this.ops.push(`${fill.map(n).join(" ")} rg ${n(x)} ${n(PAGE_H - y - h)} ${n(w)} ${n(h)} re f`);
   }
+  /** A filled polygon through the given points. */
+  poly(points: Array<[number, number]>, fill: Rgb) {
+    const path = points
+      .map(([x, y], i) => `${n(x)} ${n(PAGE_H - y)} ${i === 0 ? "m" : "l"}`)
+      .join(" ");
+    this.ops.push(`${fill.map(n).join(" ")} rg ${path} h f`);
+  }
   line(x1: number, y1: number, x2: number, y2: number, width = 0.5, colour: Rgb = BLACK) {
     this.ops.push(
       `${colour.map(n).join(" ")} RG ${n(width)} w ${n(x1)} ${n(PAGE_H - y1)} m ${n(x2)} ${n(PAGE_H - y2)} l S`,
@@ -544,6 +551,8 @@ function coverPage(m: Model, o: ChartPdfOptions, contents: string[]): Page {
   ]);
   section("To stitch from the chart", [
     "Count from the chart onto blank canvas. Heavy gridlines mark every ten stitches.",
+    "Arrows mark the centre: fold the canvas in four to find its middle and start there.",
+    "Grey bars mark stitches repeated from the next page, so the pages line up when joined.",
   ]);
   return p;
 }
@@ -664,15 +673,24 @@ function templatePages(m: Model, o: ChartPdfOptions): Page[] {
   return pages;
 }
 
+/** Stitches repeated from the previous page, so pages line up when joined. */
+const CHART_OVERLAP = 3;
+
 function chartPages(m: Model, o: ChartPdfOptions): Page[] {
   const cell = 8;
   const gutter = 18;
   const perX = Math.floor((PAGE_W - 2 * M - gutter) / cell / 10) * 10;
   const perY = Math.floor((PAGE_H - TOP - BOTTOM) / cell / 10) * 10;
-  const xs = tiles(m.width, perX, 0);
-  const ys = tiles(m.height, perY, 0);
+  const ovX = m.width > perX ? CHART_OVERLAP : 0;
+  const ovY = m.height > perY ? CHART_OVERLAP : 0;
+  const xs = tiles(m.width, perX, ovX);
+  const ys = tiles(m.height, perY, ovY);
   const pages: Page[] = [];
   const thin: Rgb = [0.62, 0.62, 0.62];
+  const band: Rgb = [0.72, 0.72, 0.72];
+  const centreX = m.width / 2,
+    centreY = m.height / 2;
+  const total = xs.length * ys.length;
 
   ys.forEach(([y0, y1], row) => {
     xs.forEach(([x0, x1], col) => {
@@ -680,12 +698,23 @@ function chartPages(m: Model, o: ChartPdfOptions): Page[] {
       const left = M + gutter;
       const px = (x: number) => left + (x - x0) * cell;
       const py = (y: number) => TOP + (y - y0) * cell;
-      heading(
-        p,
-        o,
-        "symbol chart",
-        `Page ${pages.length + 1} of ${xs.length * ys.length}: column ${col + 1}, row ${row + 1}. Stitches ${x0 + 1}-${x1} across, ${y0 + 1}-${y1} down.`,
-      );
+      const notes = [
+        total > 1 ? `Page ${pages.length + 1} of ${total}: column ${col + 1}, row ${row + 1}.` : "",
+        `Stitches ${x0 + 1}-${x1} across, ${y0 + 1}-${y1} down.`,
+      ];
+      heading(p, o, "symbol chart", notes.filter(Boolean).join(" "));
+      if (total > 1) {
+        // Where this page sits among the others.
+        const bw = Math.min(10, 70 / xs.length),
+          bh = Math.min(7, 30 / ys.length);
+        const mx = PAGE_W - M - bw * xs.length;
+        ys.forEach((_, r) =>
+          xs.forEach((_, c) => {
+            const here = r === row && c === col;
+            p.rect(mx + c * bw, 40 + r * bh, bw - 1, bh - 1, here ? BLACK : band);
+          }),
+        );
+      }
       for (let y = y0; y < y1; y++) {
         for (let x = x0; x < x1; x++) {
           const c = m.cells[y * m.width + x];
@@ -708,6 +737,52 @@ function chartPages(m: Model, o: ChartPdfOptions): Page[] {
         const heavy = y % 10 === 0 || y === m.height;
         p.line(px(x0), py(y), px(x1), py(y), heavy ? 1 : 0.25, heavy ? BLACK : thin);
         if (y > y0 && y % 10 === 0) p.text(left - 4, py(y) + 2.5, String(y), 7, { align: "right" });
+      }
+      // Repeated stitches: a grey bar beside the columns and rows that also
+      // appear on the neighbouring page.
+      if (col > 0 && ovX) p.rect(px(x0), py(y1) + 3, ovX * cell, 3, band);
+      if (col < xs.length - 1 && ovX) p.rect(px(x1 - ovX), py(y1) + 3, ovX * cell, 3, band);
+      if (row > 0 && ovY) p.rect(px(x1) + 3, py(y0), 3, ovY * cell, band);
+      if (row < ys.length - 1 && ovY) p.rect(px(x1) + 3, py(y1 - ovY), 3, ovY * cell, band);
+      // Centre arrows, on every edge of the page the centre line crosses.
+      const a = 5;
+      if (centreX >= x0 && centreX <= x1) {
+        const cx = px(centreX);
+        p.poly(
+          [
+            [cx - a, py(y0) - 22],
+            [cx + a, py(y0) - 22],
+            [cx, py(y0) - 22 + a * 1.4],
+          ],
+          BLACK,
+        );
+        p.poly(
+          [
+            [cx - a, py(y1) + 9 + a * 1.4],
+            [cx + a, py(y1) + 9 + a * 1.4],
+            [cx, py(y1) + 9],
+          ],
+          BLACK,
+        );
+      }
+      if (centreY >= y0 && centreY <= y1) {
+        const cy = py(centreY);
+        p.poly(
+          [
+            [M - 10, cy - a],
+            [M - 10, cy + a],
+            [M - 10 + a * 1.4, cy],
+          ],
+          BLACK,
+        );
+        p.poly(
+          [
+            [px(x1) + 9 + a * 1.4, cy - a],
+            [px(x1) + 9 + a * 1.4, cy + a],
+            [px(x1) + 9, cy],
+          ],
+          BLACK,
+        );
       }
       pages.push(p);
     });
