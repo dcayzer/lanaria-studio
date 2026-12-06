@@ -6,8 +6,9 @@ import type { ChartData } from "@/components/StitchChart";
 import { NOT_STITCHABLE } from "./canvas-shape-mask";
 import { resolveSymbols } from "./symbol-mode";
 import { BACKGROUND_SYMBOL, backgroundLabel, isBackground, threadCodeOf } from "./background";
-import { estimateProjectThreads } from "./thread-calculator-bridge";
 import type { KnownThreadKey, StitchType } from "./thread-calculator";
+import { decodeStitchLayer, STITCH_BY_ID } from "./stitch-types";
+import { estimateWithStitchTypes } from "./stitch-quantities";
 
 export interface ChartPdfOptions {
   title: string;
@@ -255,6 +256,8 @@ interface Colour {
   rgb: Rgb;
   symbol: string;
   count: number;
+  /** Of `count`, how many are in decorative stitches. */
+  decorative?: number;
 }
 
 interface Model {
@@ -265,6 +268,8 @@ interface Model {
   colours: Colour[];
   /** Look-alike shades as [lighter, darker] indexes into colours. */
   pairs: Array<[number, number]>;
+  /** Decorative stitch areas: kinds[v - 1] per stitch, 0 = tent. */
+  stitches?: { kinds: string[]; cells: Uint8Array } | null;
 }
 
 const hexRgb = (hex: string): Rgb => {
@@ -322,7 +327,12 @@ export function buildPdfModel(chart: ChartData): Model {
   }
   const pairs = closePairs(colours);
   separateSymbols(colours, pairs);
-  return { width, height, cells, colours, pairs };
+  const stitches = decodeStitchLayer(chart.stitchLayer, width, height);
+  if (stitches)
+    for (let i = 0; i < cells.length; i++)
+      if (stitches.cells[i] && cells[i] >= 0)
+        colours[cells[i]].decorative = (colours[cells[i]].decorative ?? 0) + 1;
+  return { width, height, cells, colours, pairs, stitches };
 }
 
 /** Steps from each stitch to the nearest edge of its patch of colour. */
@@ -718,16 +728,20 @@ const span = (r: { min: number; max: number }, dp: number) => {
 
 /** Yards and skeins per colour code, from the same sums as the on-screen list. */
 export function threadQuantities(
-  colours: Array<{ code: string; count: number }>,
+  colours: Array<{ code: string; count: number; decorative?: number; background?: boolean }>,
   o: Pick<ChartPdfOptions, "meshCount" | "thread">,
 ): Map<string, { yards: string; skeins: string }> {
   const out = new Map<string, { yards: string; skeins: string }>();
   if (!o.thread) return out;
-  const { lines } = estimateProjectThreads({
-    usage: colours.map((c) => ({ id: qtyKey(c), count: c.count })),
+  const { lines } = estimateWithStitchTypes({
+    usage: colours.map((c) => ({
+      id: qtyKey(c),
+      tent: c.count - (c.decorative ?? 0),
+      decorative: c.decorative ?? 0,
+    })),
     mesh: o.meshCount,
     stitchType: o.thread.stitchType,
-    thread: { knownThreadKey: o.thread.key },
+    knownThreadKey: o.thread.key,
     excludeIds: [NOT_STITCHABLE],
   });
   for (const line of lines) {
@@ -766,6 +780,9 @@ function keyPages(m: Model, o: ChartPdfOptions): Page[] {
       p.text(right.skeins, TOP - 6, "Skeins", 8, { bold: true, align: "right" });
       const notes = [
         `Quantities are estimates for ${o.thread.stitchType} stitch and vary with tension.`,
+        ...(m.stitches
+          ? ["Decorative stitch areas use more yarn: their share is a minimum, so buy extra."]
+          : []),
         "A range means buy the higher figure. Buy each colour at one time, so the dye lot matches.",
         ...([...need.keys()].length < rows.length
           ? ["A dash means no estimate is available: ask your supplier."]
@@ -879,18 +896,128 @@ function pairPages(m: Model, o: ChartPdfOptions): Page[] {
   });
 }
 
+function wrapText(t: string, max: number): string[] {
+  const out: string[] = [];
+  let line = "";
+  for (const w of t.split(" ")) {
+    if (line && (line + " " + w).length > max) {
+      out.push(line);
+      line = w;
+    } else line = line ? `${line} ${w}` : w;
+  }
+  if (line) out.push(line);
+  return out;
+}
+
+/** One page per decorative stitch: how to work it, and where it goes. */
+function stitchGuidePages(m: Model, o: ChartPdfOptions): Page[] {
+  const layer = m.stitches;
+  if (!layer) return [];
+  const counts = new Array(layer.kinds.length + 1).fill(0);
+  layer.cells.forEach((v, i) => {
+    if (m.cells[i] >= 0) counts[v]++;
+  });
+  const light: Rgb = [0.86, 0.86, 0.86];
+  return layer.kinds.flatMap((id, k) => {
+    const st = STITCH_BY_ID.get(id);
+    if (!st || !counts[k + 1]) return [];
+    const p = new Page();
+    heading(
+      p,
+      o,
+      `stitch guide: ${st.name}`,
+      "Work this stitch in the areas shown in dark grey. The design map is not actual size.",
+    );
+    // Diagram: two tiles each way, threads drawn between canvas holes.
+    const cols = st.tileW * 2,
+      rows = st.tileH * 2;
+    const u = 110 / Math.max(cols, rows);
+    const ox = M + 6,
+      oy = 84;
+    for (let y = 0; y <= rows; y++)
+      for (let x = 0; x <= cols; x++) p.rect(ox + x * u - 1, oy + y * u - 1, 2, 2, GREY);
+    for (let ty = 0; ty < 2; ty++)
+      for (let tx = 0; tx < 2; tx++)
+        for (const [a, b, c, d] of st.segments) {
+          const x1 = a + tx * st.tileW,
+            y1 = b + ty * st.tileH,
+            x2 = c + tx * st.tileW,
+            y2 = d + ty * st.tileH;
+          if (Math.max(x1, x2) > cols || Math.max(y1, y2) > rows) continue;
+          const len = Math.hypot(x2 - x1, y2 - y1) || 1;
+          const ix = ((x2 - x1) / len) * 0.16,
+            iy = ((y2 - y1) / len) * 0.16;
+          p.line(
+            ox + (x1 + ix) * u,
+            oy + (y1 + iy) * u,
+            ox + (x2 - ix) * u,
+            oy + (y2 - iy) * u,
+            2.2,
+          );
+        }
+    const tx = M + 140;
+    let ty = 96;
+    for (const line of wrapText(st.description, 62)) {
+      p.text(tx, ty, line, 10);
+      ty += 14;
+    }
+    ty += 4;
+    p.text(tx, ty, `${counts[k + 1].toLocaleString("en-GB")} stitches in this stitch.`, 10, {
+      bold: true,
+    });
+    ty += 14;
+    for (const line of wrapText(
+      "Where the pattern meets the edge of an area, fill the gaps with shorter stitches in the same direction (compensation stitches). Each area keeps the colours shown on the symbol chart.",
+      62,
+    )) {
+      p.text(tx, ty, line, 9, { colour: GREY });
+      ty += 12;
+    }
+    // Design map.
+    const boxTop = Math.max(210, ty + 16);
+    const cell = Math.min((PAGE_W - 2 * M) / m.width, (PAGE_H - boxTop - M) / m.height);
+    const left = (PAGE_W - cell * m.width) / 2;
+    const dark: Rgb = [0.32, 0.32, 0.32];
+    for (let y = 0; y < m.height; y++) {
+      for (let x = 0; x < m.width;) {
+        const i = y * m.width + x;
+        const kind = m.cells[i] < 0 ? -1 : layer.cells[i] === k + 1 ? 1 : 0;
+        let run = 1;
+        while (x + run < m.width) {
+          const j = i + run;
+          const kj = m.cells[j] < 0 ? -1 : layer.cells[j] === k + 1 ? 1 : 0;
+          if (kj !== kind) break;
+          run++;
+        }
+        if (kind >= 0)
+          p.rect(
+            left + x * cell,
+            boxTop + y * cell,
+            run * cell + 0.1,
+            cell + 0.1,
+            kind ? dark : light,
+          );
+        x += run;
+      }
+    }
+    return [p];
+  });
+}
+
 export async function buildChartPdf(chart: ChartData, o: ChartPdfOptions): Promise<Uint8Array> {
   const m = buildPdfModel(chart);
   const template = templatePages(m, o);
   const symbols = chartPages(m, o);
   const key = keyPages(m, o);
   const shades = pairPages(m, o);
+  const guide = stitchGuidePages(m, o);
   const count = (k: number) => `${k} page${k === 1 ? "" : "s"}`;
   const cover = coverPage(m, o, [
     `Painting template, actual size: ${count(template.length)}`,
     `Symbol chart: ${count(symbols.length)}`,
     `Thread key: ${count(key.length)}`,
     ...(shades.length ? [`Close-shade guides: ${count(shades.length)}`] : []),
+    ...(guide.length ? [`Stitch guide: ${count(guide.length)}`] : []),
   ]);
-  return writePdf([cover, ...template, ...symbols, ...key, ...shades]);
+  return writePdf([cover, ...template, ...symbols, ...key, ...shades, ...guide]);
 }

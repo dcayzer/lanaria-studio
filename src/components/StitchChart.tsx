@@ -48,8 +48,23 @@ import {
   Redo2,
   ZoomIn,
   ZoomOut,
+  Waves,
+  Merge,
+  X as XIcon,
+  ChevronUp,
+  ChevronDown,
   type LucideIcon,
 } from "lucide-react";
+import {
+  DECORATIVE_STITCHES,
+  STITCH_BY_ID,
+  applyStitch,
+  decodeStitchLayer,
+  visibleStitchLines,
+  type StitchLayer,
+} from "@/lib/stitch-types";
+import { tidyArea, type TidyStrength } from "@/lib/tidy-area";
+import { findNearPairs, describeDifference, SIMILARITY, type Similarity } from "@/lib/near-colours";
 import { QuickColours, type ColourChip } from "@/components/QuickColours";
 import {
   backgroundEntry,
@@ -81,6 +96,8 @@ export type ChartData = {
   usage: Record<string, number> | number[];
   sections: ChartSection[];
   pixelsRLE: Array<[number, number]>;
+  /** Decorative stitch areas (stitch-types.ts); absent = all tent stitch. */
+  stitchLayer?: StitchLayer;
 };
 
 /** A positioned grid on the canvas, for hit-testing/dragging. Deliberately
@@ -424,6 +441,9 @@ function applyBackgroundFill(chart: ChartData, mask: Set<number>, fill: FillSpec
 // Component
 // ─────────────────────────────────────────────────────────────────────────────
 const BASE_CELL = 18;
+/** Stitching mode: room for row numbers (left) and column numbers (top). */
+const RULER_LEFT = 26;
+const RULER_TOP = 16;
 
 /** Rail/panel ids: every editing Mode plus the display-only "view" panel. */
 type PanelId = Exclude<Mode, "none"> | "view";
@@ -440,6 +460,7 @@ const TOOL_GROUPS: {
       { id: "shapes", label: "Shapes", Icon: ShapesIcon },
       { id: "background", label: "Background", Icon: PaintBucket },
       { id: "tileFill", label: "Tile Fill", Icon: Grid3x3 },
+      { id: "stitches", label: "Stitches", Icon: Waves },
     ],
   },
   {
@@ -470,7 +491,8 @@ type Mode =
   | "lasso"
   | "cleanup"
   | "shapes"
-  | "motifs";
+  | "motifs"
+  | "stitches";
 type SelRect = { r0: number; c0: number; r1: number; c1: number };
 type Clipboard = { w: number; h: number; cells: (ChartPaletteEntry | null)[] };
 type Floating = {
@@ -502,6 +524,58 @@ type Floating = {
   lockAspect?: boolean;
 };
 type FloatHandle = "move" | "nw" | "ne" | "sw" | "se";
+
+/** A small drawing of a decorative stitch: two tiles each way on canvas holes. */
+function StitchDiagram({ id, size = 44 }: { id: string; size?: number }) {
+  const st = STITCH_BY_ID.get(id);
+  const cols = st ? st.tileW * 2 : 3,
+    rows = st ? st.tileH * 2 : 3;
+  const n = Math.max(cols, rows);
+  const u = size / (n + 0.6),
+    o = u * 0.3;
+  const segs: [number, number, number, number][] = [];
+  if (st) {
+    for (let ty = 0; ty < 2; ty++)
+      for (let tx = 0; tx < 2; tx++)
+        for (const [a, b, c, d] of st.segments) {
+          const seg: [number, number, number, number] = [
+            a + tx * st.tileW,
+            b + ty * st.tileH,
+            c + tx * st.tileW,
+            d + ty * st.tileH,
+          ];
+          if (Math.max(seg[0], seg[2]) <= cols && Math.max(seg[1], seg[3]) <= rows) segs.push(seg);
+        }
+  } else {
+    for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) segs.push([x, y + 1, x + 1, y]);
+  }
+  const holes: [number, number][] = [];
+  for (let y = 0; y <= rows; y++) for (let x = 0; x <= cols; x++) holes.push([x, y]);
+  return (
+    <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden="true">
+      {holes.map(([x, y]) => (
+        <circle key={`${x},${y}`} cx={o + x * u} cy={o + y * u} r={0.9} fill="#a1a1aa" />
+      ))}
+      {segs.map(([a, b, c, d], i) => {
+        const len = Math.hypot(c - a, d - b) || 1;
+        const ix = ((c - a) / len) * 0.18,
+          iy = ((d - b) / len) * 0.18;
+        return (
+          <line
+            key={i}
+            x1={o + (a + ix) * u}
+            y1={o + (b + iy) * u}
+            x2={o + (c - ix) * u}
+            y2={o + (d - iy) * u}
+            stroke="currentColor"
+            strokeWidth={Math.max(1.4, u * 0.24)}
+            strokeLinecap="round"
+          />
+        );
+      })}
+    </svg>
+  );
+}
 
 /** One labelled slider with - and + buttons for single-step nudges. */
 function SizeSlider({
@@ -769,6 +843,7 @@ export function StitchChart({
   // of the window, and is redrawn for its scroll position (drawRef).
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const drawRef = useRef<(() => void) | null>(null);
+  const rulerRef = useRef<HTMLCanvasElement | null>(null);
   const bitmapRef = useRef<HTMLCanvasElement | null>(null);
   const [viewportSize, setViewportSize] = useState({ w: 0, h: 0 });
   const chartWindowRef = useRef<HTMLDivElement | null>(null);
@@ -778,6 +853,29 @@ export function StitchChart({
   const [chartWindowHeight, setChartWindowHeight] = useState(480);
   // Highlight one colour (others dimmed) -- for stitching a colour at a time.
   const [highlightIdx, setHighlightIdx] = useState<number | null>(null);
+  // Stitches tool: which decorative stitch, applied by area or brush.
+  const [stitchChoice, setStitchChoice] = useState<string>("scotch");
+  const [stitchApply, setStitchApply] = useState<"area" | "brush">("area");
+  const [stitchBrush, setStitchBrush] = useState(3);
+  const [showStitchTexture, setShowStitchTexture] = useState(true);
+  // Area brush shared by Stitches (brush) and Cleanup (tidy brush): the
+  // stitches swept so far, drawn as a preview and applied on release.
+  const areaBrushRef = useRef<{ active: boolean; cells: Set<number> }>({
+    active: false,
+    cells: new Set(),
+  });
+  const [areaBrushTick, setAreaBrushTick] = useState(0);
+  const [cleanupTool, setCleanupTool] = useState<"tap" | "brush">("brush");
+  const [tidyStrength, setTidyStrength] = useState<TidyStrength>("gentle");
+  const [tidyBrush, setTidyBrush] = useState(4);
+  const [tidyMessage, setTidyMessage] = useState<string | null>(null);
+  // Merge near colours
+  const [mergeOpen, setMergeOpen] = useState(false);
+  const [similarity, setSimilarity] = useState<Similarity>("close");
+  // Stitching mode: full screen, large symbols, rulers and a row keeper.
+  const [stitching, setStitching] = useState(false);
+  const [markingOn, setMarkingOn] = useState(true);
+  const [keeperRow, setKeeperRow] = useState<number | null>(0);
   // Colour key row whose "Change to" choices are open.
   const [keySwapIdx, setKeySwapIdx] = useState<number | null>(null);
   const [keySwapMode, setKeySwapMode] = useState<"change" | "swap">("change");
@@ -809,6 +907,10 @@ export function StitchChart({
   // Paint sub-tool: brush, fill an area, or pick a colour from the chart.
   const [paintTool, setPaintTool] = useState<"brush" | "fill" | "pick">("brush");
   const pixels = useMemo(() => expandRLE(chart.pixelsRLE, chart.width * chart.height), [chart]);
+  const stitchLayer = useMemo(
+    () => decodeStitchLayer(chart.stitchLayer, chart.width, chart.height),
+    [chart.stitchLayer, chart.width, chart.height],
+  );
 
   // History
   const [past, setPast] = useState<ChartData[]>([]);
@@ -1672,6 +1774,74 @@ export function StitchChart({
       }
     }
 
+    // Decorative stitch areas: the actual thread lines once stitches are big
+    // enough to read them, otherwise a light tint (Stitches tool only).
+    if (stitchLayer && (showStitchTexture || mode === "stitches")) {
+      if (cellSize >= 6) {
+        const lines = visibleStitchLines(
+          stitchLayer,
+          chart.width,
+          chart.height,
+          _x0,
+          _y0,
+          _x1,
+          _y1,
+        );
+        ctx.save();
+        ctx.lineCap = "round";
+        const lw = Math.max(1, cellSize * 0.1);
+        // Each stitch stops just short of its holes, so neighbouring stitches
+        // that share a hole read as separate stitches, as on canvas.
+        const inset = 0.16;
+        for (const pass of [0, 1]) {
+          ctx.strokeStyle = pass === 0 ? "rgba(255,255,255,0.5)" : "rgba(0,0,0,0.42)";
+          ctx.lineWidth = pass === 0 ? lw * 2.4 : lw;
+          ctx.beginPath();
+          for (const { seg } of lines) {
+            const [x1, y1, x2, y2] = seg;
+            const len = Math.hypot(x2 - x1, y2 - y1) || 1;
+            const ix = ((x2 - x1) / len) * inset,
+              iy = ((y2 - y1) / len) * inset;
+            ctx.moveTo((x1 + ix) * cellSize, (y1 + iy) * cellSize);
+            ctx.lineTo((x2 - ix) * cellSize, (y2 - iy) * cellSize);
+          }
+          ctx.stroke();
+        }
+        ctx.restore();
+      } else if (mode === "stitches") {
+        ctx.fillStyle = "rgba(37, 99, 235, 0.22)";
+        for (let y = _y0; y < _y1; y++)
+          for (let x = _x0; x < _x1; x++)
+            if (stitchLayer.cells[y * chart.width + x])
+              ctx.fillRect(x * cellSize, y * cellSize, cellSize, cellSize);
+      }
+    }
+
+    // Area brush preview (Stitches brush, Tidy brush).
+    if (areaBrushRef.current.active && areaBrushRef.current.cells.size) {
+      ctx.fillStyle = mode === "cleanup" ? "rgba(16, 185, 129, 0.35)" : "rgba(37, 99, 235, 0.3)";
+      for (const i of areaBrushRef.current.cells) {
+        const x = i % chart.width,
+          y = (i / chart.width) | 0;
+        ctx.fillRect(x * cellSize, y * cellSize, cellSize, cellSize);
+      }
+    }
+
+    // Stitching mode: the row keeper, a band on the row being worked.
+    if (stitching && keeperRow != null) {
+      const r = Math.min(chart.height - 1, Math.max(0, keeperRow));
+      ctx.fillStyle = "rgba(250, 204, 21, 0.22)";
+      ctx.fillRect(0, r * cellSize, w, cellSize);
+      ctx.strokeStyle = "rgba(202, 138, 4, 0.95)";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(0, r * cellSize);
+      ctx.lineTo(w, r * cellSize);
+      ctx.moveTo(0, (r + 1) * cellSize);
+      ctx.lineTo(w, (r + 1) * cellSize);
+      ctx.stroke();
+    }
+
     // Mirror guides: the centre line(s) the symmetry reflects about.
     if (symmetry !== "off" && (mode === "paint" || mode === "shapes")) {
       ctx.save();
@@ -2180,6 +2350,62 @@ export function StitchChart({
         }
       }
     }
+
+    // Stitching mode: row and column numbers in strips above and to the left
+    // of the chart (outside it, so no stitch is hidden), every 10 stitches
+    // with a tick at 5, kept in step with the chart as it moves.
+    const rc = rulerRef.current;
+    if (stitching && rc) {
+      const left = RULER_LEFT,
+        top = RULER_TOP;
+      const rw = vw + left,
+        rh = vh + top;
+      if (rc.width !== Math.round(rw * dpr) || rc.height !== Math.round(rh * dpr)) {
+        rc.width = Math.round(rw * dpr);
+        rc.height = Math.round(rh * dpr);
+        rc.style.width = `${rw}px`;
+        rc.style.height = `${rh}px`;
+      }
+      const rx = rc.getContext("2d");
+      if (rx) {
+        rx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        rx.clearRect(0, 0, rw, rh);
+        rx.fillStyle = "#3f3f46";
+        rx.strokeStyle = "#71717a";
+        rx.lineWidth = 1;
+        rx.font = "10px system-ui, sans-serif";
+        rx.textBaseline = "middle";
+        rx.beginPath();
+        rx.textAlign = "center";
+        for (let n = Math.max(5, Math.ceil(_x0 / 5) * 5); n <= _x1; n += 5) {
+          const sx = left + n * cellSize - sl;
+          if (sx < left || sx > rw) continue;
+          rx.moveTo(sx + 0.5, n % 10 === 0 ? 9 : 12);
+          rx.lineTo(sx + 0.5, top);
+          if (n % 10 === 0) rx.fillText(String(n), sx, 6);
+        }
+        rx.textAlign = "right";
+        for (let n = Math.max(5, Math.ceil(_y0 / 5) * 5); n <= _y1; n += 5) {
+          const sy = top + n * cellSize - st;
+          if (sy < top || sy > rh) continue;
+          rx.moveTo(n % 10 === 0 ? left - 6 : left - 3, sy + 0.5);
+          rx.lineTo(left, sy + 0.5);
+          if (n % 10 === 0) rx.fillText(String(n), left - 7, sy);
+        }
+        rx.stroke();
+        if (keeperRow != null) {
+          // The keeper's row number, so you always know which row you're on.
+          const sy = top + (keeperRow + 0.5) * cellSize - st;
+          if (sy > top && sy < rh) {
+            rx.fillStyle = "rgba(202, 138, 4, 1)";
+            rx.fillRect(0, sy - 7, left, 14);
+            rx.fillStyle = "#fff";
+            rx.textAlign = "center";
+            rx.fillText(String(keeperRow + 1), left / 2, sy);
+          }
+        }
+      }
+    }
   };
   useEffect(() => {
     drawRef.current?.();
@@ -2225,6 +2451,11 @@ export function StitchChart({
     highlightIdx,
     mirrorPaint,
     symmetry,
+    stitchLayer,
+    showStitchTexture,
+    areaBrushTick,
+    stitching,
+    keeperRow,
   ]);
 
   const canEdit = !!palette && !!onChange && palette.length > 0;
@@ -2235,6 +2466,102 @@ export function StitchChart({
     const y = Math.floor(pt.y / cellSize);
     if (x < 0 || y < 0 || x >= chart.width || y >= chart.height) return null;
     return { x, y, idx: y * chart.width + x };
+  };
+
+  const stitchSummary = useMemo(() => {
+    if (!stitchLayer) return [];
+    const counts = new Array(stitchLayer.kinds.length + 1).fill(0);
+    for (const v of stitchLayer.cells) counts[v]++;
+    return stitchLayer.kinds
+      .map((id, k) => ({ id, name: STITCH_BY_ID.get(id)?.name ?? id, count: counts[k + 1] }))
+      .filter((r) => r.count > 0);
+  }, [stitchLayer]);
+  const nearPairs = useMemo(() => {
+    if (!mergeOpen) return [];
+    return findNearPairs({
+      pixels,
+      width: chart.width,
+      height: chart.height,
+      hexes: chart.palette.map((p) =>
+        !p || p.id === NOT_STITCHABLE || isBackground(p) ? null : p.hex,
+      ),
+      limit: SIMILARITY[similarity],
+    });
+  }, [mergeOpen, similarity, pixels, chart.palette, chart.width, chart.height]);
+  /** Every stitch of `drop` becomes `keep`. */
+  const mergeColours = (keep: number, drop: number) => {
+    if (!canEdit) return;
+    const px = new Uint16Array(pixels);
+    for (let i = 0; i < px.length; i++) if (px[i] === drop) px[i] = keep;
+    setHighlightIdx(null);
+    commit({ ...chart, ...rebuildChart(chart.width, chart.height, chart.palette, px) });
+  };
+  const clearStitchKind = (id: string) => {
+    if (!stitchLayer) return;
+    const v = stitchLayer.kinds.indexOf(id) + 1;
+    const idxs: number[] = [];
+    stitchLayer.cells.forEach((c, i) => {
+      if (c === v) idxs.push(i);
+    });
+    applyStitchTo(idxs, "tent");
+  };
+
+  // ── Area brush (Stitches brush, Tidy brush) ─────────────────────────────────
+  const addToAreaBrush = (cell: { x: number; y: number }, size: number) => {
+    const set = areaBrushRef.current.cells;
+    for (const b of brushCells(cell.x, cell.y, size, chart.width, chart.height, "round")) {
+      const i = b.y * chart.width + b.x;
+      if (pixels[i] !== notStitchableIdx) set.add(i);
+    }
+    drawRef.current?.();
+  };
+  const startAreaBrush = (
+    e: React.PointerEvent<HTMLElement>,
+    cell: { x: number; y: number },
+    size: number,
+  ) => {
+    areaBrushRef.current = { active: true, cells: new Set() };
+    addToAreaBrush(cell, size);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      /* noop */
+    }
+  };
+  const applyStitchTo = (idxs: Iterable<number>, id: string) => {
+    if (!canEdit) return;
+    const list = [...idxs].filter((i) => pixels[i] !== notStitchableIdx);
+    if (!list.length) return;
+    commit({
+      ...chart,
+      stitchLayer: applyStitch(chart.stitchLayer, chart.width, chart.height, list, id),
+    });
+  };
+  const tidyBrushed = (area: Set<number>) => {
+    if (!canEdit || area.size === 0) return;
+    const res = tidyArea({
+      pixels,
+      width: chart.width,
+      height: chart.height,
+      hexes: chart.palette.map((p) => p?.hex ?? "#000000"),
+      area,
+      maxSize: confettiMaxSize,
+      strength: tidyStrength,
+      sentinel: notStitchableIdx,
+    });
+    if (res.changed > 0) {
+      commit({
+        ...chart,
+        ...rebuildChart(chart.width, chart.height, chart.palette.slice(), res.pixels),
+      });
+      setTidyMessage(`Tidied ${res.changed} stitch${res.changed === 1 ? "" : "es"}.`);
+    } else {
+      setTidyMessage(
+        tidyStrength === "gentle"
+          ? "Nothing to tidy there. The specks are strong contrast (kept as detail) or larger than the size limit; try Strong for more."
+          : "Nothing to tidy there. What's left is strong-contrast detail or larger than the size limit.",
+      );
+    }
   };
 
   // ── Paint helpers ──────────────────────────────────────────────────────────
@@ -2444,6 +2771,7 @@ export function StitchChart({
         setShapeStart(null);
         setShapeEnd(null);
         shapeDragRef.current.active = false;
+        areaBrushRef.current = { active: false, cells: new Set() };
         const pts = Array.from(activePointersRef.current.values());
         const mid = { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
         const sc = scrollRef.current!;
@@ -2600,6 +2928,32 @@ export function StitchChart({
       paintRef.current.active = true;
       paintRef.current.lastIdx = cell.idx;
       paintRef.current.startChart = chart;
+      return;
+    }
+    if (mode === "stitches") {
+      if (!canEdit) return;
+      if (stitchApply === "area") {
+        // The whole patch of this colour takes the stitch (or goes back to
+        // tent if it already has it).
+        const region = regionAt(
+          { cells: pixels, width: chart.width, height: chart.height },
+          cell.x,
+          cell.y,
+          notStitchableIdx >= 0 ? { sentinel: notStitchableIdx } : {},
+        );
+        const kindHere = stitchLayer?.cells[cell.idx]
+          ? stitchLayer.kinds[stitchLayer.cells[cell.idx] - 1]
+          : "tent";
+        applyStitchTo(region, kindHere === stitchChoice ? "tent" : stitchChoice);
+        return;
+      }
+      startAreaBrush(e, cell, stitchBrush);
+      return;
+    }
+    if (mode === "cleanup" && cleanupTool === "brush") {
+      if (!canEdit) return;
+      setTidyMessage(null);
+      startAreaBrush(e, cell, tidyBrush);
       return;
     }
     if (mode === "progress") {
@@ -2825,6 +3179,10 @@ export function StitchChart({
       }
       return;
     }
+    if ((mode === "stitches" || mode === "cleanup") && areaBrushRef.current.active) {
+      addToAreaBrush(cell, mode === "stitches" ? stitchBrush : tidyBrush);
+      return;
+    }
     if (mode === "progress" && progressDragRef.current.active) {
       if (!progress || !onProgressChange) return;
       if (codeGrid[cell.y]?.[cell.x] === NOT_STITCHABLE) return;
@@ -2918,6 +3276,14 @@ export function StitchChart({
     if (mode === "none") {
       // Leave peekRect + its count on screen until the next drag starts.
       peekRef.current = { active: false, r0: 0, c0: 0 };
+      return;
+    }
+    if (areaBrushRef.current.active) {
+      const cells = areaBrushRef.current.cells;
+      areaBrushRef.current = { active: false, cells: new Set() };
+      if (mode === "stitches") applyStitchTo(cells, stitchChoice);
+      else if (mode === "cleanup") tidyBrushed(cells);
+      setAreaBrushTick((t) => t + 1);
       return;
     }
     if (mode === "background") {
@@ -3627,6 +3993,82 @@ export function StitchChart({
       ))}
     </div>
   );
+  // ── Stitching mode ─────────────────────────────────────────────────────────
+  useEffect(() => {
+    if (!stitching) return;
+    setMode(markingOn ? "progress" : "none");
+  }, [stitching, markingOn]);
+  useEffect(() => {
+    if (!stitching) return;
+    // Symbols must be readable: open at a comfortable size, filling the
+    // width when the chart is small enough to.
+    requestAnimationFrame(() => {
+      const sc = scrollRef.current;
+      const fitWidth = sc ? sc.clientWidth / (chart.width * BASE_CELL) : 0;
+      const z = Math.max(16 / BASE_CELL, Math.min(fitWidth, 2.5));
+      if (Math.abs(z - zoom) > 0.01) zoomAt(z, { x: 0, y: 0 });
+    });
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    // Keep the screen awake while stitching, where the browser allows it.
+    type Lock = { release: () => Promise<void> };
+    let lock: Lock | null = null;
+    const nav = navigator as Navigator & {
+      wakeLock?: { request: (t: "screen") => Promise<Lock> };
+    };
+    const acquire = () => {
+      if (document.visibilityState === "visible" && nav.wakeLock)
+        nav.wakeLock
+          .request("screen")
+          .then((l) => (lock = l))
+          .catch(() => {});
+    };
+    acquire();
+    document.addEventListener("visibilitychange", acquire);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      document.removeEventListener("visibilitychange", acquire);
+      lock?.release().catch(() => {});
+    };
+    // Runs on entering and leaving stitching mode only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stitching]);
+  const endStitching = () => {
+    setStitching(false);
+    setHighlightIdx(null);
+    setMode(progressOnly ? "progress" : "none");
+  };
+  const moveKeeper = (d: number) => {
+    setKeeperRow((r) => {
+      const next = Math.max(0, Math.min(chart.height - 1, (r ?? 0) + d));
+      // Keep the band in view.
+      const sc = scrollRef.current;
+      if (sc) {
+        const cs = BASE_CELL * zoom;
+        const y = next * cs;
+        if (y < sc.scrollTop + 20 || y + cs > sc.scrollTop + sc.clientHeight - 10)
+          sc.scrollTop = Math.max(0, y - sc.clientHeight / 2);
+      }
+      return next;
+    });
+  };
+  const stitchingColours = useMemo(() => {
+    if (!stitching) return [];
+    return chart.palette
+      .map((entry, idx) => {
+        if (!entry || entry.id === NOT_STITCHABLE) return null;
+        const total = usageFor(chart.usage, idx, entry.id);
+        if (total <= 0) return null;
+        const p = colourProgress.get(entry.id);
+        const left = p ? p.total - p.completed : total;
+        return { entry, idx, total, left };
+      })
+      .filter(
+        (x): x is { entry: ChartPaletteEntry; idx: number; total: number; left: number } => !!x,
+      )
+      .sort((a, b) => (a.left === 0 ? 1 : 0) - (b.left === 0 ? 1 : 0) || b.left - a.left);
+  }, [stitching, chart.palette, chart.usage, colourProgress]);
+
   keysRef.current = {
     undo: () => {
       if (canEdit && past.length) undo();
@@ -3637,10 +4079,126 @@ export function StitchChart({
     zoomBy: (f) => zoomAt(zoom * f),
     fit: fitToWindow,
     esc: () => {
+      if (stitching) {
+        endStitching();
+        return;
+      }
       setViewOpen(false);
       setMode(progressOnly ? "progress" : "none");
     },
   };
+  const pct =
+    progressStatsValue && progressStatsValue.totalStitchable
+      ? Math.floor((100 * progressStatsValue.completed) / progressStatsValue.totalStitchable)
+      : 0;
+  const focus = highlightIdx != null ? stitchingColours.find((c) => c.idx === highlightIdx) : null;
+  const stitchingTopBar = (
+    <div className="flex items-center gap-2">
+      <button
+        type="button"
+        onClick={endStitching}
+        className="flex items-center gap-1 rounded border border-border bg-background px-2.5 py-1.5 text-xs"
+      >
+        <XIcon size={14} aria-hidden="true" /> Done
+      </button>
+      <div className="min-w-0 flex-1">
+        <div className="flex items-baseline justify-between text-xs">
+          <span className="font-medium">
+            {focus
+              ? `${isBackground(focus.entry) ? "Background" : threadCodeOf(focus.entry)} · ${focus.left} left`
+              : "Stitching"}
+          </span>
+          {progressStatsValue && (
+            <span className="tabular-nums text-muted-foreground">
+              {progressStatsValue.completed} / {progressStatsValue.totalStitchable} · {pct}%
+            </span>
+          )}
+        </div>
+        <div className="mt-1 h-1.5 overflow-hidden rounded bg-muted">
+          <div className="h-full bg-primary" style={{ width: `${pct}%` }} />
+        </div>
+      </div>
+      <button
+        type="button"
+        aria-pressed={markingOn}
+        onClick={() => setMarkingOn((m) => !m)}
+        className={`rounded border px-2.5 py-1.5 text-xs ${
+          markingOn
+            ? "border-primary bg-primary text-primary-foreground"
+            : "border-border bg-background"
+        }`}
+        title="When on, tap or drag to mark stitches done; when off, one finger moves the chart"
+      >
+        {markingOn ? "Marking on" : "Marking off"}
+      </button>
+    </div>
+  );
+  const stitchingBottomBar = (
+    <div className="space-y-2">
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          aria-pressed={keeperRow != null}
+          onClick={() => setKeeperRow((r) => (r == null ? 0 : null))}
+          className={`rounded border px-2.5 py-1.5 text-xs ${
+            keeperRow != null
+              ? "border-amber-500 bg-amber-50 text-amber-900"
+              : "border-border bg-background"
+          }`}
+        >
+          Row keeper
+        </button>
+        {keeperRow != null && (
+          <>
+            <button
+              type="button"
+              aria-label="Row up"
+              onClick={() => moveKeeper(-1)}
+              className="rounded border border-border bg-background p-1.5"
+            >
+              <ChevronUp size={18} aria-hidden="true" />
+            </button>
+            <span className="w-16 text-center text-xs tabular-nums">Row {keeperRow + 1}</span>
+            <button
+              type="button"
+              aria-label="Row down"
+              onClick={() => moveKeeper(1)}
+              className="rounded border border-border bg-background p-1.5"
+            >
+              <ChevronDown size={18} aria-hidden="true" />
+            </button>
+          </>
+        )}
+        <span className="ml-auto text-[11px] text-muted-foreground">
+          {markingOn ? "Tap or drag to mark · hold for a patch" : "One finger moves · two zoom"}
+        </span>
+      </div>
+      <div className="-mx-2 flex gap-1.5 overflow-x-auto px-2 pb-1" aria-label="Colours">
+        {stitchingColours.map((c) => {
+          const on = highlightIdx === c.idx;
+          return (
+            <button
+              key={c.idx}
+              type="button"
+              aria-pressed={on}
+              onClick={() => setHighlightIdx(on ? null : c.idx)}
+              className={`flex shrink-0 items-center gap-1.5 rounded border px-2 py-1 text-xs ${
+                on ? "border-primary bg-primary/10" : "border-border bg-background"
+              } ${c.left === 0 ? "opacity-50" : ""}`}
+            >
+              <SymbolSwatch entry={c.entry} symbol={resolvedSymbols.byIndex[c.idx]} />
+              <span className="text-left leading-tight">
+                {isBackground(c.entry) ? "Background" : threadCodeOf(c.entry)}
+                <span className="block text-[10px] text-muted-foreground tabular-nums">
+                  {c.left === 0 ? "Done" : `${c.left} left`}
+                </span>
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
   const activePanel: PanelId | null = viewOpen ? "view" : mode === "none" ? null : mode;
   const panelTitle =
     activePanel === "view"
@@ -3885,15 +4443,92 @@ export function StitchChart({
       {/* Cleanup controls */}
       {mode === "cleanup" && canEdit && (
         <div className="space-y-3 rounded-md border border-border bg-card p-3">
-          <p className="text-xs text-muted-foreground">
-            A manual, last-ditch finishing pass -- not a substitute for engine quality. Click any
-            stray stitch to clean just that spot, or scan the whole chart and review each flagged
-            spot one at a time -- some flagged spots are real detail (an eye, a highlight), not
-            confetti, so nothing changes until you say so.
-          </p>
+          <div
+            className="flex flex-wrap items-center gap-1.5"
+            role="group"
+            aria-label="Cleanup tool"
+          >
+            {(
+              [
+                ["brush", "Tidy brush"],
+                ["tap", "Tap a speck · scan"],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={cleanupTool === id}
+                onClick={() => setCleanupTool(id)}
+                className={`rounded border px-2 py-1 text-xs ${
+                  cleanupTool === id
+                    ? "border-primary bg-primary text-primary-foreground"
+                    : "border-border bg-background"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {cleanupTool === "brush" ? (
+            <p className="text-xs text-muted-foreground">
+              Brush over a busy area to clear speckle there only. Specks up to the size limit become
+              the colour around them when the shades are close; strong contrast such as an eye or a
+              highlight is kept. One stroke is one undo.
+            </p>
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              Tap any stray stitch to clean just that spot, or scan the whole chart and review each
+              flagged spot one at a time. Some flagged spots are real detail (an eye, a highlight),
+              so nothing changes until you say so.
+            </p>
+          )}
+          {cleanupTool === "brush" && (
+            <>
+              <div
+                className="flex flex-wrap items-center gap-1.5"
+                role="group"
+                aria-label="Strength"
+              >
+                <span className="text-xs">Strength:</span>
+                {(
+                  [
+                    ["gentle", "Gentle"],
+                    ["strong", "Strong"],
+                  ] as const
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    aria-pressed={tidyStrength === id}
+                    onClick={() => setTidyStrength(id)}
+                    className={`rounded border px-2 py-1 text-xs ${
+                      tidyStrength === id
+                        ? "border-primary bg-primary text-primary-foreground"
+                        : "border-border bg-background"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+                <span className="text-xs text-muted-foreground">
+                  {tidyStrength === "gentle" ? "Near shades only" : "Wider shades; contrast kept"}
+                </span>
+              </div>
+              <SizeSlider
+                label="Brush"
+                value={tidyBrush}
+                min={1}
+                max={15}
+                step={1}
+                display={`${tidyBrush} st`}
+                onChange={setTidyBrush}
+              />
+              {tidyMessage && <p className="text-xs">{tidyMessage}</p>}
+            </>
+          )}
           <div className="flex flex-wrap items-center gap-3">
             <label className="flex items-center gap-2 text-xs">
-              Max confetti size:
+              Speck size up to
               <input
                 type="number"
                 min={1}
@@ -3906,13 +4541,15 @@ export function StitchChart({
               />
               stitches
             </label>
-            <button
-              type="button"
-              onClick={scanForConfetti}
-              className="rounded border border-border bg-background px-3 py-1 text-xs"
-            >
-              Scan for confetti
-            </button>
+            {cleanupTool === "tap" && (
+              <button
+                type="button"
+                onClick={scanForConfetti}
+                className="rounded border border-border bg-background px-3 py-1 text-xs"
+              >
+                Scan for confetti
+              </button>
+            )}
           </div>
           {confettiPreview.length > 0 && confettiReviewIdx != null && (
             <div className="flex flex-wrap items-center gap-2 rounded border border-red-500/40 bg-red-50/60 p-2 dark:bg-red-900/20">
@@ -4438,6 +5075,13 @@ export function StitchChart({
       {/* Progress controls */}
       {mode === "progress" && (
         <div className="flex flex-wrap items-center gap-3 rounded-md border border-border bg-card p-3">
+          <button
+            type="button"
+            onClick={() => setStitching(true)}
+            className="rounded bg-primary px-3 py-1.5 text-xs text-primary-foreground"
+          >
+            Start stitching (full screen)
+          </button>
           <span className="text-xs text-muted-foreground">
             Tap or drag to mark stitches complete.
           </span>
@@ -4492,6 +5136,105 @@ export function StitchChart({
                   </li>
                 ))}
             </ul>
+          )}
+        </div>
+      )}
+      {/* Stitches controls */}
+      {mode === "stitches" && canEdit && (
+        <div className="space-y-3 rounded-md border border-border bg-card p-3">
+          <p className="text-xs text-muted-foreground">
+            Give an area a decorative stitch. Everything else is tent stitch, basketweave or
+            continental as chosen in the shopping list. Yarn amounts and the printed stitch guide
+            follow what you set here.
+          </p>
+          <div className="grid grid-cols-4 gap-1.5 sm:grid-cols-8">
+            {[{ id: "tent", name: "Tent (clear)" }, ...DECORATIVE_STITCHES].map((st) => (
+              <button
+                key={st.id}
+                type="button"
+                aria-pressed={stitchChoice === st.id}
+                onClick={() => setStitchChoice(st.id)}
+                className={`flex flex-col items-center gap-1 rounded border p-1.5 text-[11px] leading-tight ${
+                  stitchChoice === st.id
+                    ? "border-primary bg-primary/10 text-foreground"
+                    : "border-border bg-background text-foreground"
+                }`}
+              >
+                <StitchDiagram id={st.id} />
+                {st.name}
+              </button>
+            ))}
+          </div>
+          <p className="text-xs">
+            {stitchChoice === "tent"
+              ? "Tent: returns an area to plain tent stitch."
+              : `${STITCH_BY_ID.get(stitchChoice)?.name}: ${STITCH_BY_ID.get(stitchChoice)?.description}`}
+          </p>
+          <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Apply by">
+            {(
+              [
+                ["area", "Tap an area"],
+                ["brush", "Brush"],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={stitchApply === id}
+                onClick={() => setStitchApply(id)}
+                className={`rounded border px-2 py-1 text-xs ${
+                  stitchApply === id
+                    ? "border-primary bg-primary text-primary-foreground"
+                    : "border-border bg-background"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+            <span className="text-xs text-muted-foreground">
+              {stitchApply === "area"
+                ? "Tap a patch of colour (the background works well). Tap again to clear it."
+                : "Drag over the stitches to change."}
+            </span>
+          </div>
+          {stitchApply === "brush" && (
+            <SizeSlider
+              label="Brush"
+              value={stitchBrush}
+              min={1}
+              max={15}
+              step={1}
+              display={`${stitchBrush} st`}
+              onChange={setStitchBrush}
+            />
+          )}
+          <label className="flex items-center gap-1.5 text-xs">
+            <input
+              type="checkbox"
+              checked={showStitchTexture}
+              onChange={(e) => setShowStitchTexture(e.target.checked)}
+            />
+            Show stitch lines on the chart (with every tool)
+          </label>
+          {stitchSummary.length > 0 && (
+            <div className="space-y-1.5">
+              <p className="text-xs font-medium">In this chart</p>
+              {stitchSummary.map((row) => (
+                <div key={row.id} className="flex items-center gap-2 text-xs">
+                  <StitchDiagram id={row.id} size={24} />
+                  <span className="flex-1">
+                    {row.name} · {row.count} st
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => clearStitchKind(row.id)}
+                    className="rounded border border-border bg-background px-2 py-1"
+                  >
+                    Back to tent
+                  </button>
+                </div>
+              ))}
+            </div>
           )}
         </div>
       )}
@@ -4823,11 +5566,27 @@ export function StitchChart({
 
   return (
     <div
-      className={`space-y-6${isWide ? "" : " pb-[180px]"}`}
-      style={isWide ? undefined : { paddingBottom: "calc(180px + env(safe-area-inset-bottom))" }}
+      className={
+        stitching
+          ? "fixed inset-0 z-[70] flex flex-col gap-2 bg-background p-2"
+          : `space-y-6${isWide ? "" : " pb-[180px]"}`
+      }
+      style={
+        stitching
+          ? {
+              paddingTop: "max(0.5rem, env(safe-area-inset-top))",
+              paddingBottom: "max(0.5rem, env(safe-area-inset-bottom))",
+            }
+          : isWide
+            ? undefined
+            : { paddingBottom: "calc(180px + env(safe-area-inset-bottom))" }
+      }
+      role={stitching ? "dialog" : undefined}
+      aria-label={stitching ? "Stitching" : undefined}
     >
+      {stitching && stitchingTopBar}
       {/* Persistent strip: Undo/Redo (desktop; on a phone they sit on the chart). */}
-      <div className={`flex flex-wrap items-center gap-2${isWide ? "" : " hidden"}`}>
+      <div className={`flex flex-wrap items-center gap-2${isWide && !stitching ? "" : " hidden"}`}>
         {canEdit && (
           <>
             <button
@@ -4868,15 +5627,23 @@ export function StitchChart({
 
       {/* Anchored canvas: rail + panel are flex siblings of the canvas, so
           opening or closing a tool panel never shifts the canvas. */}
-      {mode === "none" && (
+      {mode === "none" && !stitching && (
         <p className="text-xs text-muted-foreground">
           No tool selected. One finger moves the chart, two fingers zoom; with a mouse, drag to
           measure an area.
         </p>
       )}
 
-      <div className={isWide ? "flex items-start gap-4" : "space-y-4"}>
-        {isWide ? (
+      <div
+        className={
+          stitching
+            ? "flex min-h-0 flex-1 flex-col"
+            : isWide
+              ? "flex items-start gap-4"
+              : "space-y-4"
+        }
+      >
+        {stitching ? null : isWide ? (
           <>
             {rail}
             {panel}
@@ -4891,24 +5658,26 @@ export function StitchChart({
             {rail}
           </div>
         )}
-        <div className="min-w-0 flex-1">
+        <div className={stitching ? "flex min-h-0 min-w-0 flex-1 flex-col" : "min-w-0 flex-1"}>
           {/* Window onto the chart: it scrolls over a spacer the chart's full
           size, and the canvas on top draws whatever is in view. */}
           <div
             ref={chartWindowRef}
             className="relative overflow-hidden rounded-md border border-border bg-white"
-            style={{ height: chartWindowHeight }}
+            style={stitching ? { flex: 1, minHeight: 0 } : { height: chartWindowHeight }}
           >
             <div
               ref={scrollRef}
               className="absolute inset-0 overflow-auto overscroll-contain"
               onScroll={onViewScroll}
+              data-stitching={stitching || undefined}
               onPointerDown={onPointerDown}
               onPointerMove={onPointerMove}
               onPointerUp={onPointerUp}
               onPointerCancel={onPointerUp}
               onContextMenu={(ev) => ev.preventDefault()}
               style={{
+                ...(stitching ? { left: RULER_LEFT, top: RULER_TOP } : {}),
                 cursor: canvasCursor,
                 touchAction: "none",
                 WebkitUserSelect: "none",
@@ -4920,7 +5689,14 @@ export function StitchChart({
                 style={{ width: chart.width * cellSize, height: chart.height * cellSize }}
               />
             </div>
-            <canvas ref={canvasRef} className="pointer-events-none absolute left-0 top-0" />
+            <canvas
+              ref={canvasRef}
+              className="pointer-events-none absolute left-0 top-0"
+              style={stitching ? { left: RULER_LEFT, top: RULER_TOP } : undefined}
+            />
+            {stitching && (
+              <canvas ref={rulerRef} className="pointer-events-none absolute left-0 top-0" />
+            )}
             {/* Always within reach while working: undo, redo, zoom, fit. */}
             <div className="absolute right-2 top-2 flex gap-1 rounded-md bg-background/85 p-1 shadow-sm backdrop-blur">
               {canEdit && (
@@ -4978,7 +5754,7 @@ export function StitchChart({
                 ?
               </button>
             </div>
-            {showGuide && (
+            {showGuide && !stitching && (
               <div
                 className="absolute inset-x-3 bottom-3 rounded-md border border-border bg-background/95 p-3 text-xs shadow-lg backdrop-blur"
                 role="dialog"
@@ -5017,8 +5793,129 @@ export function StitchChart({
         </div>
       </div>
 
-      <div>
-        <h3 className="font-serif text-xl">Colour Key</h3>
+      {stitching && stitchingBottomBar}
+      <div className={stitching ? "hidden" : undefined}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="font-serif text-xl">Colour Key</h3>
+          <div className="flex flex-wrap gap-2">
+            {progress && onProgressChange && (
+              <button
+                type="button"
+                onClick={() => setStitching(true)}
+                className="rounded bg-primary px-3 py-1.5 text-xs text-primary-foreground"
+              >
+                Start stitching
+              </button>
+            )}
+            {canEdit && (
+              <button
+                type="button"
+                aria-expanded={mergeOpen}
+                onClick={() => setMergeOpen((o) => !o)}
+                className="flex items-center gap-1.5 rounded border border-border bg-background px-3 py-1.5 text-xs"
+              >
+                <Merge size={14} aria-hidden="true" /> Merge similar colours
+              </button>
+            )}
+          </div>
+        </div>
+        {mergeOpen && canEdit && (
+          <div className="mt-3 space-y-3 rounded-md border border-border bg-card p-3">
+            <p className="text-xs text-muted-foreground">
+              Pairs of threads that will look alike once stitched. Merging one into the other saves
+              a thread and a colour change. Colours that sit side by side a lot are often a
+              deliberate shading step, so check those with Show first.
+            </p>
+            <div
+              className="flex flex-wrap items-center gap-1.5"
+              role="group"
+              aria-label="How alike"
+            >
+              <span className="text-xs">How alike:</span>
+              {(Object.keys(SIMILARITY) as Similarity[]).map((k) => (
+                <button
+                  key={k}
+                  type="button"
+                  aria-pressed={similarity === k}
+                  onClick={() => setSimilarity(k)}
+                  className={`rounded border px-2 py-1 text-xs capitalize ${
+                    similarity === k
+                      ? "border-primary bg-primary text-primary-foreground"
+                      : "border-border bg-background"
+                  }`}
+                >
+                  {k}
+                </button>
+              ))}
+            </div>
+            {nearPairs.length === 0 ? (
+              <p className="text-xs">
+                No pairs this alike.{" "}
+                {similarity !== "similar"
+                  ? "Try a wider setting."
+                  : "The palette is already distinct."}
+              </p>
+            ) : (
+              <ul className="space-y-2">
+                {nearPairs.slice(0, 30).map((pr) => {
+                  const ea = chart.palette[pr.a],
+                    eb = chart.palette[pr.b];
+                  const ca = usageFor(chart.usage, pr.a, ea.id),
+                    cb = usageFor(chart.usage, pr.b, eb.id);
+                  const shown = highlightIdx === pr.b || highlightIdx === pr.a;
+                  return (
+                    <li
+                      key={`${pr.a}-${pr.b}`}
+                      className="space-y-1.5 rounded border border-border bg-background p-2"
+                    >
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <SymbolSwatch entry={ea} symbol={resolvedSymbols.byIndex[pr.a]} />
+                        <span>
+                          {threadCodeOf(ea)} · {ca} st
+                        </span>
+                        <span className="text-muted-foreground">and</span>
+                        <SymbolSwatch entry={eb} symbol={resolvedSymbols.byIndex[pr.b]} />
+                        <span>
+                          {threadCodeOf(eb)} · {cb} st
+                        </span>
+                      </div>
+                      <p className="text-xs text-muted-foreground">
+                        {describeDifference(pr.difference)}
+                        {pr.touching > 0
+                          ? ` · side by side in ${pr.touching} place${pr.touching === 1 ? "" : "s"}`
+                          : " · never touch"}
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => mergeColours(pr.a, pr.b)}
+                          className="rounded bg-primary px-2 py-1 text-xs text-primary-foreground"
+                        >
+                          Keep {threadCodeOf(ea)}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => mergeColours(pr.b, pr.a)}
+                          className="rounded border border-border bg-background px-2 py-1 text-xs"
+                        >
+                          Keep {threadCodeOf(eb)}
+                        </button>
+                        <button
+                          type="button"
+                          aria-pressed={shown}
+                          onClick={() => setHighlightIdx(shown ? null : pr.b)}
+                          className="rounded border border-border bg-background px-2 py-1 text-xs"
+                        >
+                          {shown ? "Show all" : `Show ${threadCodeOf(eb)}`}
+                        </button>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        )}
         {canEdit && mode === "none" && (
           <p className="mt-1 text-xs text-muted-foreground">
             Tap Change on a colour to swap every stitch of it for another shade; the eye shows only
