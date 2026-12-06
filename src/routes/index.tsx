@@ -1,5 +1,6 @@
+import { useProgressSync, type ProgressRemote } from "@/lib/progress-sync";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useEffect, useRef, useState, type ReactElement } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { ImageCropFrame, type ImageCropFrameHandle, type NormRect } from "@/components/ImageCropFrame";
 import { ellipseScale, scanSubject, type SubjectScan } from "@/lib/subject-fit";
 import { assessDetailFit, assessSmallLettering, findBetterFit, MIN_LETTERING_STITCHES, type SmallLettering, type DetailFit } from "@/lib/detail-fit";
@@ -1589,6 +1590,7 @@ function Index() {
           .update(row)
           .eq("id", currentDesignId);
         if (error) throw error;
+        progressSync.markSaved(currentDesignId, progressGrid);
       } else {
         const { data, error } = await supabase
           .from("designs")
@@ -1596,7 +1598,10 @@ function Index() {
           .select("id")
           .single();
         if (error) throw error;
-        if (data) setCurrentDesignId(data.id);
+        if (data) {
+          progressSync.markSaved(data.id, progressGrid);
+          setCurrentDesignId(data.id);
+        }
       }
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -1635,7 +1640,7 @@ function Index() {
           console.warn("Could not load stitch progress", e);
         }
       }
-      setProgressGrid(nextProgress);
+      setProgressGrid(progressSync.adopt(data.id, nextProgress));
     } else {
       setProgressGrid(null);
     }
@@ -1750,14 +1755,36 @@ function Index() {
   // orders). A longer debounce than the local draft's 400ms since this is a
   // real database write, not localStorage, and progress can update rapidly
   // during a drag in the Progress tool.
-  useEffect(() => {
-    if (!currentDesignId || !progressGrid) return;
-    const t = setTimeout(async () => {
-      const serialized = serializeProgress(gridToSnapshot(progressGrid));
-      await supabase.from("designs").update({ stitch_progress: serialized }).eq("id", currentDesignId);
-    }, 1500);
-    return () => clearTimeout(t);
-  }, [progressGrid, currentDesignId]);
+  // Progress sync (progress-sync.ts): merges with marks made on other
+  // devices and keeps unsent marks in this browser until they reach the
+  // server.
+  const progressRemote = useMemo<ProgressRemote>(
+    () => ({
+      read: async (id) => {
+        const { data, error } = await supabase
+          .from("designs")
+          .select("stitch_progress")
+          .eq("id", id)
+          .single();
+        if (error) throw error;
+        return (data?.stitch_progress as string | null) ?? null;
+      },
+      write: async (id, serialized) => {
+        const { error } = await supabase
+          .from("designs")
+          .update({ stitch_progress: serialized })
+          .eq("id", id);
+        if (error) throw error;
+      },
+    }),
+    [],
+  );
+  const progressSync = useProgressSync({
+    designId: currentDesignId,
+    progress: progressGrid,
+    setProgress: setProgressGrid,
+    remote: progressRemote,
+  });
 
   function buildOverlayLayers(
     gridW: number,
@@ -4119,6 +4146,7 @@ function Index() {
                   canvasHeightInches={canvasDims.height}
                   progress={progressGrid ?? undefined}
                   onProgressChange={setProgressGrid}
+                  progressSaveState={currentDesignId ? progressSync.state : "unsaved"}
                   tileFillMotifName={tileFillMotif?.name ?? null}
                   onTileFillPickMotif={handleOpenMotifPicker}
                   onTileFillApply={handleTileFillApply}

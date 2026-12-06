@@ -1,3 +1,4 @@
+import { useProgressSync, type ProgressRemote } from "@/lib/progress-sync";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { Loader2, Trash2 } from "lucide-react";
@@ -12,12 +13,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { THREAD_PALETTES, type ThreadBrand, type ThreadColor } from "@/data/threadPalettes";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/lib/auth-context";
-import { gridToSnapshot, snapshotToGrid } from "@/lib/progress-bridge";
-import {
-  deserializeProgress,
-  reconcileProgress,
-  serializeProgress,
-} from "@/lib/progress-persistence";
+import { snapshotToGrid } from "@/lib/progress-bridge";
+import { deserializeProgress, reconcileProgress } from "@/lib/progress-persistence";
 import { makeProgressGrid, type ProgressGrid } from "@/lib/progress-tracking";
 import { NOT_STITCHABLE } from "@/lib/canvas-shape-mask";
 import type { ThreadUnit } from "@/lib/thread-inventory";
@@ -538,6 +535,34 @@ function ProgressSection() {
   const [progress, setProgress] = useState<ProgressGrid | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  const progressRemote = useMemo<ProgressRemote>(
+    () => ({
+      read: async (id) => {
+        const { data, error } = await supabase
+          .from("designs")
+          .select("stitch_progress")
+          .eq("id", id)
+          .single();
+        if (error) throw error;
+        return (data?.stitch_progress as string | null) ?? null;
+      },
+      write: async (id, serialized) => {
+        const { error } = await supabase
+          .from("designs")
+          .update({ stitch_progress: serialized })
+          .eq("id", id);
+        if (error) throw error;
+      },
+    }),
+    [],
+  );
+  const sync = useProgressSync({
+    designId: selectedId || null,
+    progress,
+    setProgress,
+    remote: progressRemote,
+  });
+  const adoptProgress = sync.adopt;
 
   useEffect(() => {
     if (!selectedId) {
@@ -580,24 +605,15 @@ function ProgressSection() {
           setNote("Saved progress couldn't be read, so it's starting fresh.");
         }
       }
-      setProgress(grid);
+      setProgress(adoptProgress(selectedId, grid));
     })();
     return () => {
       cancelled = true;
     };
-  }, [selectedId]);
+  }, [selectedId, adoptProgress]);
 
-  // Debounced write-back, same 1500ms cadence as the chart page's autosave.
-  useEffect(() => {
-    if (!selectedId || !progress) return;
-    const t = setTimeout(async () => {
-      await supabase
-        .from("designs")
-        .update({ stitch_progress: serializeProgress(gridToSnapshot(progress)) })
-        .eq("id", selectedId);
-    }, 1500);
-    return () => clearTimeout(t);
-  }, [progress, selectedId]);
+  // Saving: merged with other devices, kept here while offline
+  // (progress-sync.ts).
 
   // Stitchable total comes from the chart's own usage (masked NOT_STITCHABLE
   // cells are never paintable, so they must not count towards the total).
@@ -664,6 +680,7 @@ function ProgressSection() {
           progress={progress}
           onProgressChange={setProgress}
           progressOnly
+          progressSaveState={sync.state}
         />
       ) : (
         !selectedId && (

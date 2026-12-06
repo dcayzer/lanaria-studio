@@ -441,6 +441,14 @@ function applyBackgroundFill(chart: ChartData, mask: Set<number>, fill: FillSpec
 // Component
 // ─────────────────────────────────────────────────────────────────────────────
 const BASE_CELL = 18;
+/** What the stitcher is told about where their marked progress is kept. */
+const SAVE_STATE_TEXT = {
+  saved: "Progress saved",
+  saving: "Saving progress…",
+  pending: "Progress kept on this device, saving shortly",
+  offline: "Offline: progress kept on this device until you reconnect",
+  unsaved: "Save the design to keep progress across devices",
+} as const;
 /** Stitching mode: room for row numbers (left) and column numbers (top). */
 const RULER_LEFT = 26;
 const RULER_TOP = 16;
@@ -790,6 +798,7 @@ export function StitchChart({
   onMotifResize,
   onAddMotifFromLibrary,
   progressOnly,
+  progressSaveState,
 }: {
   chart: ChartData;
   palette?: ThreadColor[];
@@ -809,6 +818,9 @@ export function StitchChart({
    *  marks stitches on a chosen SAVED design rather than the live chart.
    *  Progress is deliberately NOT a chart-toolbar tool any more. */
   progressOnly?: boolean;
+  /** Where marked progress stands: on the server, being saved, or held on
+   *  this device until the connection returns. "unsaved" = no saved design. */
+  progressSaveState?: "saved" | "saving" | "pending" | "offline" | "unsaved";
   /** Tile Fill mode -- name of the motif currently chosen to fill with, or
    *  null/undefined if none chosen yet. Purely for display; StitchChart
    *  doesn't know what a motif IS, only whether one has been picked. */
@@ -4117,6 +4129,11 @@ export function StitchChart({
         <div className="mt-1 h-1.5 overflow-hidden rounded bg-muted">
           <div className="h-full bg-primary" style={{ width: `${pct}%` }} />
         </div>
+        {progressSaveState && (
+          <p className="mt-0.5 text-[10px] text-muted-foreground" aria-live="polite">
+            {SAVE_STATE_TEXT[progressSaveState]}
+          </p>
+        )}
       </div>
       <button
         type="button"
@@ -5085,6 +5102,11 @@ export function StitchChart({
           <span className="text-xs text-muted-foreground">
             Tap or drag to mark stitches complete.
           </span>
+          {progressSaveState && (
+            <span className="text-xs text-muted-foreground" aria-live="polite">
+              {SAVE_STATE_TEXT[progressSaveState]}
+            </span>
+          )}
           {progressStatsValue && (
             <span className="text-xs font-medium">
               {progressStatsValue.completed} / {progressStatsValue.totalStitchable} st (
