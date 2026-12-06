@@ -12,7 +12,8 @@ import { useEffect, useMemo, useState } from "react";
 import type { ChartData, ChartPaletteEntry } from "@/components/StitchChart";
 import type { ThreadBrand } from "@/data/threadPalettes";
 import { NOT_STITCHABLE } from "@/lib/canvas-shape-mask";
-import { estimateProjectThreads } from "@/lib/thread-calculator-bridge";
+import { estimateWithStitchTypes } from "@/lib/stitch-quantities";
+import { decorativeByPaletteIndex } from "@/lib/stitch-types";
 import type { KnownThreadKey, StitchType } from "@/lib/thread-calculator";
 import type { StashEntry } from "@/lib/thread-inventory";
 import { suggestFromStash } from "@/lib/thread-swap-bridge";
@@ -95,11 +96,13 @@ interface BuyGroup {
   key: string;
   entry: ChartPaletteEntry;
   count: number;
+  decorative: number;
   background: "none" | "unchosen" | "included";
 }
 function buyGroups(chart: ChartData): BuyGroup[] {
   const usage = normaliseChartUsage(chart);
   const groups = new Map<string, BuyGroup>();
+  const deco = decorativeByPaletteIndex(chart);
   chart.palette.forEach((entry, i) => {
     const code = threadCodeOf(entry);
     const key = code ?? BACKGROUND_CODE;
@@ -110,10 +113,12 @@ function buyGroups(chart: ChartData): BuyGroup[] {
         key,
         entry,
         count: usage[i],
+        decorative: deco?.get(i) ?? 0,
         background: bg ? (code ? "included" : "unchosen") : "none",
       });
     } else {
       g.count += usage[i];
+      g.decorative += deco?.get(i) ?? 0;
       if (bg) g.background = "included";
       else if (isBackground(g.entry)) g.entry = entry; // name the line after the design thread
     }
@@ -157,12 +162,16 @@ export function ThreadShoppingList({
   const summary = useMemo(() => {
     if (!chart || !knownThreadKey) return null;
     const groups = buyGroups(chart);
-    return estimateProjectThreads({
-      usage: groups.map((g) => g.count),
-      palette: groups.map((g) => ({ id: g.key, name: g.entry.name })),
+    return estimateWithStitchTypes({
+      usage: groups.map((g) => ({
+        id: g.key,
+        label: g.entry.name,
+        tent: g.count - g.decorative,
+        decorative: g.decorative,
+      })),
       mesh: meshCount,
       stitchType,
-      thread: { knownThreadKey },
+      knownThreadKey,
       excludeIds: [NOT_STITCHABLE],
     });
   }, [chart, meshCount, stitchType, knownThreadKey]); // knownThreadKey covers the variant choice
@@ -193,7 +202,7 @@ export function ThreadShoppingList({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h3 className="text-sm font-semibold">Thread Shopping List</h3>
         <div className="flex items-center gap-2 text-xs">
-          <span className="text-muted-foreground">Stitch:</span>
+          <span className="text-muted-foreground">Tent stitch:</span>
           {(["basketweave", "continental"] as const).map((s) => (
             <button
               key={s}
@@ -309,6 +318,12 @@ export function ThreadShoppingList({
                     {line.cellCount.toLocaleString()} stitches
                   </div>
                 </div>
+                {line.decorative > 0 && (
+                  <p className="text-xs text-muted-foreground">
+                    Includes {line.decorative.toLocaleString()} in decorative stitches, which use
+                    more yarn than tent: this figure is a minimum, so buy extra.
+                  </p>
+                )}
                 <div className="text-xs">
                   {yardsText} · {unitsText}
                 </div>
