@@ -37,7 +37,9 @@ export async function reserve(req: Request): Promise<Reservation> {
     const who = await fetch(`${url}/auth/v1/user`, {
       headers: { apikey: headers.apikey, Authorization: authorization },
     });
-    if (who.status === 401 || who.status === 403) return refuse("signin", 401);
+    // No session, an expired one, or the app's public key in place of a
+    // session: all mean the person needs to sign in.
+    if (who.status >= 400 && who.status < 500) return refuse("signin", 401);
     if (!who.ok) throw new Error(`user check ${who.status}`);
     const user = await who.json();
     if (!user?.id || user.is_anonymous || !user.email_confirmed_at) return refuse("signin", 401);
