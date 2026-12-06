@@ -80,17 +80,17 @@ import {
 export const Route = createFileRoute("/")({
   head: () => ({
     meta: [
-      { title: "Tessella Studio — Custom Needlepoint Canvas Designer" },
+      { title: "Lanaria Studio — Custom Needlepoint Canvas Designer" },
       {
         name: "description",
         content:
-          "Design custom needlepoint and tapestry canvases with Tessella Studio — choose threads, images, lettering, monograms, borders and more.",
+          "Design custom needlepoint and tapestry canvases with Lanaria Studio — choose threads, images, lettering, monograms, borders and more.",
       },
-      { property: "og:title", content: "Tessella Studio — Custom Needlepoint Canvas Designer" },
+      { property: "og:title", content: "Lanaria Studio — Custom Needlepoint Canvas Designer" },
       {
         property: "og:description",
         content:
-          "Design custom needlepoint and tapestry canvases with Tessella Studio.",
+          "Design custom needlepoint and tapestry canvases with Lanaria Studio.",
       },
     ],
   }),
