@@ -1,6 +1,6 @@
 # Free Supabase projects are paused after about a week without activity, which
 # takes the whole app down. This makes one tiny database call every two days so
-# that never happens. It reads and writes nothing.
+# that never happens. It also clears out pictures nothing uses (see below).
 #
 # The key below is the app's public (publishable) key -- the same one shipped
 # in the website itself -- so it is safe to keep here.
@@ -26,3 +26,13 @@ jobs:
           done
           echo "Could not reach the database." >&2
           exit 1
+      - name: Remove unused pictures
+        # Pictures that no saved design, motif or order uses, after 14 days.
+        # A failure here never fails the keep-awake job.
+        continue-on-error: true
+        run: |
+          curl -fsS -X POST \
+            "https://xursfpypryhdfuyshpve.supabase.co/functions/v1/storage-cleanup" \
+            -H "apikey: sb_publishable_DV3Ogvm9V-pRvTuI87sajQ_JOguX-J4" \
+            -H "Content-Type: application/json" -d '{}'
+          echo

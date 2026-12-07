@@ -78,6 +78,7 @@ import { makeProgressGrid, type ProgressGrid } from "@/lib/progress-tracking";
 import { serializeProgress, deserializeProgress, reconcileProgress } from "@/lib/progress-persistence";
 import { gridToSnapshot, snapshotToGrid } from "@/lib/progress-bridge";
 import { listStash, type StashRow } from "@/lib/thread-stash-store";
+import { freshLinks, referenceForSave, storeImage, withFreshThumbnails } from "@/lib/stored-images";
 
 import {
   Select,
@@ -207,6 +208,8 @@ type MonogramStyleId = string;
 
 
 const DRAFT_KEY = "tessella_draft_v1";
+// Most colours a chart may use; the chart engine applies the same limit.
+const MAX_COLOURS = 60;
 const DRAFT_SAVED_DISPLAY_MS = 2000;
 
 // Circle/oval fit — REPLACES the earlier fixed SHAPE_FIT_SCALE constant.
@@ -597,25 +600,6 @@ function Index() {
     return canvas;
   }
 
-  async function uploadCanvasToDesigns(canvas: HTMLCanvasElement): Promise<string> {
-    const blob: Blob = await new Promise((resolve, reject) =>
-      canvas.toBlob(
-        (b) => (b ? resolve(b) : reject(new Error("Could not encode image"))),
-        "image/png",
-      ),
-    );
-    const path = `uploads/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.png`;
-    const { error: uploadErr } = await supabase.storage
-      .from("designs")
-      .upload(path, blob, { contentType: "image/png", upsert: false });
-    if (uploadErr) throw uploadErr;
-    const { data: signed, error: signErr } = await supabase.storage
-      .from("designs")
-      .createSignedUrl(path, 60 * 60 * 24 * 7);
-    if (signErr || !signed?.signedUrl) throw signErr ?? new Error("Could not sign URL");
-    return signed.signedUrl;
-  }
-
   async function loadImage(src: string, crossOrigin = false): Promise<HTMLImageElement> {
     const img = new Image();
     if (crossOrigin) img.crossOrigin = "anonymous";
@@ -974,8 +958,9 @@ function Index() {
       setDetectedInputType(detectInputType(canvas));
       setInputTypeOverride(null);
       // The same flattened PNG is what the preview shows AND what the chart
-      // function receives — they cannot diverge.
-      const signedUrl = await uploadCanvasToDesigns(canvas);
+      // function receives — they cannot diverge. It stays in the browser and
+      // is only stored if the design is saved (see stored-images.ts).
+      const signedUrl = canvas.toDataURL("image/png");
       setIsPortrait(false);
       setOrderAcknowledged(false);
       setImageRect(null); // re-fit for new image
@@ -1139,7 +1124,7 @@ function Index() {
     try {
       const img = await loadImage(url, true);
       const canvas = flattenWithFilter(img, tuningFilter);
-      return await uploadCanvasToDesigns(canvas);
+      return canvas.toDataURL("image/png");
     } catch (err) {
       console.error("Could not build adjusted image", err);
       return url;
@@ -1239,6 +1224,13 @@ function Index() {
       if (d.brightness !== undefined) setBrightness(d.brightness);
       if (d.saturation !== undefined) setSaturation(d.saturation);
       if (d.contrast !== undefined) setContrast(d.contrast);
+      // A draft may point at a stored picture whose link has since expired.
+      snapshotWithFreshLinks({ generatedImageUrl: d.generatedImageUrl, brickSlots: d.brickSlots })
+        .then((fresh) => {
+          if (d.generatedImageUrl !== undefined) setGeneratedImageUrl(fresh.generatedImageUrl as string | null);
+          if (d.brickSlots !== undefined) setBrickSlots(fresh.brickSlots as Partial<Record<BrickSlotKind, { url: string; repeats: number; contentMode?: BrickSlotContentMode }>>);
+        })
+        .catch(() => {});
     } catch {
       // Corrupt data — ignore silently.
     }
@@ -1249,7 +1241,7 @@ function Index() {
   useEffect(() => {
     const t = setTimeout(() => {
       try {
-        localStorage.setItem(DRAFT_KEY, JSON.stringify({
+        const draft = {
           savedAt: Date.now(),
           openStep, activeTab, threadBrand,
           textValue, textFontId, textColor, textShadowColor, textRotation, textLetterSpacing,
@@ -1263,7 +1255,14 @@ function Index() {
           isPortrait, orderAcknowledged,
           maxColours, maxColoursTouched, maxColoursAuto, shading,
           brightness, saturation, contrast,
-        }));
+        };
+        try {
+          localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
+        } catch {
+          // Pictures held in the browser can exceed the browser's allowance;
+          // keep every other setting rather than losing the whole draft.
+          localStorage.setItem(DRAFT_KEY, JSON.stringify({ ...draft, generatedImageUrl: null, brickSlots: {} }));
+        }
         setDraftSaved(true);
         setTimeout(() => setDraftSaved(false), DRAFT_SAVED_DISPLAY_MS);
       } catch {
@@ -1554,6 +1553,41 @@ function Index() {
   // with the already-working draft effects, to avoid risking a regression in
   // that working autosave path for the sake of a small amount of duplication).
 
+  // Pictures held only in the browser are stored when a design is saved, and
+  // the design keeps their storage paths rather than links that expire.
+  const storedImagesRef = useRef(new Map<string, string>());
+  async function snapshotForSave<S extends ReturnType<typeof buildDesignSnapshot>>(snap: S, userId: string): Promise<S> {
+    const stored = storedImagesRef.current;
+    const slots = { ...(snap.brickSlots ?? {}) } as typeof snap.brickSlots;
+    for (const [kind, slot] of Object.entries(slots) as [BrickSlotKind, { url: string; repeats: number; contentMode?: BrickSlotContentMode }][]) {
+      if (slot?.url) slots[kind] = { ...slot, url: (await referenceForSave(slot.url, userId, stored)) ?? slot.url };
+    }
+    return {
+      ...snap,
+      generatedImageUrl: await referenceForSave(snap.generatedImageUrl, userId, stored),
+      brickSlots: slots,
+    };
+  }
+
+  async function snapshotWithFreshLinks(d: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const slots = (d.brickSlots ?? {}) as Record<string, { url: string } | undefined>;
+    const refs = [d.generatedImageUrl as string | null | undefined, ...Object.values(slots).map((v) => v?.url)];
+    const links = await freshLinks(refs);
+    const fresh = (ref: unknown) =>
+      typeof ref === "string" && !ref.startsWith("blob:") ? (links.get(ref) ?? ref) : null;
+    const out: Record<string, unknown> = { ...d };
+    if ("generatedImageUrl" in d) out.generatedImageUrl = fresh(d.generatedImageUrl);
+    if (d.brickSlots) {
+      out.brickSlots = Object.fromEntries(
+        Object.entries(slots).flatMap(([k, v]) => {
+          const url = v ? fresh(v.url) : null;
+          return v && url ? [[k, { ...v, url }]] : [];
+        }),
+      );
+    }
+    return out;
+  }
+
   function buildDesignSnapshot() {
     return {
       openStep, activeTab, threadBrand,
@@ -1625,7 +1659,7 @@ function Index() {
       .from("designs")
       .select("id, name, thumbnail_url, updated_at")
       .order("updated_at", { ascending: false });
-    setMyDesigns((data as DesignSummary[]) ?? []);
+    setMyDesigns(await withFreshThumbnails((data as DesignSummary[]) ?? []));
     setMyDesignsLoading(false);
   }
 
@@ -1650,15 +1684,23 @@ function Index() {
       const thumbCanvas = chartData
         ? renderChartThumbnail(chartData, 256)
         : await buildComposite(256, false);
-      thumbnail_url = await uploadCanvasToDesigns(thumbCanvas);
+      thumbnail_url = await storeImage(thumbCanvas, user.id);
     } catch (e) {
       console.warn("Could not build design thumbnail", e);
+    }
+    let designMeta: ReturnType<typeof buildDesignSnapshot>;
+    try {
+      designMeta = await snapshotForSave(buildDesignSnapshot(), user.id);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      window.alert(`Could not save the design's picture: ${msg}`);
+      throw e;
     }
     const row = {
       user_id: user.id,
       name,
       chart_data: chartData as unknown as Json,
-      design_meta: buildDesignSnapshot() as unknown as Json,
+      design_meta: designMeta as unknown as Json,
       thumbnail_url,
       stitch_progress: progressGrid ? serializeProgress(gridToSnapshot(progressGrid)) : null,
     };
@@ -1698,7 +1740,7 @@ function Index() {
   async function loadDesign(id: string) {
     const { data, error } = await supabase.from("designs").select("*").eq("id", id).single();
     if (error || !data) return;
-    applyDesignSnapshot((data.design_meta as Record<string, unknown>) ?? {});
+    applyDesignSnapshot(await snapshotWithFreshLinks((data.design_meta as Record<string, unknown>) ?? {}));
     const loadedChart = data.chart_data as unknown as ChartData | null;
     setChartData(loadedChart);
     chartBaseRef.current = loadedChart;
@@ -2400,7 +2442,8 @@ function Index() {
       let chartImageUrl = generatedImageUrl;
       try {
         const composed = await buildComposite(1024, true);
-        chartImageUrl = await uploadCanvasToDesigns(composed);
+        // Sent straight to the engine; nothing is stored per chart.
+        chartImageUrl = composed.toDataURL("image/png");
       } catch (e) {
         console.warn("Falling back to raw image URL for chart", e);
       }
@@ -2433,7 +2476,7 @@ function Index() {
         border: null, // border is stamped client-side after the chart returns (single authority; server stamp retired)
         inputType,
       };
-      if (maxColoursTouched) chartPayload.maxColours = maxColours;
+      if (maxColoursTouched) chartPayload.maxColours = Math.min(MAX_COLOURS, Math.max(2, Number(maxColours) || 2));
       const data = await callEdgeFunction<ChartData>("chart", chartPayload);
       const finalChart = recomposeChart(data, true);
       chartBaseRef.current = data;
@@ -3981,7 +4024,7 @@ function Index() {
                   <Input
                     type="number"
                     min={2}
-                    max={120}
+                    max={MAX_COLOURS}
                     value={maxColours}
                     onFocus={() => {
                       maxColoursBeforeEditRef.current =
@@ -3996,11 +4039,11 @@ function Index() {
                         return;
                       }
                       const n = parseInt(raw);
-                      if (!Number.isNaN(n)) setMaxColours(Math.min(120, n));
+                      if (!Number.isNaN(n)) setMaxColours(Math.min(MAX_COLOURS, n));
                     }}
                     onBlur={(e) => {
                       const n = parseInt(e.target.value);
-                      const clamped = Number.isNaN(n) || n < 2 ? 2 : Math.min(120, n);
+                      const clamped = Number.isNaN(n) || n < 2 ? 2 : Math.min(MAX_COLOURS, n);
                       const before = maxColoursBeforeEditRef.current;
                       if (chartData && before !== null && clamped !== before) {
                         setPendingColourChange({ before, after: clamped });
