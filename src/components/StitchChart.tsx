@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { bargelloAt, bargelloRepeat, type BargelloPattern } from "@/lib/bargello";
 import type { ThreadColor } from "@/data/threadPalettes";
 import { drawShapeOutline } from "@/lib/canvasShapeOutline";
 import type { CanvasShape } from "@/lib/canvasShapes";
@@ -68,7 +69,6 @@ import { QuickColours, type ColourChip } from "@/components/QuickColours";
 import {
   BARGELLO_PATTERNS,
   applyBackgroundFill,
-  bargelloColumnOffsets,
   buildBlankChart,
   expandRLE,
   normalizeMap,
@@ -2908,7 +2908,7 @@ export function StitchChart({
       return { type: "gingham", colours: cols, blockSize: ginghamBlockSize };
     }
     const cols = bargelloColors.filter((c): c is ThreadColor => !!c);
-    if (cols.length < 3) return null;
+    if (cols.length < 2) return null;
     return { type: "bargello", colours: cols, patternId: bargelloPatternId };
   };
 
@@ -5013,22 +5013,44 @@ export function StitchChart({
 
             {fillType === "bargello" && (
               <>
-                <div className="flex items-center gap-2">
-                  <span className="text-sm">Pattern:</span>
-                  <select
-                    value={bargelloPatternId}
-                    onChange={(e) => setBargelloPatternId(e.target.value)}
-                    className="rounded border border-border bg-background px-2 py-1 text-sm"
-                  >
-                    {BARGELLO_PATTERNS.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
-                    ))}
-                  </select>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3" role="radiogroup" aria-label="Bargello pattern">
+                  {BARGELLO_PATTERNS.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={bargelloPatternId === p.id}
+                      onClick={() => {
+                        setBargelloPatternId(p.id);
+                        // Offer as many thread slots as the pattern is designed
+                        // around, keeping any already chosen.
+                        setBargelloColors((arr) =>
+                          Array.from({ length: Math.max(p.shades, arr.filter(Boolean).length) }, (_, i) => arr[i] ?? null),
+                        );
+                      }}
+                      className={`flex flex-col items-start gap-1 rounded border p-1.5 text-left text-xs ${
+                        bargelloPatternId === p.id
+                          ? "border-primary ring-2 ring-primary ring-offset-1"
+                          : "border-border bg-background"
+                      }`}
+                    >
+                      <BargelloSwatch pattern={p} colours={bargelloColors} />
+                      <span className="font-medium">{p.name}</span>
+                      {p.aka?.length ? (
+                        <span className="text-[10px] text-muted-foreground">Also: {p.aka.join(", ")}</span>
+                      ) : null}
+                    </button>
+                  ))}
                 </div>
+                <p className="text-xs text-muted-foreground">
+                  {BARGELLO_PATTERNS.find((p) => p.id === bargelloPatternId)?.about} The fill starts in the middle of the
+                  area, as bargello is worked.
+                </p>
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-sm">Threads (3–5):</span>
+                  <span className="text-sm">
+                    Threads, palest first (designed for{" "}
+                    {BARGELLO_PATTERNS.find((p) => p.id === bargelloPatternId)?.shades}):
+                  </span>
                   <PatternThreads
                     colours={bargelloColors}
                     setColours={setBargelloColors}
@@ -5037,7 +5059,7 @@ export function StitchChart({
                     palette={palette}
                     onPicked={noteRecent}
                   />
-                  {bargelloColors.length < 5 && (
+                  {bargelloColors.length < 8 && (
                     <button
                       type="button"
                       onClick={() => setBargelloColors((a) => [...a, null])}
@@ -5046,7 +5068,7 @@ export function StitchChart({
                       + Add
                     </button>
                   )}
-                  {bargelloColors.length > 3 && (
+                  {bargelloColors.length > 2 && (
                     <button
                       type="button"
                       onClick={() => setBargelloColors((a) => a.slice(0, -1))}
@@ -5071,7 +5093,7 @@ export function StitchChart({
                       ? "Choose at least two threads."
                       : fillType === "gingham"
                         ? "Choose all three threads."
-                        : "Choose at least three threads."}
+                        : "Choose at least two threads."}
               </span>
             )}
             <button
@@ -5725,5 +5747,39 @@ function PatternThreads({
         palette={palette}
       />
     </div>
+  );
+}
+
+/** A small picture of a bargello pattern: its colours, with the upright
+ *  stitches drawn, in the chosen threads (or greys until they are chosen). */
+function BargelloSwatch({ pattern, colours }: { pattern: BargelloPattern; colours: (ThreadColor | null)[] }) {
+  const cols = 36, rows = 22, u = 4;
+  const n = Math.max(2, colours.filter(Boolean).length || pattern.shades);
+  const chosen = colours.filter((c): c is ThreadColor => !!c);
+  const shade = (slot: number) => {
+    const i = ((slot % n) + n) % n;
+    if (chosen.length) return chosen[i % chosen.length].hex;
+    const v = Math.round(235 - (i * 170) / Math.max(1, n - 1));
+    return `rgb(${v},${v},${v})`;
+  };
+  const ox = Math.floor(cols / 2) - (pattern.kind === "line" ? pattern.tops.indexOf(0) : bargelloRepeat(pattern).w / 2);
+  const oy = pattern.kind === "line" ? 0 : -Math.floor(bargelloRepeat(pattern).h / 2) + 4;
+  const rects: ReactNode[] = [];
+  const lines: ReactNode[] = [];
+  for (let x = 0; x < cols; x++) {
+    let prev = "";
+    for (let y = 0; y < rows; y++) {
+      const at = bargelloAt(pattern, x - ox, y - oy);
+      rects.push(<rect key={`${x},${y}`} x={x * u} y={y * u} width={u} height={u} fill={shade(at.slot)} />);
+      if (at.key !== prev && y > 0)
+        lines.push(<line key={`l${x},${y}`} x1={x * u} y1={y * u} x2={x * u + u} y2={y * u} stroke="rgba(0,0,0,0.25)" strokeWidth={0.5} />);
+      prev = at.key;
+    }
+  }
+  return (
+    <svg width={cols * u} height={rows * u} viewBox={`0 0 ${cols * u} ${rows * u}`} className="max-w-full rounded-sm" aria-hidden="true">
+      {rects}
+      {lines}
+    </svg>
   );
 }
