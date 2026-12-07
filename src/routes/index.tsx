@@ -1,3 +1,5 @@
+import { findHandBorder } from "@/data/hand-charted-borders";
+import { borderFitAdvice, type CanvasOption } from "@/lib/border-fit";
 import { useProgressSync, type ProgressRemote } from "@/lib/progress-sync";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState, type ReactElement } from "react";
@@ -85,6 +87,9 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 
+
+/** Hand-charted borders whose pattern only closes at certain sizes. */
+const CLEAN_SIZE_BORDERS = new Set<string>(["flowers"]);
 
 export const Route = createFileRoute("/")({
   head: () => ({
@@ -409,6 +414,36 @@ function Index() {
     canvasShape,
     parseFloat(finishedWidth) || 0,
     parseFloat(finishedHeight) || 0,
+  );
+
+  // Borders that only close cleanly at certain sizes (border-fit.ts): offer the
+  // nearest canvas sizes, smaller and larger, on which they reach the edge.
+  const borderFit = useMemo(() => {
+    if (canvasShape !== "rectangle" || !CLEAN_SIZE_BORDERS.has(borderStyle)) return null;
+    const hb = findHandBorder(borderStyle);
+    return hb ? borderFitAdvice(hb, canvasDims.width, canvasDims.height, meshCount) : null;
+  }, [canvasShape, borderStyle, canvasDims.width, canvasDims.height, meshCount]);
+  const [borderFitOpen, setBorderFitOpen] = useState(false);
+  const chooseCanvasOption = (o: CanvasOption) => {
+    setFinishedWidth(String(o.widthIn));
+    setFinishedHeight(String(o.heightIn));
+    setBorderFitOpen(false);
+  };
+  const borderLabel = BORDER_STYLES.find((b) => b.id === borderStyle)?.label ?? "This border";
+  const inches = (w: number, h: number) => `${w} × ${h} in`;
+  const borderFitChoices = borderFit && (
+    <div className="flex flex-col gap-2">
+      {borderFit.smaller && (
+        <Button variant="outline" onClick={() => chooseCanvasOption(borderFit.smaller!)}>
+          Smaller: {inches(borderFit.smaller.widthIn, borderFit.smaller.heightIn)}
+        </Button>
+      )}
+      {borderFit.larger && (
+        <Button variant="outline" onClick={() => chooseCanvasOption(borderFit.larger!)}>
+          Larger: {inches(borderFit.larger.widthIn, borderFit.larger.heightIn)}
+        </Button>
+      )}
+    </div>
   );
 
   // Switching shape changes what the dimension fields MEAN, so reconcile them.
@@ -3091,7 +3126,10 @@ function Index() {
                                   <button
                                     key={b.id}
                                     type="button"
-                                    onClick={() => setBorderStyle(b.id)}
+                                    onClick={() => {
+                                      setBorderStyle(b.id);
+                                      if (CLEAN_SIZE_BORDERS.has(b.id)) setBorderFitOpen(true);
+                                    }}
                                     className={`rounded-md border px-3 py-3 font-serif text-sm transition-colors ${
                                       borderStyle === b.id
                                         ? "border-primary bg-primary/10"
@@ -3103,6 +3141,21 @@ function Index() {
                                 ))}
                               </div>
                             </div>
+
+                            {borderFit && (
+                              <div
+                                role="status"
+                                className="space-y-3 rounded-md border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950"
+                              >
+                                <p>
+                                  {borderLabel} only joins cleanly at certain sizes. At{" "}
+                                  {inches(canvasDims.width, canvasDims.height)} it will sit{" "}
+                                  {Math.ceil(Math.max(borderFit.marginW, borderFit.marginH) / 2)} stitches in
+                                  from the edge. For a border that reaches the edge, choose:
+                                </p>
+                                {borderFitChoices}
+                              </div>
+                            )}
 
                             {borderStyle !== "none" && (
                               <div className="space-y-4 rounded-md border border-border bg-secondary/30 p-4">
@@ -4308,6 +4361,25 @@ function Index() {
           LANARIA STUDIO · DESIGN. PRINT. CREATE.
         </div>
       </OrnamentFrame>
+
+      <Dialog open={borderFitOpen && !!borderFit} onOpenChange={setBorderFitOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle className="font-serif">Adjust the canvas for a clean border?</DialogTitle>
+            <DialogDescription>
+              {borderLabel} only joins cleanly at certain sizes, so the pattern meets
+              itself evenly at every corner. At{" "}
+              {borderFit ? inches(canvasDims.width, canvasDims.height) : ""} it would sit
+              about {borderFit ? Math.ceil(Math.max(borderFit.marginW, borderFit.marginH) / 2) : 0}{" "}
+              stitches in from the edge. Choose a size where it fits exactly:
+            </DialogDescription>
+          </DialogHeader>
+          {borderFitChoices}
+          <Button variant="ghost" onClick={() => setBorderFitOpen(false)}>
+            Keep {inches(canvasDims.width, canvasDims.height)}
+          </Button>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={showResetDialog} onOpenChange={setShowResetDialog}>
         <DialogContent>
