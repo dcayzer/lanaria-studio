@@ -51,6 +51,9 @@ export type PlacedMotifView = {
   height: number;
   offset: { x: number; y: number };
   scale: number;
+  /** Size control value: 1..10 enlarged, 0/-1/-2 = 1/2, 1/3, 1/4. */
+  sizeStep?: number;
+  keepBackground?: boolean;
 };
 
 // Bargello patterns live in bargello.ts (upright stitches); re-exported here
