@@ -529,6 +529,8 @@ function Index() {
   const [isProcessingUpload, setIsProcessingUpload] = useState(false);
   // null = use whatever auto-detection decided; a value = user overrode it.
   const [inputTypeOverride, setInputTypeOverride] = useState<InputType | null>(null);
+  // Patchwork, stars, checks: straighten edges and clear specks from patches.
+  const [geometricDesign, setGeometricDesign] = useState(false);
   const [detectedInputType, setDetectedInputType] = useState<DetectionResult | null>(null);
   const sourceImageInputRef = useRef<HTMLInputElement | null>(null);
   const cropFrameRef = useRef<ImageCropFrameHandle | null>(null);
@@ -1127,6 +1129,7 @@ function Index() {
     setBrickSlots({});
     setBrickSlotPrompts({});
     setInputTypeOverride(null);
+    setGeometricDesign(false);
     setDetectedInputType(null);
     setUncroppedImageUrl(null);
     setPendingColourChange(null);
@@ -2592,6 +2595,7 @@ function Index() {
             : "scene",
         border: null, // border is stamped client-side after the chart returns (single authority; server stamp retired)
         inputType,
+        geometric: geometricDesign,
       };
       if (maxColoursTouched) chartPayload.maxColours = Math.min(MAX_COLOURS, Math.max(2, Number(maxColours) || 2));
       const data = await callEdgeFunction<ChartData>("chart", chartPayload);
@@ -3951,6 +3955,22 @@ function Index() {
                                         </button>
                                       ))}
                                     </div>
+                                    <label className="flex items-start gap-2 rounded-md border border-border bg-secondary/40 px-3 py-2" data-geometric-toggle>
+                                      <Checkbox
+                                        checked={geometricDesign}
+                                        onCheckedChange={(c) => setGeometricDesign(!!c)}
+                                        className="mt-0.5"
+                                      />
+                                      <span>
+                                        <span className="block font-serif text-sm font-medium">Geometric design</span>
+                                        <span className="block text-xs text-muted-foreground">
+                                          Patchwork, stars, checks and stripes: straight edges and solid patches,
+                                          with fabric print and stitching lines cleared. Fine lines and small
+                                          lettering in the picture are removed, so add lettering in the Text or
+                                          Monogram step.
+                                        </span>
+                                      </span>
+                                    </label>
                                     {detectedInputType && (
                                       <p className="text-xs italic text-muted-foreground">
                                         {detectedInputType.inputType === "generated"
