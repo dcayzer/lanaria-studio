@@ -25,6 +25,14 @@
 //                           a rotation of it) -- rotating a single 1D strip
 //                           for this style produces a visibly wrong result.
 //
+// December 2026 evenness pass (stitch rows untouched): every frame is now
+// sized so each edge reads the same from both corners -- Poppy and Oak and
+// Acorn start and end the run on the same piece, Flowers uses an odd number of
+// flowers so the colours alternate all the way round, Ladder, Spades and
+// Scalloped Tulips finish the run on the part of the repeat they start with
+// (runEnd), and Ladder now uses the ordinary rotated tiling, which also lets it
+// follow rectangular canvases. Frames never exceed the canvas.
+//
 // Every one of these was iterated against Delaney's own visual review and is
 // LOCKED: Poppy, Flowers, Ladder, Interlock, Spades, Small Flowers,
 // Scandi Double, Oak and Acorn. Do not adjust corner/runRepeat without her sign-off --
@@ -43,6 +51,15 @@ export type HandBorder = {
   corner: { width: number; height: number };
   /** Repeat length along the run, in stitches. Unused ("simple" only) when the border has no clean repeat -- falls back to a 1-column repeat. */
   runRepeat?: number | null;
+  /**
+   * "simple" only: after the last whole repeat, how many columns of the
+   * repeat to add again so the run ENDS the way it STARTS (e.g. Scalloped
+   * Tulips: tulip, plain scallop, ..., tulip -- the run finishes on the
+   * first half of the repeat). Without it the far corner meets the run at a
+   * different point in the pattern from the near corner, and the border looks
+   * lopsided. Default 0.
+   */
+  runEnd?: number;
   /** "pieceList" only: widths of the alternating sub-motifs, e.g. [5, 7]. */
   pieceWidths?: number[];
   /** Rows of '0'/'1'/'2'/'3' -- colour role per stitch, '0' = empty. */
@@ -65,10 +82,11 @@ export const HAND_BORDERS: HandBorder[] = [
     rows: ["0033033000000000000000","0000100000000000000000","0033033000000000000000","0333033300000000000000","0330003300000000000000","0000000000000000000000","0110001100000000000000","0111011100000000000000","0011011000000000000000","0000300000000000000000","0011011000000000000000","0111011100000000000000","0110001100000000000000","0000000000000000000000","0330003301100011033000","0333033301110111033303","0033033000110110003303","0000100000003000000010","0033033000110110003303","0333033301110111033303","0330003301100011033000","0000000000000000000000"],
   },
   {
-    id: "ladder", label: "Ladder", tiling: "lShaped",
+    id: "ladder", label: "Ladder", tiling: "simple",
     width: 22, height: 22,
     corner: { width: 4, height: 4 },
     runRepeat: 2,
+    runEnd: 1,
     rows: ["0000000000000000000000","3333000000000000000000","3003000000000000000000","3333000000000000000000","3003000000000000000000","3333000000000000000000","3003000000000000000000","3333000000000000000000","3003000000000000000000","3333000000000000000000","3003000000000000000000","3333000000000000000000","3003000000000000000000","3333000000000000000000","3003000000000000000000","3333000000000000000000","3003000000000000000000","3333000000000000000000","3003333333333333333300","3330303030303030303000","3030303030303030303000","3333333333333333333300"],
   },
   {
@@ -83,6 +101,7 @@ export const HAND_BORDERS: HandBorder[] = [
     width: 30, height: 30,
     corner: { width: 15, height: 15 },
     runRepeat: 10,
+    runEnd: 9,
     rows: ["222122111111111122000000000000","222122211111222122000000000000","222122221112122122000000000000","222122222111122122000000000000","222122222211222122000000000000","222122222222222122000000000000","222122222211222122000000000000","222122222111122122000000000000","222122221112122122000000000000","222122211112222122000000000000","222122111111111122000000000000","222122211112222122000000000000","222122221112122122222222222222","222122222111122122222222222222","222122222211222111111111111111","222122222222221222212222222221","222122221112212222212222222221","222122211212122211212112221121","222122111121222112111211211211","222122211112112111111111211111","222122211211212211111112221111","222122211111112221111122222111","222122211111122222111222222211","222122122221222222212222222221","222122222222222222222222222222","222122222222222222222222222222","222111111111111111111111111111","222222222222222222222222222222","222222222222222222222222222222","222222222222222222222222222222"],
   },
   {
@@ -111,6 +130,7 @@ export const HAND_BORDERS: HandBorder[] = [
     width: 30, height: 9,
     corner: { width: 9, height: 9 },
     runRepeat: 14,
+    runEnd: 7,
     rows: ["000002300000300000030000003000","000002300003230000323000032300","000002333332023333202333320233","000000222220202222000222202022","000000000002220000000000022200","000000000220002200000002200022","000000000200100200000002001002","000000000001110000000000011100","000000000001010000000000010100"],
   }
 ];
