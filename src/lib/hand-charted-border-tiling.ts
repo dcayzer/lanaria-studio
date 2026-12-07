@@ -49,7 +49,8 @@ function rot90(g: Grid, k: number): Grid {
   let out = g;
   const n = ((k % 4) + 4) % 4;
   for (let i = 0; i < n; i++) {
-    const h = out.length, w = out[0].length;
+    const h = out.length,
+      w = out[0].length;
     const next = emptyGrid(w, h);
     for (let r = 0; r < h; r++) {
       for (let c = 0; c < w; c++) {
@@ -77,10 +78,10 @@ function compositeFourRotations(strip: Grid, N: number, ch: number): Grid {
  */
 function compositeRectFrame(hStrip: Grid, vStrip: Grid, W: number, H: number, ch: number): Grid {
   const canvas = emptyGrid(H, W);
-  placeMax(canvas, rot90(hStrip, 0), H - ch, 0);   // bottom edge
-  placeMax(canvas, rot90(vStrip, 1), 0, W - ch);   // right edge
-  placeMax(canvas, rot90(hStrip, 2), 0, 0);        // top edge
-  placeMax(canvas, rot90(vStrip, 3), 0, 0);        // left edge
+  placeMax(canvas, rot90(hStrip, 0), H - ch, 0); // bottom edge
+  placeMax(canvas, rot90(vStrip, 1), 0, W - ch); // right edge
+  placeMax(canvas, rot90(hStrip, 2), 0, 0); // top edge
+  placeMax(canvas, rot90(vStrip, 3), 0, 0); // left edge
   return canvas;
 }
 
@@ -102,6 +103,9 @@ function buildSimpleStrip(border: HandBorder, N: number): Grid {
     placeMax(strip, unit, 0, col);
     col += rep;
   }
+  // The run finishes on the same part of the repeat it began with.
+  const end = border.runEnd ?? 0;
+  if (end > 0 && col + end <= stop) placeMax(strip, slice(unit, 0, ch, 0, end), 0, col);
   return strip;
 }
 
@@ -210,6 +214,55 @@ function buildLShapedFrame(border: HandBorder, N: number): Grid {
 }
 
 /**
+ * The run lengths (between the two corners) that close the frame evenly, i.e.
+ * so each edge reads the same from either corner:
+ *   simple            whole repeats, plus runEnd columns of the repeat
+ *   pieceList         first piece, then (second + first) pairs: it starts and
+ *                     ends on the same piece (Poppy: star ... star)
+ *   spacerAlternating an odd number of motifs, so the colours alternate all
+ *                     the way round, corners included (Flowers)
+ */
+function runLength(border: HandBorder, i: number): number {
+  const rep = border.runRepeat && border.runRepeat > 0 ? border.runRepeat : 1;
+  switch (border.tiling) {
+    case "pieceList": {
+      const [w1, w2] = border.pieceWidths ?? [5, 7];
+      return w1 + i * (w1 + w2);
+    }
+    case "spacerAlternating":
+      return rep - 1 + i * 2 * rep;
+    default:
+      return (i + 1) * rep + (border.runEnd ?? 0);
+  }
+}
+
+/**
+ * The longest even frame side that fits within `target`, so the border is
+ * never cut off at the canvas edge (or the shortest even side, if even that
+ * is too big).
+ */
+export function frameLength(border: HandBorder, target: number): number {
+  const corners = 2 * border.corner.width;
+  const fits: number[] = [];
+  for (let i = 0; corners + runLength(border, i) <= target; i++)
+    fits.push(corners + runLength(border, i));
+  if (!fits.length) return corners + runLength(border, 0);
+  // The frame is centred on the canvas, so an odd leftover puts it one stitch
+  // nearer one edge. Take the next size down instead when that keeps the
+  // margin small (at most 12 stitches all told).
+  const best = fits[fits.length - 1];
+  const prev = fits[fits.length - 2];
+  if (
+    (target - best) % 2 === 1 &&
+    prev !== undefined &&
+    (target - prev) % 2 === 0 &&
+    target - prev <= 12
+  )
+    return prev;
+  return best;
+}
+
+/**
  * Tile a hand-charted border to fill a frame of targetW x targetH stitches.
  * Pass one argument for a square frame (targetH defaults to targetW).
  * N should comfortably exceed 2 * corner size; the run length is rounded
@@ -217,19 +270,13 @@ function buildLShapedFrame(border: HandBorder, N: number): Grid {
  * a corner. Returns a grid of colour-role values (0 = empty), which may be
  * slightly larger or smaller than requested on each axis independently.
  */
-export function tileHandBorder(border: HandBorder, targetW: number, targetH: number = targetW): Grid {
-  const cw = border.corner.width;
-  const ch = border.corner.height;
-  const rep = border.runRepeat && border.runRepeat > 0 ? border.runRepeat : 1;
-  // Each axis is rounded independently to a whole number of repeats, so a
-  // wide canvas gets a wide frame instead of a square one centred in it.
-  const fitAxis = (target: number): number => {
-    const usable = Math.max(rep, target - 2 * cw);
-    const k = Math.max(1, Math.round(usable / rep));
-    return 2 * cw + k * rep;
-  };
-  const W = fitAxis(targetW);
-  const H = fitAxis(targetH);
+export function tileHandBorder(
+  border: HandBorder,
+  targetW: number,
+  targetH: number = targetW,
+): Grid {
+  const W = frameLength(border, targetW);
+  const H = frameLength(border, targetH);
 
   // "lShaped" (currently only Ladder) charts its vertical arm as genuinely
   // DIFFERENT data from its horizontal one, and its compositor rotates a
@@ -243,14 +290,17 @@ export function tileHandBorder(border: HandBorder, targetW: number, targetH: num
 
   const buildStrip = (len: number): Grid => {
     switch (border.tiling) {
-      case "spacerAlternating": return buildSpacerAlternatingStrip(border, len);
-      case "pieceList": return buildPieceListStrip(border, len);
+      case "spacerAlternating":
+        return buildSpacerAlternatingStrip(border, len);
+      case "pieceList":
+        return buildPieceListStrip(border, len);
       case "simple":
-      default: return buildSimpleStrip(border, len);
+      default:
+        return buildSimpleStrip(border, len);
     }
   };
 
-  return compositeRectFrame(buildStrip(W), buildStrip(H), W, H, ch);
+  return compositeRectFrame(buildStrip(W), buildStrip(H), W, H, border.corner.height);
 }
 
 /** Convenience: tile then convert to a flat cell array using a role->thread map, for direct use as a Layer's cells. */
