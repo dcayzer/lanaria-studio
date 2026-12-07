@@ -402,8 +402,16 @@ function Index() {
   const [placedMotifs, setPlacedMotifs] = useState<PlacedMotif[]>([]);
   // What a placed motif puts on the chart: its stitches only (background
   // left out unless kept), at its chosen size. Native cells are untouched.
+  // White, ecru and other near-white threads count as a motif's background.
+  function isPaleThread(code: string): boolean {
+    const hex = palette.find((t) => t.code === code)?.hex;
+    if (!hex || !/^#?[0-9a-f]{6}$/i.test(hex)) return /^(B5200|BLANC|ECRU|BG)$/i.test(code);
+    const n = parseInt(hex.replace("#", ""), 16);
+    const r = n >> 16, g = (n >> 8) & 255, b = n & 255;
+    return Math.min(r, g, b) >= 210;
+  }
   function placedMotifCells(m: PlacedMotif): string[][] {
-    const own = m.keepBackground ? m.cells : motifWithoutBackground(m.cells, LAYER_SENTINEL);
+    const own = m.keepBackground ? m.cells : motifWithoutBackground(m.cells, LAYER_SENTINEL, isPaleThread);
     return shrinkMotif(own, m.shrink ?? 1, LAYER_SENTINEL);
   }
 
