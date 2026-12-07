@@ -25,6 +25,9 @@ const corsHeaders = {
 };
 
 const STYLE = "Flat illustration with solid colour areas and crisp edges, no gradients, no shadows, no fabric or stitch texture.";
+// Words drawn into a picture cannot be stitched cleanly; the model adds them
+// to scenes (signs, plaques, door lettering) unless told not to.
+const NO_TEXT = "No text, letters, words, numbers or signage anywhere in the picture.";
 const HOUSE = "Symmetrical building with a front door, simple rectangular four-pane windows and one chimney.";
 const DRINK = "Salt rim and citrus pith in cream, not pure white.";
 const SIDE = "Side profile view, seen directly from the side.";
@@ -87,7 +90,7 @@ function buildPrompt(subject: string, rewritten?: string): string {
   let first = cut > 0 ? text.slice(0, cut) : text;
   const rest = cut > 0 ? text.slice(cut + 2) : "";
   if (rewritten) first = rewritten;
-  return [SIDE_ASKED.test(original) && SIDE, `${first}.`, ...extras, rest && `${rest}.`, period ? CHARTABLE : STYLE]
+  return [SIDE_ASKED.test(original) && SIDE, `${first}.`, ...extras, rest && `${rest}.`, period ? CHARTABLE : STYLE, NO_TEXT]
     .filter(Boolean).join(" ").slice(0, MAX_PROMPT);
 }
 
