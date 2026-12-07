@@ -6,6 +6,8 @@
 import type { ThreadColor } from "@/data/threadPalettes";
 import { NOT_STITCHABLE } from "@/lib/canvas-shape-mask";
 import type { StitchLayer } from "@/lib/stitch-types";
+import { applyStitch, decodeStitchLayer, isBargelloStitch } from "@/lib/stitch-types";
+import { bargelloAnchor, bargelloAt, bargelloStitchId, findBargello } from "@/lib/bargello";
 import {
   backgroundEntry,
   isBackground,
@@ -51,42 +53,9 @@ export type PlacedMotifView = {
   scale: number;
 };
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Bargello patterns — numeric step progressions (matches prototype exactly).
-// ─────────────────────────────────────────────────────────────────────────────
-export const BARGELLO_PATTERNS = [
-  {
-    id: "flame",
-    name: "Classic Flame",
-    steps: [1, 1, 1, 1, 2, 2, 2, 2, 1, 1, 1, 1, -1, -1, -1, -1, -2, -2, -2, -2, -1, -1, -1, -1],
-    bandHeight: 4,
-  },
-  { id: "peaks", name: "Sharp Peaks", steps: [2, 2, 2, 2, 2, -2, -2, -2, -2, -2], bandHeight: 3 },
-  {
-    id: "gentlewave",
-    name: "Gentle Wave",
-    steps: [1, 1, 1, 0, 1, 1, 1, 0, -1, -1, -1, 0, -1, -1, -1, 0],
-    bandHeight: 5,
-  },
-  { id: "pinnacle", name: "Pinnacle", steps: [1, 2, 3, 2, 1, -1, -2, -3, -2, -1], bandHeight: 3 },
-] as const;
-
-export function bargelloColumnOffsets(
-  pattern: { steps: readonly number[] },
-  width: number,
-): number[] {
-  const steps = pattern.steps;
-  const n = steps.length;
-  const offsets = new Array<number>(width);
-  let cum = 0;
-  for (let col = 0; col < width; col++) {
-    offsets[col] = cum;
-    cum += steps[col % n];
-  }
-  const min = Math.min(...offsets);
-  for (let col = 0; col < width; col++) offsets[col] -= min;
-  return offsets;
-}
+// Bargello patterns live in bargello.ts (upright stitches); re-exported here
+// for existing imports.
+export { BARGELLO_PATTERNS } from "@/lib/bargello";
 
 export type FillSpec =
   | { type: "solid"; colours: ThreadColor[] }
@@ -308,6 +277,15 @@ export function applyBackgroundFill(
     return palette.length - 1;
   };
   const colIdxs = cols.map(colorIdx);
+  // Other fills over a bargello area go back to tent stitch there.
+  let stitchLayer = chart.stitchLayer;
+  if (fill.type !== "bargello") {
+    const layer = decodeStitchLayer(chart.stitchLayer, width, height);
+    if (layer?.kinds.some(isBargelloStitch)) {
+      const back = [...mask].filter((i) => layer.cells[i] && isBargelloStitch(layer.kinds[layer.cells[i] - 1]));
+      if (back.length) stitchLayer = applyStitch(chart.stitchLayer, width, height, back, "tent");
+    }
+  }
 
   if (fill.type === "solid") {
     for (const idx of mask) pxIdx[idx] = colIdxs[0];
@@ -320,15 +298,17 @@ export function applyBackgroundFill(
       pxIdx[idx] = colIdxs[band % colIdxs.length];
     }
   } else if (fill.type === "bargello") {
-    const pattern = BARGELLO_PATTERNS.find((p) => p.id === fill.patternId) ?? BARGELLO_PATTERNS[0];
-    const offsets = bargelloColumnOffsets(pattern, width);
-    const bh = pattern.bandHeight;
+    // Upright stitches: each square takes the colour of the stitch covering
+    // it, and the area is marked with the pattern's stitch so the chart, the
+    // stitch guide and the PDF show the long stitches.
+    const pattern = findBargello(fill.patternId);
+    const { ox, oy } = bargelloAnchor(pattern, mask, width);
+    const n = colIdxs.length;
     for (const idx of mask) {
-      const row = Math.floor(idx / width);
-      const col = idx % width;
-      const band = Math.floor((row + offsets[col]) / bh);
-      pxIdx[idx] = colIdxs[((band % colIdxs.length) + colIdxs.length) % colIdxs.length];
+      const { slot } = bargelloAt(pattern, (idx % width) - ox, Math.floor(idx / width) - oy);
+      pxIdx[idx] = colIdxs[((slot % n) + n) % n];
     }
+    stitchLayer = applyStitch(chart.stitchLayer, width, height, mask, bargelloStitchId(pattern, ox, oy));
   } else if (fill.type === "gingham") {
     // Classic woven check: two perpendicular bands of "main" alternating with
     // "base" every blockSize stitches. Base+base -> lightest (colIdxs[0]),
@@ -346,5 +326,5 @@ export function applyBackgroundFill(
     }
   }
 
-  return { ...chart, ...rebuildChart(width, height, palette, pxIdx) };
+  return { ...chart, ...rebuildChart(width, height, palette, pxIdx), stitchLayer };
 }

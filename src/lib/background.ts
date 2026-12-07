@@ -71,3 +71,51 @@ export function symbolForEntry(entry: { id: string } | undefined, idx: number): 
   if (isBackground(entry)) return BACKGROUND_SYMBOL;
   return SYMBOL_POOL[idx % SYMBOL_POOL.length];
 }
+
+/**
+ * The stitches most likely to be the background, for the Background tool to
+ * select on opening: the largest touching area of "B" stitches when the
+ * chart has any (so the field inside a border, not the specks between its
+ * motifs); otherwise the largest single-colour area (4-connected). With
+ * `allowed`, only stitches marked 1 are considered (inside the border). Stitches outside the canvas shape
+ * (`skip`) are never chosen. Returns flat cell indexes.
+ */
+export function suggestBackgroundCells(
+  pixels: ArrayLike<number>,
+  width: number,
+  height: number,
+  palette: { id: string }[],
+  skip?: number,
+  allowed?: Uint8Array | null,
+): number[] {
+  const n = width * height;
+  let anyBg = false;
+  const ok = (i: number) => pixels[i] !== skip && (!allowed || allowed[i] === 1);
+  for (let i = 0; i < n && !anyBg; i++) anyBg = ok(i) && isBackground(palette[pixels[i]]);
+
+  const label = new Int32Array(n).fill(-1);
+  let best: number[] = [];
+  const stack: number[] = [];
+  for (let s = 0; s < n; s++) {
+    if (label[s] !== -1 || !ok(s)) continue;
+    if (anyBg && !isBackground(palette[pixels[s]])) continue;
+    const colour = pixels[s];
+    const region: number[] = [];
+    label[s] = s;
+    stack.push(s);
+    while (stack.length) {
+      const i = stack.pop()!;
+      region.push(i);
+      const x = i % width, y = (i / width) | 0;
+      const near = [x > 0 ? i - 1 : -1, x < width - 1 ? i + 1 : -1, y > 0 ? i - width : -1, y < height - 1 ? i + width : -1];
+      for (const j of near) {
+        if (j >= 0 && label[j] === -1 && pixels[j] === colour && ok(j)) {
+          label[j] = s;
+          stack.push(j);
+        }
+      }
+    }
+    if (region.length > best.length) best = region;
+  }
+  return best;
+}

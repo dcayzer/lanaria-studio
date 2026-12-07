@@ -14,6 +14,8 @@
 
 export type Segment = [number, number, number, number]; // x1, y1, x2, y2 in holes
 
+import { bargelloRepeat, bargelloSegments, parseBargelloStitchId } from "./bargello";
+
 export interface DecorativeStitch {
   id: string;
   name: string;
@@ -112,7 +114,51 @@ export const DECORATIVE_STITCHES: DecorativeStitch[] = [
   },
 ];
 
-export const STITCH_BY_ID = new Map(DECORATIVE_STITCHES.map((s) => [s.id, s]));
+/** Bargello stitches are made on demand from their pattern and anchor
+ *  ("bargello:<pattern>:<ox>:<oy>"), so any pattern and starting point
+ *  saves, draws and prints like the fixed stitches. */
+function bargelloStitch(id: string): DecorativeStitch | undefined {
+  const parsed = parseBargelloStitchId(id);
+  if (!parsed) return undefined;
+  const { pattern: p, ox, oy } = parsed;
+  const { w, h } = bargelloRepeat(p);
+  const wrap = (v: number, n: number) => ((v % n) + n) % n;
+  // Shift to the anchor and wrap back into the tile, so each line starts
+  // inside its own tile (lines may run on below it).
+  const segments = bargelloSegments(p).map(([x1, y1, , y2]): Segment => {
+    const x = wrap(x1 - 0.5 + ox, w) + 0.5;
+    const y = wrap(y1 + oy, h);
+    return [x, y, x, y + (y2 - y1)];
+  });
+  const lengths =
+    p.kind === "line" ? [...new Set(p.rows)].join(" and ") : `${p.length}`;
+  return {
+    id,
+    name: `Bargello: ${p.name}`,
+    description: `${p.about} Upright stitches over ${lengths} threads. Work the first row from the middle out to each side, then each row below it following the same line, in the shades shown on the chart.`,
+    tileW: w,
+    tileH: h,
+    segments,
+  };
+}
+
+class StitchRegistry extends Map<string, DecorativeStitch> {
+  get(id: string): DecorativeStitch | undefined {
+    const st = super.get(id);
+    if (st) return st;
+    const made = bargelloStitch(id);
+    if (made) this.set(id, made);
+    return made;
+  }
+}
+
+export const STITCH_BY_ID: Map<string, DecorativeStitch> = new StitchRegistry(
+  DECORATIVE_STITCHES.map((s) => [s.id, s]),
+);
+
+export function isBargelloStitch(id: string): boolean {
+  return id.startsWith("bargello:");
+}
 
 /** Stored on ChartData. Value 0 is tent; value n is kinds[n - 1]. */
 export interface StitchLayer {
@@ -228,7 +274,9 @@ export function visibleStitchLines(
     if (!st) return;
     const v = k + 1;
     const segCells = tileSegmentCells(st);
-    const reach = 3; // lines start up to a tile before the window
+    // Lines start up to the longest stitch before the window.
+    let reach = 3;
+    for (const [a, b, c, d] of st.segments) reach = Math.max(reach, Math.ceil(Math.abs(c - a)), Math.ceil(Math.abs(d - b)));
     const tx0 = Math.floor((x0 - reach) / st.tileW) * st.tileW;
     const ty0 = Math.floor((y0 - reach) / st.tileH) * st.tileH;
     for (let ty = ty0; ty < y1; ty += st.tileH) {

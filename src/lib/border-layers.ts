@@ -434,3 +434,102 @@ export function borderToLayer(
     scale: 1,
   });
 }
+
+/** How deep a border layer reaches in from each edge, measured through the
+ *  middle of each side. */
+export function borderInsets(cells: string[][], sentinel: string) {
+  const h = cells.length,
+    w = cells[0]?.length ?? 0;
+  if (!w || !h) return null;
+  const my = Math.floor(h / 2),
+    mx = Math.floor(w / 2);
+  // A band of rows and columns through the middle, so a gap between motifs
+  // (Flowers' spacer rows) doesn't read as "no border here".
+  const ry = Math.min(16, Math.floor(h / 4)),
+    rx = Math.min(16, Math.floor(w / 4));
+  let left = 0,
+    right = 0,
+    top = 0,
+    bottom = 0;
+  for (let y = my - ry; y <= my + ry; y++) {
+    for (let x = 0; x < mx; x++) if (cells[y][x] !== sentinel) left = Math.max(left, x + 1);
+    for (let x = w - 1; x > mx; x--) if (cells[y][x] !== sentinel) right = Math.max(right, w - x);
+  }
+  for (let x = mx - rx; x <= mx + rx; x++) {
+    for (let y = 0; y < my; y++) if (cells[y][x] !== sentinel) top = Math.max(top, y + 1);
+    for (let y = h - 1; y > my; y--) if (cells[y][x] !== sentinel) bottom = Math.max(bottom, h - y);
+  }
+  return { left, right, top, bottom };
+}
+
+
+/** Where lettering may go on a bordered canvas: the space inside the border,
+ *  less one clear stitch, plus a mask of the border stitches (and the stitch
+ *  around each) so corner motifs that reach further in are avoided too.
+ *  Undefined when the border is too deep to leave real room. */
+export function letterAreaInsideBorder(
+  cells: string[][],
+  sentinel: string,
+  gap = 1,
+): { x: number; y: number; w: number; h: number; blocked: Uint8Array; gridW: number } | undefined {
+  const gh = cells.length, gw = cells[0]?.length ?? 0;
+  const ins = borderInsets(cells, sentinel);
+  if (!ins || ins.left + ins.right >= gw * 0.6 || ins.top + ins.bottom >= gh * 0.6) return undefined;
+  const blocked = new Uint8Array(gw * gh);
+  for (let y = 0; y < gh; y++)
+    for (let x = 0; x < gw; x++) {
+      if (cells[y][x] === sentinel) continue;
+      for (let dy = -gap; dy <= gap; dy++)
+        for (let dx = -gap; dx <= gap; dx++) {
+          const X = x + dx, Y = y + dy;
+          if (X >= 0 && Y >= 0 && X < gw && Y < gh) blocked[Y * gw + X] = 1;
+        }
+    }
+  return {
+    x: ins.left + gap, y: ins.top + gap,
+    w: gw - ins.left - ins.right - 2 * gap, h: gh - ins.top - ins.bottom - 2 * gap,
+    blocked, gridW: gw,
+  };
+}
+
+
+/** Stitches inside a border, up to its inner edge: 1 = inside, 0 = the
+ *  border itself or outside it. Each side's edge follows the border's own
+ *  depth row by row (the deepest point within `reach` rows either side), so
+ *  the fill meets the motifs without escaping through the gaps between them,
+ *  and never goes further out than the shallowest part of that side. Null
+ *  when there is no usable inside. */
+export function insideBorderMask(cells: string[][], sentinel: string, reach = 3): Uint8Array | null {
+  const h = cells.length, w = cells[0]?.length ?? 0;
+  const area = letterAreaInsideBorder(cells, sentinel, 0);
+  if (!area) return null;
+  const isB = (x: number, y: number) => cells[y][x] !== sentinel;
+  // Depth of one side at each position along it, counting only border
+  // stitches no deeper than the clear rectangle's edge (so the far corners'
+  // perpendicular bands don't count).
+  const profile = (len: number, limit: number, at: (along: number, depth: number) => boolean) => {
+    const raw = new Array<number>(len).fill(0);
+    for (let i = 0; i < len; i++)
+      for (let d = limit - 1; d >= 0; d--)
+        if (at(i, d)) {
+          raw[i] = d + 1;
+          break;
+        }
+    const positive = raw.filter((v) => v > 0);
+    const floor = positive.length ? Math.min(...positive) : limit;
+    return raw.map((_, i) => {
+      let m = 0;
+      for (let j = Math.max(0, i - reach); j <= Math.min(len - 1, i + reach); j++) m = Math.max(m, raw[j]);
+      return Math.min(limit, Math.max(m, floor));
+    });
+  };
+  const L = profile(h, area.x, (y, d) => isB(d, y));
+  const R = profile(h, w - area.x - area.w, (y, d) => isB(w - 1 - d, y));
+  const T = profile(w, area.y, (x, d) => isB(x, d));
+  const B = profile(w, h - area.y - area.h, (x, d) => isB(x, h - 1 - d));
+  const mask = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++)
+      if (x >= L[y] && x < w - R[y] && y >= T[x] && y < h - B[x] && !isB(x, y)) mask[y * w + x] = 1;
+  return mask;
+}
