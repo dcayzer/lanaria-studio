@@ -207,6 +207,7 @@ export function StitchChart({
   onMotifFlatten,
   onMotifRotate,
   onMotifResize,
+  onMotifToggleBackground,
   onAddMotifFromLibrary,
   progressOnly,
   progressSaveState,
@@ -260,6 +261,7 @@ export function StitchChart({
   onMotifFlatten?: (id: string) => void;
   onMotifRotate?: (id: string) => void;
   onMotifResize?: (id: string, scale: number) => void;
+  onMotifToggleBackground?: (id: string) => void;
 
   /** Called when the user wants to browse the library to add a new motif.
    *  The parent owns motif-selection UI (the Motif Library dialog). */
@@ -4283,28 +4285,47 @@ export function StitchChart({
                                 type="button"
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  onMotifResize(pm.id, pm.scale - 1);
+                                  onMotifResize(pm.id, (pm.sizeStep ?? pm.scale) - 1);
                                 }}
-                                disabled={pm.scale <= 1}
+                                disabled={(pm.sizeStep ?? pm.scale) <= -2}
                                 className="px-1.5 text-[11px] disabled:opacity-40"
                                 title="Smaller"
                               >
                                 −
                               </button>
-                              <span className="text-[11px] tabular-nums">{pm.scale}×</span>
+                              <span className="text-[11px] tabular-nums">
+                                {(() => {
+                                  const st = pm.sizeStep ?? pm.scale;
+                                  return st >= 1 ? `${st}×` : `1/${2 - st}`;
+                                })()}
+                              </span>
                               <button
                                 type="button"
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  onMotifResize(pm.id, pm.scale + 1);
+                                  onMotifResize(pm.id, (pm.sizeStep ?? pm.scale) + 1);
                                 }}
-                                disabled={pm.scale >= 10}
+                                disabled={(pm.sizeStep ?? pm.scale) >= 10}
                                 className="px-1.5 text-[11px] disabled:opacity-40"
                                 title="Larger"
                               >
                                 +
                               </button>
                             </div>
+                          )}
+                          {onMotifToggleBackground && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onMotifToggleBackground(pm.id);
+                              }}
+                              aria-pressed={!!pm.keepBackground}
+                              className="rounded border border-border bg-background px-2 py-0.5 text-[11px]"
+                              title="Include the motif's own background colour"
+                            >
+                              {pm.keepBackground ? "Background: on" : "Background: off"}
+                            </button>
                           )}
                           {onMotifRemove && (
                             <button

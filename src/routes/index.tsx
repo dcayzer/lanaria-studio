@@ -66,12 +66,13 @@ import { shapeMask, applyShapeMask, NOT_STITCHABLE } from "@/lib/canvas-shape-ma
 import { buildBrickSlotPrompt, type BrickPatternMode, type BrickSlotKind, type BrickSlotContentMode } from "@/lib/brick-layout";
 import { drawBrickComposition, type BrickSlotImages } from "@/lib/brick-compose";
 import { chartToCodeGrid, codeGridToChart } from "@/lib/chart-layer-compositor";
+import { bakeEditedLettering } from "@/lib/bake-lettering";
 import { useAuth } from "@/lib/auth-context";
 import { buildChartPdf } from "@/lib/chart-pdf";
 import { AuthModal } from "@/components/AuthModal";
 import { MyDesignsDialog, type DesignSummary } from "@/components/MyDesignsDialog";
 import { MotifLibraryDialog } from "@/components/MotifLibraryDialog";
-import { listMotifs, saveMotif, centeredOffset, type MotifRecord } from "@/lib/motif-library";
+import { listMotifs, saveMotif, centeredOffset, motifWithoutBackground, shrinkMotif, type MotifRecord } from "@/lib/motif-library";
 import { tileFillWholeCanvas, buildTileFillLayer } from "@/lib/tile-fill";
 import type { Json } from "@/integrations/supabase/types";
 import { makeProgressGrid, type ProgressGrid } from "@/lib/progress-tracking";
@@ -339,6 +340,15 @@ function Index() {
 
   // Monogram
   const [initials, setInitials] = useState<string[]>(["", "", ""]);
+  // Lettering the stitcher has edited on the chart (resized, moved, painted)
+  // is kept as stitches; these stop the original being drawn again on top.
+  const bakedLetteringRef = useRef({ text: false, mono: false });
+  useEffect(() => {
+    if (textValue.trim()) bakedLetteringRef.current.text = false;
+  }, [textValue]);
+  useEffect(() => {
+    if (initials.some((v) => v)) bakedLetteringRef.current.mono = false;
+  }, [initials]);
   const [initialColors, setInitialColors] = useState<(string | null)[]>([null, null, null]);
   const [monogramCount, setMonogramCount] = useState<1 | 2 | 3>(3);
   const [monogramStyle, setMonogramStyle] = useState<MonogramStyleId>("m1");
@@ -384,8 +394,18 @@ function Index() {
     // resample the cells and can't be stitched cleanly). Older saved designs
     // predate this field -- treat a missing rotation as 0 wherever it's read.
     rotation: Quarter;
+    /** Shown at 1/shrink size (blocks of shrink x shrink become one stitch). */
+    shrink?: number;
+    /** Keep the motif's own background colour instead of leaving it out. */
+    keepBackground?: boolean;
   };
   const [placedMotifs, setPlacedMotifs] = useState<PlacedMotif[]>([]);
+  // What a placed motif puts on the chart: its stitches only (background
+  // left out unless kept), at its chosen size. Native cells are untouched.
+  function placedMotifCells(m: PlacedMotif): string[][] {
+    const own = m.keepBackground ? m.cells : motifWithoutBackground(m.cells, LAYER_SENTINEL);
+    return shrinkMotif(own, m.shrink ?? 1, LAYER_SENTINEL);
+  }
 
 
 
@@ -1981,7 +2001,7 @@ function Index() {
       // Rotation is lossless (rotateCells is pure reindexing). Offset stays
       // as stored -- unlike text there's no centring to redo, but note the
       // footprint width/height swap when the rotation is 90 or 270.
-      const rotatedCells = rotateCells(pm.cells, pm.rotation ?? 0);
+      const rotatedCells = rotateCells(placedMotifCells(pm), pm.rotation ?? 0);
       layers.push(
         makeLayer({
           id: `placed-${pm.instanceId}`,
@@ -2008,7 +2028,7 @@ function Index() {
       },
       gridW, gridH, palette, LAYER_SENTINEL, textPos, letterArea,
     );
-    if (tl) layers.push(tl);
+    if (tl && !bakedLetteringRef.current.text) layers.push(tl);
     const ml = monogramToLayer(
       "mono",
       {
@@ -2020,7 +2040,7 @@ function Index() {
 
       gridW, gridH, palette, LAYER_SENTINEL, monogramPos, letterArea,
     );
-    if (ml) layers.push(ml);
+    if (ml && !bakedLetteringRef.current.mono) layers.push(ml);
     return layers;
   }
 
@@ -2050,12 +2070,31 @@ function Index() {
       // original positional merge rather than guessing ownership.
       return { base: mergeManualEdit(base, lastComposite, edited), motifs };
     }
-    const result = mergeManualEditAttributed(base, lastComposite, edited, layers, LAYER_SENTINEL);
+    const result = { ...mergeManualEditAttributed(base, lastComposite, edited, layers, LAYER_SENTINEL) };
+    // Lettering is rebuilt from its settings every time the chart is put
+    // together, so edits to it on the chart (resizing it with Select, say)
+    // would be undone and the original drawn back underneath. Instead, once
+    // lettering is edited on the chart, keep exactly what the stitcher left
+    // there as ordinary stitches and stop drawing the original.
+    {
+      const baked = bakeEditedLettering(result.base, lastComposite, edited, layers, LAYER_SENTINEL, ["text", "mono"]);
+      result.base = baked.base;
+      if (baked.ids.includes("text")) {
+        bakedLetteringRef.current.text = true;
+        setTextValue("");
+      }
+      if (baked.ids.includes("mono")) {
+        bakedLetteringRef.current.mono = true;
+        setInitials(["", "", ""]);
+      }
+    }
     let nextMotifs = motifs;
     if (result.layerEdits.size > 0) {
       nextMotifs = motifs.map((pm) => {
         const edits = result.layerEdits.get(`placed-${pm.instanceId}`);
         if (!edits || edits.length === 0) return pm;
+        // A shrunk motif's stitches don't map one-to-one onto its own cells.
+        if ((pm.shrink ?? 1) > 1) return pm;
         // Layer cells are ROTATED; map each edit back to the motif's native
         // cell before writing.
         const deg = pm.rotation ?? 0;
@@ -2226,10 +2265,20 @@ function Index() {
   // pattern as move/rotate. Clamped to a sane range; 1 is "as charted", higher
   // values are a simple integer upscale (each source cell becomes an NxN
   // block), matching how scale already works when flattening.
-  function resizePlacedMotif(instanceId: string, scale: number) {
-    const clamped = Math.max(1, Math.min(10, Math.round(scale)));
+  // Size steps: 1..10 = that many stitches per motif stitch; 0, -1, -2 =
+  // a half, a third and a quarter of the motif's own size.
+  function resizePlacedMotif(instanceId: string, step: number) {
+    const s = Math.max(-2, Math.min(10, Math.round(step)));
     recomposePlacedMotifs(
-      placedMotifs.map((m) => (m.instanceId === instanceId ? { ...m, scale: clamped } : m)),
+      placedMotifs.map((m) =>
+        m.instanceId === instanceId ? { ...m, scale: s >= 1 ? s : 1, shrink: s >= 1 ? 1 : 2 - s } : m,
+      ),
+    );
+  }
+
+  function toggleMotifBackground(instanceId: string) {
+    recomposePlacedMotifs(
+      placedMotifs.map((m) => (m.instanceId === instanceId ? { ...m, keepBackground: !m.keepBackground } : m)),
     );
   }
 
@@ -2250,7 +2299,7 @@ function Index() {
     const layer = makeLayer({
       id: `placed-${foldedTarget.instanceId}`,
       kind: "motif",
-      cells: rotateCells(foldedTarget.cells, foldedTarget.rotation ?? 0),
+      cells: rotateCells(placedMotifCells(foldedTarget), foldedTarget.rotation ?? 0),
       offset: foldedTarget.offset,
       scale: foldedTarget.scale,
     });
@@ -4402,17 +4451,20 @@ function Index() {
                   onSaveAsMotif={handleSaveAsMotif}
                   placedMotifs={placedMotifs.map((m) => {
                     const rot = (m.rotation ?? 0) as Quarter;
-                    const swap = rot === 90 || rot === 270;
+                    const cells = rotateCells(placedMotifCells(m), rot);
+                    const shrink = m.shrink ?? 1;
                     return {
                       id: m.instanceId,
                       name: m.name,
-                      cells: rotateCells(m.cells, rot),
-                      // Swap w/h for quarter turns so hit-testing and the
-                      // drag preview agree with the drawn footprint.
-                      width: swap ? m.height : m.width,
-                      height: swap ? m.width : m.height,
+                      cells,
+                      // Footprint of what is actually drawn (after rotation
+                      // and any shrinking), so hit-testing matches.
+                      width: cells[0]?.length ?? 0,
+                      height: cells.length,
                       offset: m.offset,
                       scale: m.scale,
+                      sizeStep: shrink > 1 ? 2 - shrink : m.scale,
+                      keepBackground: !!m.keepBackground,
                     };
                   })}
                   motifSentinel={LAYER_SENTINEL}
@@ -4422,6 +4474,7 @@ function Index() {
                   onMotifFlatten={flattenPlacedMotif}
                   onMotifRotate={rotatePlacedMotif}
                   onMotifResize={resizePlacedMotif}
+                  onMotifToggleBackground={toggleMotifBackground}
 
                   onAddMotifFromLibrary={handleOpenMotifLibrary}
                   insideBorder={chartInsideBorder}

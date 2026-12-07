@@ -233,3 +233,75 @@ export async function deleteMotif(id: string): Promise<{ error: string | null }>
   const { error } = await supabase.from("motifs").delete().eq("id", id);
   return { error: error?.message ?? null };
 }
+
+/**
+ * A motif's stitches without its background, for placing on a chart: the
+ * colour that fills the motif's outer edge (when it covers at least half of
+ * the edge) is treated as background wherever it is connected to the edge,
+ * and becomes transparent. The same colour enclosed inside the design (a
+ * white eye, say) is kept. The stored motif is never changed.
+ */
+export function motifWithoutBackground(cells: string[][], sentinel: string): string[][] {
+  const h = cells.length, w = cells[0]?.length ?? 0;
+  if (!w || !h) return cells;
+  const counts = new Map<string, number>();
+  let edge = 0;
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      if (y !== 0 && y !== h - 1 && x !== 0 && x !== w - 1) continue;
+      edge++;
+      const c = cells[y][x];
+      if (c !== sentinel) counts.set(c, (counts.get(c) ?? 0) + 1);
+    }
+  let bg: string | null = null, best = 0;
+  for (const [c, n] of counts) if (n > best) { best = n; bg = c; }
+  if (!bg || best * 2 < edge) return cells;
+  const out = cells.map((r) => r.slice());
+  const stack: number[] = [];
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++)
+      if ((y === 0 || y === h - 1 || x === 0 || x === w - 1) && out[y][x] === bg) {
+        out[y][x] = sentinel;
+        stack.push(y * w + x);
+      }
+  while (stack.length) {
+    const i = stack.pop()!;
+    const x = i % w, y = (i / w) | 0;
+    for (const [nx, ny] of [[x - 1, y], [x + 1, y], [x, y - 1], [x, y + 1]]) {
+      if (nx < 0 || ny < 0 || nx >= w || ny >= h || out[ny][nx] !== bg) continue;
+      out[ny][nx] = sentinel;
+      stack.push(ny * w + nx);
+    }
+  }
+  return out;
+}
+
+/**
+ * A motif at a smaller size: every `n` x `n` block becomes one stitch, the
+ * colour most of that block's stitches use (background only when the block
+ * is mostly background). For placing only; the stored motif is unchanged.
+ */
+export function shrinkMotif(cells: string[][], n: number, sentinel: string): string[][] {
+  if (n <= 1) return cells;
+  const h = cells.length, w = cells[0]?.length ?? 0;
+  const out: string[][] = [];
+  for (let y = 0; y < h; y += n) {
+    const row: string[] = [];
+    for (let x = 0; x < w; x += n) {
+      const counts = new Map<string, number>();
+      let cellsIn = 0;
+      for (let dy = 0; dy < n && y + dy < h; dy++)
+        for (let dx = 0; dx < n && x + dx < w; dx++) {
+          cellsIn++;
+          const c = cells[y + dy][x + dx];
+          counts.set(c, (counts.get(c) ?? 0) + 1);
+        }
+      let pick = sentinel, best = 0;
+      for (const [c, k] of counts) if (c !== sentinel && k > best) { best = k; pick = c; }
+      const empty = counts.get(sentinel) ?? 0;
+      row.push(empty * 2 > cellsIn ? sentinel : pick);
+    }
+    out.push(row);
+  }
+  return out;
+}
