@@ -11,6 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { THREAD_PALETTES, type ThreadBrand, type ThreadColor } from "@/data/threadPalettes";
+import { withFreshThumbnails } from "@/lib/stored-images";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/lib/auth-context";
 import { snapshotToGrid } from "@/lib/progress-bridge";
@@ -154,7 +155,7 @@ function useDesigns() {
       .from("designs")
       .select("id, name, thumbnail_url, updated_at")
       .order("updated_at", { ascending: false });
-    setDesigns((data as DesignRow[]) ?? []);
+    setDesigns(await withFreshThumbnails((data as DesignRow[]) ?? []));
     setLoading(false);
   }, []);
 

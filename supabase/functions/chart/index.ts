@@ -94,6 +94,7 @@ import {
 } from "./colour-match.ts";
 import { smoothRgb, decodeImage, areaAverageResize } from "./image-ops.ts";
 import { buildLinearRunProtection, cleanConfetti, hasLinearRun, despeckleGrid, computeRawClusterSpatialStats, findOutlineProtectedIndices, normaliseWindowFrameBorders, enforcePairedRegionSymmetry } from "./grid-cleanup.ts";
+import { MAX_COLOURS, requestProblem } from "./request-limits.ts";
 
 
 // averageColour / channelWithLargestRange / medianCut / isPlainWhite /
@@ -378,7 +379,11 @@ Deno.serve(async (req) => {
     // Colour-limit default branches on input regime: generated flat art
     // flattens well at 24; photographs go muddy below ~40 and default to 48
     // (user-supplied maxColours always wins).
-    const maxColours = body?.maxColours ?? (inputType === "photo" ? 48 : 24);
+    // Requested colours are held to 2-60, the same limit the app shows.
+    const requestedColours = Number(body?.maxColours);
+    const maxColours = typeof body?.maxColours === "number" && Number.isFinite(requestedColours)
+      ? Math.min(MAX_COLOURS, Math.max(2, Math.round(requestedColours)))
+      : (inputType === "photo" ? 48 : 24);
     // The client only sends maxColours once the user has actually touched the
     // control, so this distinguishes "user explicitly asked for N colours"
     // from "nobody chose, use the default". Without that distinction the
@@ -431,6 +436,14 @@ Deno.serve(async (req) => {
     if (!imageUrl || !brand || !mesh || !finishedWidthInches || !finishedHeightInches) {
       return new Response(
         JSON.stringify({ error: "Missing required fields" }),
+        { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+      );
+    }
+
+    const refusal = requestProblem(imageUrl, mesh, finishedWidthInches, finishedHeightInches);
+    if (refusal) {
+      return new Response(
+        JSON.stringify({ error: refusal }),
         { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } },
       );
     }
