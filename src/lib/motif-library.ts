@@ -237,7 +237,8 @@ export async function deleteMotif(id: string): Promise<{ error: string | null }>
 /**
  * A motif's stitches without its background, for placing on a chart: the
  * colour that fills the motif's outer edge (when it covers at least half of
- * the edge), and any white or very pale colour on the edge, is treated as
+ * the edge) is treated as background, or, when the edge has any white or
+ * very pale colour, that pale colour is; it is treated as
  * background wherever it is connected to the edge, and becomes transparent. The same colour enclosed inside the design (a
  * white eye, say) is kept. The stored motif is never changed.
  */
@@ -259,9 +260,10 @@ export function motifWithoutBackground(
     }
   let top: string | null = null, best = 0;
   for (const [c, n] of counts) if (n > best) { best = n; top = c; }
-  const bgs = new Set<string>();
-  if (top && best * 2 >= edge) bgs.add(top);
-  for (const c of counts.keys()) if (isPale(c)) bgs.add(c);
+  // Pale edge colours are the background when there are any; otherwise the
+  // colour filling most of the edge.
+  const bgs = new Set<string>([...counts.keys()].filter(isPale));
+  if (!bgs.size && top && best * 2 >= edge) bgs.add(top);
   if (!bgs.size) return cells;
   const out = cells.map((r) => r.slice());
   const stack: number[] = [];
