@@ -4215,7 +4215,7 @@ export function StitchChart({
           ) : (
             <>
               <p className="text-xs text-muted-foreground">
-                Tap a motif on the chart to select it, then drag to move.
+                Tap a motif on the chart to select it, then drag to move. Use Size to make it bigger or smaller.
               </p>
               <ul className="space-y-1">
                 {[...placedMotifs].reverse().map((pm) => {
@@ -4231,6 +4231,41 @@ export function StitchChart({
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-xs font-medium">{pm.name}</span>
                         <div className="flex flex-wrap gap-1">
+                          {onMotifResize && (
+                            <div className="flex items-center gap-1 rounded border border-primary/40 bg-background px-1 py-0.5">
+                              <span className="pl-1 text-[11px] text-muted-foreground">Size</span>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onMotifResize(pm.id, (pm.sizeStep ?? pm.scale) - 1);
+                                }}
+                                disabled={(pm.sizeStep ?? pm.scale) <= -2}
+                                className="px-1.5 text-[11px] disabled:opacity-40"
+                                title="Smaller"
+                              >
+                                −
+                              </button>
+                              <span className="text-[11px] tabular-nums">
+                                {(() => {
+                                  const st = pm.sizeStep ?? pm.scale;
+                                  return st >= 1 ? `${st}×` : `1/${2 - st}`;
+                                })()}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onMotifResize(pm.id, (pm.sizeStep ?? pm.scale) + 1);
+                                }}
+                                disabled={(pm.sizeStep ?? pm.scale) >= 10}
+                                className="px-1.5 text-[11px] disabled:opacity-40"
+                                title="Larger"
+                              >
+                                +
+                              </button>
+                            </div>
+                          )}
                           {onMotifReorder && (
                             <>
                               <button
@@ -4278,40 +4313,6 @@ export function StitchChart({
                             >
                               Flatten
                             </button>
-                          )}
-                          {onMotifResize && (
-                            <div className="flex items-center gap-1 rounded border border-border bg-background px-1 py-0.5">
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  onMotifResize(pm.id, (pm.sizeStep ?? pm.scale) - 1);
-                                }}
-                                disabled={(pm.sizeStep ?? pm.scale) <= -2}
-                                className="px-1.5 text-[11px] disabled:opacity-40"
-                                title="Smaller"
-                              >
-                                −
-                              </button>
-                              <span className="text-[11px] tabular-nums">
-                                {(() => {
-                                  const st = pm.sizeStep ?? pm.scale;
-                                  return st >= 1 ? `${st}×` : `1/${2 - st}`;
-                                })()}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  onMotifResize(pm.id, (pm.sizeStep ?? pm.scale) + 1);
-                                }}
-                                disabled={(pm.sizeStep ?? pm.scale) >= 10}
-                                className="px-1.5 text-[11px] disabled:opacity-40"
-                                title="Larger"
-                              >
-                                +
-                              </button>
-                            </div>
                           )}
                           {onMotifToggleBackground && (
                             <button

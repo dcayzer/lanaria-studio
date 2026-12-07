@@ -237,11 +237,15 @@ export async function deleteMotif(id: string): Promise<{ error: string | null }>
 /**
  * A motif's stitches without its background, for placing on a chart: the
  * colour that fills the motif's outer edge (when it covers at least half of
- * the edge) is treated as background wherever it is connected to the edge,
- * and becomes transparent. The same colour enclosed inside the design (a
+ * the edge), and any white or very pale colour on the edge, is treated as
+ * background wherever it is connected to the edge, and becomes transparent. The same colour enclosed inside the design (a
  * white eye, say) is kept. The stored motif is never changed.
  */
-export function motifWithoutBackground(cells: string[][], sentinel: string): string[][] {
+export function motifWithoutBackground(
+  cells: string[][],
+  sentinel: string,
+  isPale: (code: string) => boolean = () => false,
+): string[][] {
   const h = cells.length, w = cells[0]?.length ?? 0;
   if (!w || !h) return cells;
   const counts = new Map<string, number>();
@@ -253,14 +257,17 @@ export function motifWithoutBackground(cells: string[][], sentinel: string): str
       const c = cells[y][x];
       if (c !== sentinel) counts.set(c, (counts.get(c) ?? 0) + 1);
     }
-  let bg: string | null = null, best = 0;
-  for (const [c, n] of counts) if (n > best) { best = n; bg = c; }
-  if (!bg || best * 2 < edge) return cells;
+  let top: string | null = null, best = 0;
+  for (const [c, n] of counts) if (n > best) { best = n; top = c; }
+  const bgs = new Set<string>();
+  if (top && best * 2 >= edge) bgs.add(top);
+  for (const c of counts.keys()) if (isPale(c)) bgs.add(c);
+  if (!bgs.size) return cells;
   const out = cells.map((r) => r.slice());
   const stack: number[] = [];
   for (let y = 0; y < h; y++)
     for (let x = 0; x < w; x++)
-      if ((y === 0 || y === h - 1 || x === 0 || x === w - 1) && out[y][x] === bg) {
+      if ((y === 0 || y === h - 1 || x === 0 || x === w - 1) && bgs.has(out[y][x])) {
         out[y][x] = sentinel;
         stack.push(y * w + x);
       }
@@ -268,7 +275,7 @@ export function motifWithoutBackground(cells: string[][], sentinel: string): str
     const i = stack.pop()!;
     const x = i % w, y = (i / w) | 0;
     for (const [nx, ny] of [[x - 1, y], [x + 1, y], [x, y - 1], [x, y + 1]]) {
-      if (nx < 0 || ny < 0 || nx >= w || ny >= h || out[ny][nx] !== bg) continue;
+      if (nx < 0 || ny < 0 || nx >= w || ny >= h || out[ny][nx] !== cells[y][x]) continue;
       out[ny][nx] = sentinel;
       stack.push(ny * w + nx);
     }

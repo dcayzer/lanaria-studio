@@ -44,3 +44,13 @@ assert.equal(half.length, 3);
 assert.equal(half[0].length, 3);
 assert.ok(half.flat().includes("R"));
 console.log("ok: edited lettering kept once; motif background left out; motif shrinks");
+// Her case: white background on only part of the edge (olive fills the rest).
+const part = [
+  ["O", "O", "W", "W"],
+  ["O", "R", "W", "W"],
+  ["O", "O", "O", "W"],
+];
+const pb = motifWithoutBackground(part, S, (c) => c === "W");
+assert.equal(pb[0][3], S, "pale edge background removed");
+assert.equal(pb[0][0], "O", "coloured stitches kept");
+console.log("ok: pale background removed even when it is only part of the edge");
