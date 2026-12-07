@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { SwatchPicker } from "@/components/SwatchPicker";
 import type { ThreadColor } from "@/data/threadPalettes";
 import { drawShapeOutline } from "@/lib/canvasShapeOutline";
 import type { CanvasShape } from "@/lib/canvasShapes";
@@ -117,6 +116,7 @@ import {
   backgroundLabel,
   threadCodeOf,
   BACKGROUND_SYMBOL,
+  suggestBackgroundCells,
 } from "@/lib/background";
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -542,6 +542,9 @@ export function StitchChart({
     offset: { x: number; y: number };
   } | null>(null);
 
+  // Background tool: tap selects a whole area of one colour; "stitches" lets a
+  // drag pick individual stitches.
+  const [bgSelectBy, setBgSelectBy] = useState<"area" | "stitch">("area");
   // Background fill settings
   const [fillType, setFillType] = useState<"solid" | "stripes" | "bargello" | "gingham">("solid");
   const [solidColor, setSolidColor] = useState<ThreadColor | null>(null);
@@ -2268,6 +2271,32 @@ export function StitchChart({
     if (!cell) return;
     e.currentTarget.setPointerCapture(e.pointerId);
 
+    if (mode === "background" && bgSelectBy === "area") {
+      // One tap takes the whole touching area of that colour (with symmetry,
+      // each mirror image's area too); a second tap on it lets it go.
+      const notStitchableBg = chart.palette.findIndex((p) => p.id === NOT_STITCHABLE);
+      const area = new Set<number>();
+      for (const seed of withMirror([cell.idx])) {
+        if (area.has(seed)) continue;
+        for (const i of regionAt(
+          { cells: pixels, width: chart.width, height: chart.height },
+          seed % chart.width,
+          (seed / chart.width) | 0,
+          notStitchableBg >= 0 ? { sentinel: notStitchableBg } : {},
+        ))
+          area.add(i);
+      }
+      const add = !selection.has(cell.idx);
+      setSelection((prev) => {
+        const next = new Set(prev);
+        for (const i of area) {
+          if (add) next.add(i);
+          else next.delete(i);
+        }
+        return next;
+      });
+      return;
+    }
     if (mode === "background") {
       const add = !selection.has(cell.idx);
       bgDragRef.current = { add, active: true };
@@ -2809,6 +2838,26 @@ export function StitchChart({
       setMotifDrag(null);
     }
   };
+
+  const selectLikelyBackground = () => {
+    const skip = chart.palette.findIndex((p) => p.id === NOT_STITCHABLE);
+    setSelection(
+      new Set(suggestBackgroundCells(pixels, chart.width, chart.height, chart.palette, skip >= 0 ? skip : undefined)),
+    );
+  };
+  // Opening the Background tool starts with the background already chosen,
+  // so picking a fill and pressing Apply is all most charts need.
+  const bgOpenedRef = useRef(false);
+  useEffect(() => {
+    if (mode !== "background") {
+      bgOpenedRef.current = false;
+      return;
+    }
+    if (bgOpenedRef.current) return;
+    bgOpenedRef.current = true;
+    if (canEdit && selection.size === 0) selectLikelyBackground();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode]);
 
   // Background-key "tap colour to select all"
   const toggleAllOfColor = (paletteIdx: number) => {
@@ -4763,9 +4812,35 @@ export function StitchChart({
       {/* Background controls (selection hint) */}
       {mode === "background" && canEdit && (
         <div className="flex flex-wrap items-center gap-3 rounded-md border border-border bg-card p-3">
-          <span className="text-xs text-muted-foreground">
-            Drag on the chart or tap a colour in the key to select stitches.
+          <span className="w-full text-xs text-muted-foreground">
+            {bgSelectBy === "area"
+              ? "Tap an area on the chart to add it to the selection; tap it again to remove it."
+              : "Drag over stitches to select them one by one."}
           </span>
+          <div className="flex gap-1">
+            {(["area", "stitch"] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => setBgSelectBy(m)}
+                aria-pressed={bgSelectBy === m}
+                className={`rounded border px-2 py-1 text-xs ${
+                  bgSelectBy === m
+                    ? "border-primary bg-primary text-primary-foreground"
+                    : "border-border bg-background"
+                }`}
+              >
+                {m === "area" ? "Tap areas" : "Stitch by stitch"}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            onClick={selectLikelyBackground}
+            className="rounded border border-border bg-background px-2 py-1 text-xs"
+          >
+            Select background
+          </button>
           <span className="text-xs text-muted-foreground">Selected: {selection.size} st</span>
           <button
             type="button"
@@ -4819,20 +4894,14 @@ export function StitchChart({
               <>
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-sm">Threads (2–4):</span>
-                  {stripeColors.map((c, i) => (
-                    <SwatchPicker
-                      key={i}
-                      palette={palette}
-                      value={c}
-                      onChange={(nc) =>
-                        setStripeColors((arr) => {
-                          const next = arr.slice();
-                          next[i] = nc;
-                          return next;
-                        })
-                      }
-                    />
-                  ))}
+                  <PatternThreads
+                    colours={stripeColors}
+                    setColours={setStripeColors}
+                    chips={colourChips.filter((c) => !c.background)}
+                    recent={recentColours}
+                    palette={palette}
+                    onPicked={noteRecent}
+                  />
                   {stripeColors.length < 4 && (
                     <button
                       type="button"
@@ -4887,50 +4956,15 @@ export function StitchChart({
 
             {fillType === "gingham" && (
               <>
-                <div className="flex flex-wrap items-center gap-3">
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm">Base (light):</span>
-                    <SwatchPicker
-                      palette={palette}
-                      value={ginghamColors[0]}
-                      onChange={(nc) =>
-                        setGinghamColors((arr) => {
-                          const next = arr.slice();
-                          next[0] = nc;
-                          return next;
-                        })
-                      }
-                    />
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm">Blend (mid):</span>
-                    <SwatchPicker
-                      palette={palette}
-                      value={ginghamColors[1]}
-                      onChange={(nc) =>
-                        setGinghamColors((arr) => {
-                          const next = arr.slice();
-                          next[1] = nc;
-                          return next;
-                        })
-                      }
-                    />
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm">Main (dark):</span>
-                    <SwatchPicker
-                      palette={palette}
-                      value={ginghamColors[2]}
-                      onChange={(nc) =>
-                        setGinghamColors((arr) => {
-                          const next = arr.slice();
-                          next[2] = nc;
-                          return next;
-                        })
-                      }
-                    />
-                  </div>
-                </div>
+                <PatternThreads
+                  colours={ginghamColors}
+                  setColours={setGinghamColors}
+                  labels={["Base (light)", "Blend (mid)", "Check (dark)"]}
+                  chips={colourChips.filter((c) => !c.background)}
+                  recent={recentColours}
+                  palette={palette}
+                  onPicked={noteRecent}
+                />
                 <label className="flex items-center gap-2 text-sm">
                   Check size:
                   <input
@@ -4968,20 +5002,14 @@ export function StitchChart({
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-sm">Threads (3–5):</span>
-                  {bargelloColors.map((c, i) => (
-                    <SwatchPicker
-                      key={i}
-                      palette={palette}
-                      value={c}
-                      onChange={(nc) =>
-                        setBargelloColors((arr) => {
-                          const next = arr.slice();
-                          next[i] = nc;
-                          return next;
-                        })
-                      }
-                    />
-                  ))}
+                  <PatternThreads
+                    colours={bargelloColors}
+                    setColours={setBargelloColors}
+                    chips={colourChips.filter((c) => !c.background)}
+                    recent={recentColours}
+                    palette={palette}
+                    onPicked={noteRecent}
+                  />
                   {bargelloColors.length < 5 && (
                     <button
                       type="button"
@@ -5005,7 +5033,20 @@ export function StitchChart({
             )}
           </div>
 
-          <div className="mt-4 flex justify-end">
+          <div className="mt-4 flex flex-wrap items-center justify-end gap-3">
+            {!fillReady && (
+              <span className="text-xs text-muted-foreground">
+                {selection.size === 0
+                  ? "Select an area on the chart first."
+                  : fillType === "solid"
+                    ? "Choose a thread."
+                    : fillType === "stripes"
+                      ? "Choose at least two threads."
+                      : fillType === "gingham"
+                        ? "Choose all three threads."
+                        : "Choose at least three threads."}
+              </span>
+            )}
             <button
               type="button"
               onClick={applyFill}
@@ -5380,7 +5421,7 @@ export function StitchChart({
         )}
         {mode === "background" && (
           <p className="mt-1 text-xs text-muted-foreground">
-            Tap a colour row to select every stitch of that shade.
+            Tap a colour row to add or remove every stitch of that shade.
           </p>
         )}
         <div className="mt-4 space-y-6">
@@ -5591,6 +5632,71 @@ export function StitchChart({
             ))}
         </div>
       </div>
+    </div>
+  );
+}
+
+/** Thread slots for a pattern fill, chosen the same way as Paint: tap a
+ *  slot, then tap a colour from the chart (or More colours). After a pick the
+ *  next empty slot is selected, so three taps fill three slots. */
+function PatternThreads({
+  colours,
+  setColours,
+  labels,
+  chips,
+  recent,
+  palette,
+  onPicked,
+}: {
+  colours: (ThreadColor | null)[];
+  setColours: React.Dispatch<React.SetStateAction<(ThreadColor | null)[]>>;
+  labels?: string[];
+  chips: ColourChip[];
+  recent: ThreadColor[];
+  palette: ThreadColor[];
+  onPicked?: (c: ThreadColor) => void;
+}) {
+  const [active, setActive] = useState(0);
+  const slot = Math.min(active, colours.length - 1);
+  return (
+    <div className="flex w-full flex-col gap-2">
+      <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Pattern threads">
+        {colours.map((c, i) => (
+          <button
+            key={i}
+            type="button"
+            onClick={() => setActive(i)}
+            aria-pressed={slot === i}
+            aria-label={`${labels?.[i] ?? `Thread ${i + 1}`}${c ? `: ${c.name} (${c.code})` : ", not chosen"}`}
+            className={`flex items-center gap-1.5 rounded border px-2 py-1 text-xs ${
+              slot === i ? "border-primary ring-2 ring-primary ring-offset-1" : "border-border"
+            }`}
+          >
+            <span
+              className={`inline-block h-5 w-5 rounded-sm border ${c ? "border-border" : "border-dashed border-muted-foreground"}`}
+              style={c ? { backgroundColor: c.hex } : undefined}
+            />
+            {labels?.[i] ?? `Thread ${i + 1}`}
+          </button>
+        ))}
+      </div>
+      <span className="text-xs text-muted-foreground">
+        Choose a colour for {labels?.[slot] ?? `thread ${slot + 1}`}:
+      </span>
+      <QuickColours
+        chips={chips}
+        recent={recent}
+        value={colours[slot] ?? null}
+        onChange={(c) => {
+          const next = colours.slice();
+          next[slot] = c;
+          setColours(next);
+          onPicked?.(c);
+          const empty = next.findIndex((x, j) => !x && j !== slot);
+          if (empty >= 0) setActive(empty);
+        }}
+        palette={palette}
+      />
     </div>
   );
 }

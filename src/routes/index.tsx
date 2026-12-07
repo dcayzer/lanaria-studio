@@ -49,10 +49,10 @@ import { applyLayersToChart } from "@/lib/chart-layer-compositor";
 import { mergeManualEdit } from "@/lib/merge-manual-edit";
 import { mergeManualEditAttributed } from "@/lib/merge-manual-edit-attributed";
 import { applyLayerEdits } from "@/lib/merge-manual-edit-attributed";
-import { textToLayer, monogramToLayer, previewGrid, measureTextOnCanvas } from "@/lib/glyph-layers";
+import { textToLayer, monogramToLayer, previewGrid, measureTextOnCanvas, letterFit, type LetterArea } from "@/lib/glyph-layers";
 import { HAND_FONTS, type HandFont } from "@/data/hand-charted-fonts";
 
-import { borderToLayer } from "@/lib/border-layers";
+import { borderToLayer, borderInsets, letterAreaInsideBorder } from "@/lib/border-layers";
 import { detectInputType, type InputType, type DetectionResult } from "@/lib/input-type-detect";
 import {
   CANVAS_SHAPES, BRICK_BLURB,
@@ -89,35 +89,6 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 
-
-/**
- * How many stitches the border takes up from each edge: along the middle row
- * and column, the last border stitch before the centre.
- */
-function borderInsets(cells: string[][], sentinel: string) {
-  const h = cells.length,
-    w = cells[0]?.length ?? 0;
-  if (!w || !h) return null;
-  const my = Math.floor(h / 2),
-    mx = Math.floor(w / 2);
-  // A band of rows and columns through the middle, so a gap between motifs
-  // (Flowers' spacer rows) doesn't read as "no border here".
-  const ry = Math.min(16, Math.floor(h / 4)),
-    rx = Math.min(16, Math.floor(w / 4));
-  let left = 0,
-    right = 0,
-    top = 0,
-    bottom = 0;
-  for (let y = my - ry; y <= my + ry; y++) {
-    for (let x = 0; x < mx; x++) if (cells[y][x] !== sentinel) left = Math.max(left, x + 1);
-    for (let x = w - 1; x > mx; x--) if (cells[y][x] !== sentinel) right = Math.max(right, w - x);
-  }
-  for (let x = mx - rx; x <= mx + rx; x++) {
-    for (let y = 0; y < my; y++) if (cells[y][x] !== sentinel) top = Math.max(top, y + 1);
-    for (let y = h - 1; y > my; y--) if (cells[y][x] !== sentinel) bottom = Math.max(bottom, h - y);
-  }
-  return { left, right, top, bottom };
-}
 
 /** Hand-charted borders whose pattern only closes at certain sizes. */
 const CLEAN_SIZE_BORDERS = new Set<string>(["flowers"]);
@@ -390,6 +361,8 @@ function Index() {
   const [textPos, setTextPos] = useState<{ x: number; y: number }>({ x: 0.5, y: 0.86 });
   const [textAlign, setTextAlign] = useState<"left" | "center" | "right">("center");
   const [textWrapEnabled, setTextWrapEnabled] = useState(false);
+  // Off: lettering and monograms stay inside the border. On: they may overlap it.
+  const [lettersOverBorder, setLettersOverBorder] = useState(false);
   const [textBoxWidthFrac, setTextBoxWidthFrac] = useState(0.6);
   const [monogramPos, setMonogramPos] = useState<{ x: number; y: number }>({ x: 0.5, y: 0.14 });
 
@@ -892,6 +865,9 @@ function Index() {
     // in the preview, chart it, and get half the letters clipped.
 
     if (palette.length && previewGridW > 0 && previewGridH > 0) {
+      const previewLetterArea = letterAreaFor(
+        previewGridW, previewGridH, opts.borderStyle, opts.borderColors, opts.canvasShape ?? canvasShape,
+      );
       const monoLayer = monogramToLayer(
         "preview-mono",
         {
@@ -903,7 +879,7 @@ function Index() {
           shadowColor: monogramShadowColor,
           rotation: monogramRotation,
         },
-        previewGridW, previewGridH, palette, LAYER_SENTINEL, opts.monogramPos,
+        previewGridW, previewGridH, palette, LAYER_SENTINEL, opts.monogramPos, previewLetterArea,
       );
       drawLayerCells(monoLayer);
 
@@ -920,7 +896,7 @@ function Index() {
           rotation: textRotation,
           letterSpacing: textLetterSpacing,
         },
-        previewGridW, previewGridH, palette, LAYER_SENTINEL, opts.textPos,
+        previewGridW, previewGridH, palette, LAYER_SENTINEL, opts.textPos, previewLetterArea,
       );
       drawLayerCells(textLayer);
     }
@@ -1205,6 +1181,7 @@ function Index() {
       if (d.textPos !== undefined) setTextPos(d.textPos);
       if (d.textAlign !== undefined) setTextAlign(d.textAlign);
       if (d.textWrapEnabled !== undefined) setTextWrapEnabled(d.textWrapEnabled);
+      if (d.lettersOverBorder !== undefined) setLettersOverBorder(!!d.lettersOverBorder);
       if (d.textBoxWidthFrac !== undefined) setTextBoxWidthFrac(d.textBoxWidthFrac);
       if (d.monogramPos !== undefined) setMonogramPos(d.monogramPos);
       if (d.placedMotifs !== undefined) setPlacedMotifs(d.placedMotifs as PlacedMotif[]);
@@ -1255,7 +1232,7 @@ function Index() {
           textValue, textFontId, textColor, textShadowColor, textRotation, textLetterSpacing,
           initials, initialColors, monogramCount, monogramStyle, monogramShadowColor, monogramRotation,
 
-          textPos, monogramPos, textAlign, textWrapEnabled, textBoxWidthFrac, placedMotifs,
+          textPos, monogramPos, textAlign, textWrapEnabled, textBoxWidthFrac, lettersOverBorder, placedMotifs,
           borderStyle, borderColors,
           canvasShape, meshCount, finishedWidth, finishedHeight,
           imageMode, userText, styleId, artStyle, imageArtStyle, brickPatternMode, brickSlots, brickSlotPrompts,
@@ -1283,7 +1260,7 @@ function Index() {
     textValue, textFontId, textColor, textShadowColor, textRotation, textLetterSpacing,
     initials, initialColors, monogramCount, monogramStyle, monogramShadowColor, monogramRotation,
 
-    textPos, monogramPos, textAlign, textWrapEnabled, textBoxWidthFrac, placedMotifs,
+    textPos, monogramPos, textAlign, textWrapEnabled, textBoxWidthFrac, lettersOverBorder, placedMotifs,
     borderStyle, borderColors,
     canvasShape, meshCount, finishedWidth, finishedHeight,
     imageMode, userText, styleId, artStyle, imageArtStyle, brickPatternMode, brickSlots, brickSlotPrompts,
@@ -1605,7 +1582,7 @@ function Index() {
       textValue, textFontId, textColor, textShadowColor, textRotation, textLetterSpacing,
       initials, initialColors, monogramCount, monogramStyle, monogramShadowColor, monogramRotation,
 
-      textPos, monogramPos, textAlign, textWrapEnabled, textBoxWidthFrac, placedMotifs,
+      textPos, monogramPos, textAlign, textWrapEnabled, textBoxWidthFrac, lettersOverBorder, placedMotifs,
       borderStyle, borderColors,
       canvasShape, meshCount, finishedWidth, finishedHeight,
       imageMode, userText, styleId, artStyle, imageArtStyle, brickPatternMode, brickSlots, brickSlotPrompts,
@@ -1636,6 +1613,7 @@ function Index() {
     if (d.textPos !== undefined) setTextPos(d.textPos as { x: number; y: number });
     if (d.textAlign !== undefined) setTextAlign(d.textAlign as "left" | "center" | "right");
     if (d.textWrapEnabled !== undefined) setTextWrapEnabled(d.textWrapEnabled as boolean);
+    setLettersOverBorder(!!d.lettersOverBorder);
     if (d.textBoxWidthFrac !== undefined) setTextBoxWidthFrac(d.textBoxWidthFrac as number);
     if (d.monogramPos !== undefined) setMonogramPos(d.monogramPos as { x: number; y: number });
     if (d.placedMotifs !== undefined) setPlacedMotifs(d.placedMotifs as PlacedMotif[]);
@@ -1924,6 +1902,32 @@ function Index() {
     remote: progressRemote,
   });
 
+  // The space inside the border, where lettering goes unless the stitcher
+  // lets it overlap. One clear stitch is left next to the border. Shaped
+  // canvases and borders too deep to leave real room use the whole canvas.
+  const letterAreaCache = useRef(new Map<string, LetterArea | undefined>());
+  function letterAreaFor(
+    gw: number,
+    gh: number,
+    style: string,
+    colors: (string | null)[],
+    shape: string,
+  ): LetterArea | undefined {
+    if (lettersOverBorder || style === "none" || shape !== "rectangle" || !palette.length) return undefined;
+    const key = `${gw}x${gh}|${style}|${colors.join(",")}|${palette.length}`;
+    const cache = letterAreaCache.current;
+    if (cache.has(key)) return cache.get(key);
+    const layer = borderToLayer(
+      "letter-area",
+      { style, colors: colors.map((c) => c ?? "#3B4F35") },
+      gw, gh, palette, LAYER_SENTINEL,
+    );
+    const area = layer ? letterAreaInsideBorder(layer.cells as string[][], LAYER_SENTINEL) : undefined;
+    if (cache.size > 50) cache.clear();
+    cache.set(key, area);
+    return area;
+  }
+
   function buildOverlayLayers(
     gridW: number,
     gridH: number,
@@ -1931,6 +1935,9 @@ function Index() {
     motifsOverride?: PlacedMotif[],
   ): Layer[] {
     const layers: Layer[] = [];
+    const letterArea = includeBorder
+      ? letterAreaFor(gridW, gridH, borderStyle, borderColors[borderStyle] ?? [], canvasShape)
+      : undefined;
     if (includeBorder) {
       const supportedBorderStyles = ["simple", "double", "poppy", "flowers", "ladder", "interlock", "spades", "small-flowers", "scandi-double", "oak-and-acorn", "scalloped-tulips"];
       if (supportedBorderStyles.includes(borderStyle)) {
@@ -1985,7 +1992,7 @@ function Index() {
         letterSpacing: textLetterSpacing,
 
       },
-      gridW, gridH, palette, LAYER_SENTINEL, textPos,
+      gridW, gridH, palette, LAYER_SENTINEL, textPos, letterArea,
     );
     if (tl) layers.push(tl);
     const ml = monogramToLayer(
@@ -1997,7 +2004,7 @@ function Index() {
         rotation: monogramRotation,
       },
 
-      gridW, gridH, palette, LAYER_SENTINEL, monogramPos,
+      gridW, gridH, palette, LAYER_SENTINEL, monogramPos, letterArea,
     );
     if (ml) layers.push(ml);
     return layers;
@@ -2329,7 +2336,7 @@ function Index() {
     setChartData(next);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
-    textValue, textColor, textShadowColor, textRotation, textLetterSpacing, textPos, textAlign, textWrapEnabled, textBoxWidthFrac,
+    textValue, textColor, textShadowColor, textRotation, textLetterSpacing, textPos, textAlign, textWrapEnabled, textBoxWidthFrac, lettersOverBorder,
     initials, initialColors, monogramCount, monogramShadowColor, monogramRotation, monogramPos,
     borderStyle, borderColors[borderStyle], placedMotifs,
   ]);
@@ -2891,8 +2898,8 @@ function Index() {
                             {textValue && textColor && (() => {
                               const gw = Math.max(1, Math.round(canvasDims.width * meshCount));
                               const gh = Math.max(1, Math.round(canvasDims.height * meshCount));
-                              const footprint = measureTextOnCanvas(
-                                {
+                              const area = letterAreaFor(gw, gh, borderStyle, borderColors[borderStyle] ?? [], canvasShape);
+                              const textSpec = {
                                   text: textValue,
                                   fontCss: textFont.css,
                                   color: textColor,
@@ -2902,22 +2909,28 @@ function Index() {
                                   shadowColor: textShadowColor,
                                   rotation: textRotation,
                                   letterSpacing: textLetterSpacing,
-                                },
-                                gw, gh,
-                              );
-                              const overflow = !!footprint && footprint.w > gw;
+                                };
+                              const footprint = measureTextOnCanvas(textSpec, gw, gh, area);
+                              const tooBig = palette.length
+                                ? letterFit(
+                                    textToLayer("fit-text", textSpec, gw, gh, palette, LAYER_SENTINEL, textPos, area),
+                                    gw, gh, area, LAYER_SENTINEL,
+                                  )
+                                : null;
                               return (
                                 <>
                                   {footprint && (
                                     <p
                                       className={`text-[11px] ${
-                                        overflow ? "text-destructive font-medium" : "italic text-muted-foreground"
+                                        "italic text-muted-foreground"
                                       }`}
                                     >
                                       Will chart at {footprint.w} × {footprint.h} stitches on a {gw} × {gh} canvas
                                       {footprint.lines > 1 ? ` (${footprint.lines} lines)` : ""}.
-                                      {overflow && " Too wide — it will wrap. Try a smaller font or shorter text."}
                                     </p>
+                                  )}
+                                  {tooBig && (
+                                    <LetterWarning fit={tooBig} insideBorder={!!area} what="This text" />
                                   )}
                                   <div className="rounded-md border border-border bg-secondary/40 p-6 text-center">
                                     <GlyphPreview
@@ -3014,6 +3027,13 @@ function Index() {
                                   onCheckedChange={(c) => setTextWrapEnabled(!!c)}
                                 />
                               </div>
+                              {borderStyle !== "none" && (
+                                <LettersOverBorderToggle
+                                  id="text-over-border"
+                                  checked={lettersOverBorder}
+                                  onChange={setLettersOverBorder}
+                                />
+                              )}
                               {textWrapEnabled && (
                                 <>
                                   <p className="text-[11px] italic text-muted-foreground">
@@ -3187,6 +3207,40 @@ function Index() {
                                 </p>
                               </div>
                             )}
+
+                            {initials.slice(0, monogramCount).some((v) => v) && palette.length > 0 && (() => {
+                              const gw = Math.max(1, Math.round(canvasDims.width * meshCount));
+                              const gh = Math.max(1, Math.round(canvasDims.height * meshCount));
+                              const area = letterAreaFor(gw, gh, borderStyle, borderColors[borderStyle] ?? [], canvasShape);
+                              const layer = monogramToLayer(
+                                "fit-monogram",
+                                {
+                                  initials, colors: initialColors, count: monogramCount, fontCss: currentMonogramFont,
+                                  fontId: monogramStyle === "m1" ? null : monogramStyle,
+                                  shadowColor: monogramShadowColor, rotation: monogramRotation,
+                                },
+                                gw, gh, palette, LAYER_SENTINEL, monogramPos, area,
+                              );
+                              const fit = letterFit(layer, gw, gh, area, LAYER_SENTINEL);
+                              return (
+                                <div className="space-y-2">
+                                  {layer && (
+                                    <p className="text-[11px] italic text-muted-foreground">
+                                      Will chart at {layer.width * layer.scale} × {layer.height * layer.scale} stitches
+                                      {area ? ` inside the border (${area.w} × ${area.h} free)` : ` on a ${gw} × ${gh} canvas`}.
+                                    </p>
+                                  )}
+                                  {fit && <LetterWarning fit={fit} insideBorder={!!area} what="This monogram" />}
+                                  {borderStyle !== "none" && (
+                                    <LettersOverBorderToggle
+                                      id="monogram-over-border"
+                                      checked={lettersOverBorder}
+                                      onChange={setLettersOverBorder}
+                                    />
+                                  )}
+                                </div>
+                              );
+                            })()}
 
 
                             <div className="space-y-3 rounded-md border border-border bg-secondary/30 p-4">
@@ -4564,6 +4618,51 @@ function Index() {
         pickMode={motifPickMode}
         onPick={handleMotifPicked}
       />
+    </div>
+  );
+}
+
+function LetterWarning({
+  fit,
+  insideBorder,
+  what,
+}: {
+  fit: { needW: number; needH: number; haveW: number; haveH: number; touchesBorder: boolean };
+  insideBorder: boolean;
+  what: string;
+}) {
+  const where = insideBorder ? "the space inside the border" : "the canvas";
+  if (fit.needW <= fit.haveW && fit.needH <= fit.haveH)
+    return (
+      <p role="alert" className="rounded-md border border-destructive/40 bg-destructive/5 p-2 text-[12px] font-medium text-destructive">
+        {what} runs into the border's corner pattern. Move it towards the middle, choose a smaller font, or let the
+        lettering overlap the border.
+      </p>
+    );
+  return (
+    <p role="alert" className="rounded-md border border-destructive/40 bg-destructive/5 p-2 text-[12px] font-medium text-destructive">
+      {what} is too big for {where}: it needs {fit.needW} × {fit.needH} stitches and there are {fit.haveW} × {fit.haveH}.
+      Choose a smaller font, use fewer letters, or make the canvas larger
+      {insideBorder ? ", or let the lettering overlap the border" : ""}.
+    </p>
+  );
+}
+
+function LettersOverBorderToggle({
+  id,
+  checked,
+  onChange,
+}: {
+  id: string;
+  checked: boolean;
+  onChange: (v: boolean) => void;
+}) {
+  return (
+    <div className="flex items-center justify-between pt-1">
+      <Label htmlFor={id} className="font-serif text-sm">
+        Let lettering overlap the border
+      </Label>
+      <Checkbox id={id} checked={checked} onCheckedChange={(c) => onChange(!!c)} />
     </div>
   );
 }

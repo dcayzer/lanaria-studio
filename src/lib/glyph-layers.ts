@@ -411,6 +411,61 @@ function rasterizeBlock(
   return { cells, width, height: cells.length };
 }
 
+/** The part of the canvas lettering may use, in stitches: usually the space
+ *  inside the border. Defaults to the whole canvas. */
+export type LetterArea = {
+  x: number; y: number; w: number; h: number;
+  /** Stitches lettering must not touch (the border and a clear stitch beside
+   *  it), as a gridW-wide mask. Corner motifs can reach further in than the
+   *  middle of each side, so placement checks the actual stitches. */
+  blocked?: Uint8Array;
+  gridW?: number;
+};
+
+function hitsBlocked(cells: string[][], scale: number, x: number, y: number, sentinel: string, area: LetterArea): boolean {
+  const m = area.blocked, gw = area.gridW;
+  if (!m || !gw) return false;
+  const gh = m.length / gw;
+  for (let r = 0; r < cells.length; r++)
+    for (let c = 0; c < cells[r].length; c++) {
+      if (cells[r][c] === sentinel) continue;
+      for (let dy = 0; dy < scale; dy++)
+        for (let dx = 0; dx < scale; dx++) {
+          const X = x + c * scale + dx, Y = y + r * scale + dy;
+          if (X >= 0 && Y >= 0 && X < gw && Y < gh && m[Y * gw + X]) return true;
+        }
+    }
+  return false;
+}
+
+/** Slide a placed block toward the middle of the area until none of its
+ *  stitches touch the border. Returns where it started if nothing is clear. */
+function clearOfBorder(
+  cells: string[][], scale: number, pos: { x: number; y: number }, w: number, h: number, sentinel: string, area: LetterArea,
+): { x: number; y: number } {
+  if (!hitsBlocked(cells, scale, pos.x, pos.y, sentinel, area)) return pos;
+  const tx = Math.floor(area.x + (area.w - w) / 2), ty = Math.floor(area.y + (area.h - h) / 2);
+  const steps = Math.max(Math.abs(tx - pos.x), Math.abs(ty - pos.y));
+  for (let i = 1; i <= steps; i++) {
+    const x = Math.round(pos.x + ((tx - pos.x) * i) / steps), y = Math.round(pos.y + ((ty - pos.y) * i) / steps);
+    if (!hitsBlocked(cells, scale, x, y, sentinel, area)) return { x, y };
+  }
+  return pos;
+}
+
+function areaOr(area: LetterArea | undefined, gridW: number, gridH: number): LetterArea {
+  return area && area.w > 0 && area.h > 0 ? area : { x: 0, y: 0, w: gridW, h: gridH };
+}
+
+/** Top-left for a block of `w` x `h` stitches centred on (cx, cy), moved the
+ *  least needed to stay inside `area`. A block bigger than the area is
+ *  centred on it, so it overhangs evenly rather than off one side. */
+function placeInArea(cx: number, cy: number, w: number, h: number, area: LetterArea): { x: number; y: number } {
+  const fit = (c: number, size: number, start: number, span: number) =>
+    size >= span ? Math.floor(start + (span - size) / 2) : Math.min(Math.max(Math.floor(c - size / 2), start), start + span - size);
+  return { x: fit(cx, w, area.x, area.w), y: fit(cy, h, area.y, area.h) };
+}
+
 /** Shared layout decision used by both textToLayer and measureTextOnCanvas.
  *  Keeping this in one place is what makes the on-screen footprint the same
  *  thing that will actually be charted -- previously the preview used an
@@ -420,6 +475,7 @@ function planTextLayout(
   text: TextSpec,
   gridW: number,
   gridH: number,
+  preferredScale: number = canvasScaleFor(gridW, gridH),
 ): { src: GlyphSource; str: string; lines: string[]; scale: number; nativeRefW: number; spacing: number } {
   const src = sourceFor(text.fontId);
   const str =
@@ -430,12 +486,12 @@ function planTextLayout(
 
   if (text.boxWidthCells && text.boxWidthCells > 0) {
     const layout = chooseBlockLayout(
-      str, gridW, gridH, text.boxWidthCells, canvasScaleFor(gridW, gridH), spacing, src,
+      str, gridW, gridH, Math.min(text.boxWidthCells, gridW), preferredScale, spacing, src,
     );
     return { src, str, lines: layout.lines, scale: layout.scale, nativeRefW: layout.nativeRefW, spacing };
   }
 
-  let scale = chooseScale(str, Math.floor(gridW * 0.9), Math.floor(gridH * 0.4), canvasScaleFor(gridW, gridH), spacing, src);
+  let scale = chooseScale(str, Math.floor(gridW * 0.9), Math.floor(gridH * 0.4), preferredScale, spacing, src);
   let lines = [str];
   let nativeRefW = measureWidth(str, 1, spacing, src);
   // A hand-charted font can be far wider per glyph than the old 5x7 (Patchwork
@@ -459,9 +515,11 @@ export function measureTextOnCanvas(
   text: TextSpec | null,
   gridW: number,
   gridH: number,
+  area?: LetterArea,
 ): { w: number; h: number; lines: number } | null {
   if (!text || !text.text.trim() || !text.color) return null;
-  const { src, lines, scale, nativeRefW } = planTextLayout(text, gridW, gridH);
+  const a = areaOr(area, gridW, gridH);
+  const { src, lines, scale, nativeRefW } = planTextLayout(text, a.w, a.h, canvasScaleFor(gridW, gridH));
   const nativeH = lines.length * src.boxH + Math.max(0, lines.length - 1) * LINE_SPACING;
   const w = nativeRefW * scale;
   const h = nativeH * scale;
@@ -480,11 +538,13 @@ export function textToLayer(
   brandPalette: ThreadColor[],
   sentinel: string,
   textPos?: { x: number; y: number },
+  area?: LetterArea,
 ): Layer | null {
   const hasText = !!(text && text.text.trim() && text.color);
   if (!hasText || !text || !brandPalette.length) return null;
 
-  const { src, lines, scale, nativeRefW, spacing } = planTextLayout(text, gridW, gridH);
+  const a = areaOr(area, gridW, gridH);
+  const { src, lines, scale, nativeRefW, spacing } = planTextLayout(text, a.w, a.h, canvasScaleFor(gridW, gridH));
   const align: TextAlign = text.align ?? "center";
   const thread = nearestThread(text.color!.startsWith("#") ? text.color! : `#${text.color!}`, brandPalette);
   const secondary =
@@ -505,8 +565,10 @@ export function textToLayer(
   const onCanvasH = rotH * scale;
   const cxFrac = textPos?.x ?? 0.5;
   const cyFrac = textPos?.y ?? 0.86;
-  const x = Math.floor(cxFrac * gridW - onCanvasW / 2);
-  const y = Math.floor(cyFrac * gridH - onCanvasH / 2);
+  const { x, y } = clearOfBorder(
+    rotatedCells, scale, placeInArea(cxFrac * gridW, cyFrac * gridH, onCanvasW, onCanvasH, a),
+    onCanvasW, onCanvasH, sentinel, a,
+  );
 
   return makeLayer({ id, kind: "letter", cells: rotatedCells, offset: { x, y }, scale });
 }
@@ -519,6 +581,7 @@ export function monogramToLayer(
   brandPalette: ThreadColor[],
   sentinel: string,
   monogramPos?: { x: number; y: number },
+  area?: LetterArea,
 ): Layer | null {
   const initsActive = monogram ? monogram.initials.slice(0, monogram.count).filter((v) => v) : [];
   if (!monogram || !initsActive.length || !brandPalette.length) return null;
@@ -531,10 +594,11 @@ export function monogramToLayer(
     : src.forceCase === "lower" ? raw.toLowerCase()
     : raw;
 
+  const a = areaOr(area, gridW, gridH);
   let scale: number = canvasScaleFor(gridW, gridH);
   const combinedWidth = (s: number) => measureWidth(str, s, MONOGRAM_SPACING, src);
-  while (scale > 1 && combinedWidth(scale) > Math.floor(gridW * 0.9)) scale--;
-  while (scale > 1 && src.boxH * scale > Math.floor(gridH * 0.4)) scale--;
+  while (scale > 1 && combinedWidth(scale) > Math.floor(a.w * 0.9)) scale--;
+  while (scale > 1 && src.boxH * scale > Math.floor(a.h * 0.4)) scale--;
 
   const secondary =
     src.colours === 2 && monogram.shadowColor
@@ -566,9 +630,30 @@ export function monogramToLayer(
   const onCanvasH = rotH * scale;
   const cxFrac = monogramPos?.x ?? 0.5;
   const cyFrac = monogramPos?.y ?? 0.14;
-  const x = Math.floor(cxFrac * gridW - onCanvasW / 2);
-  const y = Math.floor(cyFrac * gridH - onCanvasH / 2);
+  const { x, y } = clearOfBorder(
+    rotatedCells, scale, placeInArea(cxFrac * gridW, cyFrac * gridH, onCanvasW, onCanvasH, a),
+    onCanvasW, onCanvasH, sentinel, a,
+  );
 
   return makeLayer({ id, kind: "monogram", cells: rotatedCells, offset: { x, y }, scale });
 }
 
+
+/** How a lettering layer sits against the space it is meant to use. `null`
+ *  when it fits; otherwise the stitches it needs and the stitches available,
+ *  so the stitcher can be told by how much it is too big. */
+export function letterFit(
+  layer: Layer | null,
+  gridW: number,
+  gridH: number,
+  area?: LetterArea,
+  sentinel?: string,
+): { needW: number; needH: number; haveW: number; haveH: number; touchesBorder: boolean } | null {
+  if (!layer) return null;
+  const a = areaOr(area, gridW, gridH);
+  const needW = layer.width * layer.scale;
+  const needH = layer.height * layer.scale;
+  const touchesBorder =
+    sentinel !== undefined && hitsBlocked(layer.cells as string[][], layer.scale, layer.offset.x, layer.offset.y, sentinel, a);
+  return needW <= a.w && needH <= a.h && !touchesBorder ? null : { needW, needH, haveW: a.w, haveH: a.h, touchesBorder };
+}
