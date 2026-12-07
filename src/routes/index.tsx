@@ -1109,6 +1109,31 @@ function Index() {
     setPreviewUrl(null);
     setIsBuildingPreview(false);
 
+    // Everything else that belongs to a design: placed motifs, lettering
+    // settings, tile fill, brick slots, upload detection, warnings.
+    setPlacedMotifs([]);
+    bakedLetteringRef.current = { text: false, mono: false };
+    lastLayersRef.current = null;
+    setTextShadowColor(null);
+    setMonogramShadowColor(null);
+    setTextRotation(0);
+    setMonogramRotation(0);
+    setTextAlign("center");
+    setTextWrapEnabled(false);
+    setTextBoxWidthFrac(0.6);
+    setLettersOverBorder(false);
+    setTileFillMotif(null);
+    setBrickPatternMode("uniform");
+    setBrickSlots({});
+    setBrickSlotPrompts({});
+    setInputTypeOverride(null);
+    setDetectedInputType(null);
+    setUncroppedImageUrl(null);
+    setPendingColourChange(null);
+    setDetailWarning(null);
+    setDetailAck(false);
+    setThreadChoice(null);
+
     // Clear file inputs
     if (sourceImageInputRef.current) sourceImageInputRef.current.value = "";
   };
@@ -1644,7 +1669,7 @@ function Index() {
     setLettersOverBorder(!!d.lettersOverBorder);
     if (d.textBoxWidthFrac !== undefined) setTextBoxWidthFrac(d.textBoxWidthFrac as number);
     if (d.monogramPos !== undefined) setMonogramPos(d.monogramPos as { x: number; y: number });
-    if (d.placedMotifs !== undefined) setPlacedMotifs(d.placedMotifs as PlacedMotif[]);
+    setPlacedMotifs((d.placedMotifs as PlacedMotif[] | undefined) ?? []);
     if (d.borderStyle !== undefined) setBorderStyle(d.borderStyle as BorderStyleId);
     if (d.borderColors !== undefined) setBorderColors(d.borderColors as Record<BorderStyleId, (string | null)[]>);
     if (d.canvasShape !== undefined) setCanvasShape(d.canvasShape as CanvasShape);
