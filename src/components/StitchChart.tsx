@@ -123,6 +123,8 @@ import {
 // Component
 // ─────────────────────────────────────────────────────────────────────────────
 const BASE_CELL = 18;
+/** Smallest stitch, in screen pixels, at which symbols are drawn. */
+const SYMBOL_MIN_CELL = 8;
 /** What the stitcher is told about where their marked progress is kept. */
 const SAVE_STATE_TEXT = {
   saved: "Progress saved",
@@ -1116,7 +1118,19 @@ export function StitchChart({
         parseInt(v.slice(4, 6), 16),
       ];
     };
+    // Symbols-only view zoomed out too far to read the symbols: show each
+    // colour as its own grey (like a black-and-white printed chart) so the
+    // design is still visible, rather than an empty grid.
+    const _symbolsTooSmall = viewMode === "symbol" && cellSize < SYMBOL_MIN_CELL;
     const _rgba = _renders.map((r, idx) => {
+      if (_symbolsTooSmall && drawPalette[idx] && !r.blank && r.fill === null) {
+        const e = drawPalette[idx]!;
+        if (isBackground(e)) return [255, 255, 255, 255];
+        const [cr, cg, cb] = _rgb(e.hex);
+        const l = 0.299 * cr + 0.587 * cg + 0.114 * cb;
+        const g = Math.round(40 + (l / 255) * 175);
+        return [g, g, g, highlightIdx !== null && idx !== highlightIdx ? 60 : 255];
+      }
       if (!drawPalette[idx] || r.blank || r.fill === null) return [255, 255, 255, 0];
       let [cr, cg, cb] = _nearWhiteDesign.has(idx) ? [220, 220, 220] : _rgb(r.fill);
       if (highlightIdx !== null && idx !== highlightIdx) {
@@ -1160,7 +1174,7 @@ export function StitchChart({
 
     // Symbols, once stitches are big enough to read them (so only a screen's
     // worth are ever drawn).
-    if (cellSize >= 8) {
+    if (cellSize >= SYMBOL_MIN_CELL) {
       const _ink = _renders.map((r) => {
         if (r.fill === null) return r.symbolInk;
         const [cr, cg, cb] = _rgb(r.fill);
@@ -1176,11 +1190,11 @@ export function StitchChart({
           if (highlightIdx !== null && idx !== highlightIdx) continue;
           ctx.fillStyle = _ink[idx];
           const _bg = isBackground(entry);
-          // With colours showing, the background's B is drawn faintly so the
-          // design reads first; in symbols-only view it is full strength.
+          // The background's B is drawn faintly so the design reads first:
+          // very faint over colours, a little stronger in symbols-only view.
           if (_bg) {
             ctx.font = _boldFont;
-            if (viewMode !== "symbol") ctx.globalAlpha = 0.18;
+            ctx.globalAlpha = viewMode === "symbol" ? 0.35 : 0.18;
           }
           ctx.fillText(
             rendered.symbol,
@@ -3739,7 +3753,18 @@ export function StitchChart({
               <button
                 key={m}
                 type="button"
-                onClick={() => setViewMode(m)}
+                onClick={() => {
+                  setViewMode(m);
+                  // Symbols are only readable at a reasonable size: zoom in
+                  // to it, keeping the middle of the view in place.
+                  if (m === "symbol" && BASE_CELL * zoom < 12) {
+                    const sc = scrollRef.current;
+                    zoomAt(
+                      14 / BASE_CELL,
+                      sc ? { x: sc.clientWidth / 2, y: sc.clientHeight / 2 } : undefined,
+                    );
+                  }
+                }}
                 className={`rounded border px-2 py-1 text-xs capitalize ${
                   viewMode === m
                     ? "border-primary bg-primary text-primary-foreground"
