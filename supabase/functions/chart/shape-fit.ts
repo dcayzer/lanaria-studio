@@ -243,8 +243,8 @@ function pointIn(poly: Pt[], x: number, y: number): boolean {
 
 /**
  * Thin slivers (fringes along a diagonal edge, left by a soft photo edge):
- * patches no more than about one stitch thick and under 60 stitches take
- * the colour most of their neighbours have.
+ * patches no more than about one stitch thick and under 60 stitches, and
+ * any speck under 6 stitches, take the colour most of their neighbours have.
  */
 export function removeSlivers(grid: Uint16Array, W: number, H: number): number {
   const seen = new Uint8Array(W * H);
@@ -274,7 +274,8 @@ export function removeSlivers(grid: Uint16Array, W: number, H: number): number {
       const x = i % W;
       return x < W - 1 && set.has(i + 1) && set.has(i + W) && set.has(i + W + 1);
     });
-    if (thick) continue;
+    // Tiny specks (under 6 stitches) go whatever their shape.
+    if (thick && cells.length >= 6) continue;
     const counts = new Map<number, number>();
     for (const i of cells) {
       const x = i % W, y = (i / W) | 0;

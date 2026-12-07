@@ -15,7 +15,7 @@
 
 export function geometricClean(grid: Uint16Array, W: number, H: number, passes = 6): number {
   let changed = 0;
-  const R = 2;
+  const R = 1;
   for (let p = 0; p < passes; p++) {
     const next = grid.slice();
     let thisPass = 0;

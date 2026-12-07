@@ -2305,7 +2305,7 @@ Deno.serve(async (req) => {
     // underneath and are added to the palette/usage/sections so the colour
     // key and stitch counts reflect them.
     if (geometric === true) {
-      const changedGeo = geometricClean(remapped, gridW, gridH) + removeSlivers(remapped, gridW, gridH) + fitShapes(remapped, gridW, gridH);
+      const changedGeo = geometricClean(remapped, gridW, gridH) + removeSlivers(remapped, gridW, gridH) + fitShapes(remapped, gridW, gridH) + removeSlivers(remapped, gridW, gridH);
       for (const k of Object.keys(outUsage)) outUsage[k] = 0;
       for (let i = 0; i < remapped.length; i++) outUsage[String(remapped[i])] = (outUsage[String(remapped[i])] ?? 0) + 1;
       console.log("geometric clean: stitches changed", changedGeo);
