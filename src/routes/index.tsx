@@ -2575,8 +2575,11 @@ function Index() {
       }
       // Uploads are classified rather than assumed — see input-type-detect.ts.
       // AI-generated images are always flat art by construction.
-      const inputType: InputType =
-        imageMode === "upload"
+      // Geometric designs are always charted as flat artwork: a photo's soft
+      // shading would only bring back the specks the geometric pass removes.
+      const inputType: InputType = geometricDesign
+        ? "generated"
+        : imageMode === "upload"
           ? (inputTypeOverride ?? detectedInputType?.inputType ?? "generated")
           : imageArtStyle === "realistic" ? "photo" : "generated";
       const chartPayload: Record<string, unknown> = {
@@ -3967,7 +3970,7 @@ function Index() {
                                           Patchwork, stars, checks and stripes: straight edges and solid patches,
                                           with fabric print and stitching lines cleared. Fine lines and small
                                           lettering in the picture are removed, so add lettering in the Text or
-                                          Monogram step.
+                                          Monogram step. Charted as flat artwork.
                                         </span>
                                       </span>
                                     </label>
