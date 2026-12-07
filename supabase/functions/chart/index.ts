@@ -2412,6 +2412,10 @@ Deno.serve(async (req) => {
       const bgProtectedFinal = new Set<number>();
       for (let i = 0; i < outPalette.length; i++) {
         const [r, g, b] = hexToRgb(outPalette[i].hex);
+        // A colour left with no stitches at all (for example the ground
+        // colour, once the background has become its own "B" entry) is never
+        // protected: it would show in the key with nothing to stitch.
+        if ((outUsage[String(i)] ?? 0) <= 0) continue;
         if (isPlainWhite(r, g, b, 230) || segmentAdmittedHexes.has(outPalette[i].hex)) bgProtectedFinal.add(i);
       }
       const finalSweep = cullTinyEntries(

@@ -94,11 +94,15 @@ export function areaAverageResize(src: Image, rw: number, rh: number): Image {
   const rxBound = symmetricResizeBounds(rw, sw);
   const ryBound = symmetricResizeBounds(rh, sh);
   for (let oy = 0; oy < rh; oy++) {
-    const sy0 = ryBound[oy];
-    const sy1 = Math.max(sy0 + 1, ryBound[oy + 1]);
+    // Clamped so that when the chart has more stitches than the picture has
+    // pixels (enlarging), every box still holds at least one real pixel --
+    // unclamped, the last row/column pointed one pixel past the edge and the
+    // whole chart failed.
+    const sy0 = Math.min(ryBound[oy], sh - 1);
+    const sy1 = Math.min(sh, Math.max(sy0 + 1, ryBound[oy + 1]));
     for (let ox = 0; ox < rw; ox++) {
-      const sx0 = rxBound[ox];
-      const sx1 = Math.max(sx0 + 1, rxBound[ox + 1]);
+      const sx0 = Math.min(rxBound[ox], sw - 1);
+      const sx1 = Math.min(sw, Math.max(sx0 + 1, rxBound[ox + 1]));
       const boxW = sx1 - sx0;
       const boxH = sy1 - sy0;
       const n = boxW * boxH;
