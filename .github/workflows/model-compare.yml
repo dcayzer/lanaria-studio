@@ -1,0 +1,31 @@
+# Temporary: fetches a one-off side-by-side of two image models.
+name: Model compare
+on:
+  push:
+    branches: [model-compare]
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          mkdir out
+          for i in 0 1 2 3 4 5 6 7 8 9; do
+            curl -fsS --max-time 140 -X POST \
+              "https://xursfpypryhdfuyshpve.supabase.co/functions/v1/model-compare?i=$i" \
+              -H "apikey: sb_publishable_DV3Ogvm9V-pRvTuI87sajQ_JOguX-J4" -o out/$i.json || echo "failed $i"
+            python3 - "$i" <<'PY'
+          import json, base64, sys
+          i = sys.argv[1]
+          d = json.load(open(f"out/{i}.json"))
+          for k in ("k9b", "k4b"):
+              if d.get(k):
+                  open(f"out/{i}-{k}.img", "wb").write(base64.b64decode(d[k]))
+          d.pop("k9b"); d.pop("k4b")
+          json.dump(d, open(f"out/{i}.json", "w"))
+          print(i, d["words"], d["err"])
+          PY
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: compare
+          path: out
