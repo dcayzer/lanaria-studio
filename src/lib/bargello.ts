@@ -113,15 +113,19 @@ export const BARGELLO_PATTERNS: BargelloPattern[] = [
     rows: [6],
   },
   {
-    id: "jacobean-spires",
-    name: "Jacobean Spires",
-    aka: ["Long and short Florentine"],
+    id: "gothic-towers",
+    name: "Gothic Towers",
+    aka: ["Spires", "Cathedral flame"],
     about:
-      "Tall spires with shoulders. Rows of long stitches over 6 threads alternate with short stitches over 2, in steps of 1; start with the short outline row.",
+      "Tall, pointed towers with a small pinnacle between each. Upright stitches over 4 threads climbing steeply in steps of 3 to a sharp point, easing to steps of 1 and 2 at the base. Shade from dark at the base to light at the peak.",
     shades: 6,
     kind: "line",
-    tops: fromMoves([...up(4, 1, 3), ...up(10, 1), ...down(10, 1), ...down(4, 1, 3)]),
-    rows: [2, 6, 6, 2, 6, 6],
+    tops: fromMoves([
+      [2, -1], [1, -2], [1, -3], [1, -3], [1, -3], [1, -3],
+      [1, 3], [1, 3], [1, 3], [1, 3], [1, 2], [2, 1],
+      [1, -3], [1, -3], [1, 3], [1, 3],
+    ]),
+    rows: [4],
   },
   {
     id: "diamond-lattice",
