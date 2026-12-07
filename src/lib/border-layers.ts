@@ -491,3 +491,45 @@ export function letterAreaInsideBorder(
     blocked, gridW: gw,
   };
 }
+
+
+/** Stitches inside a border, up to its inner edge: 1 = inside, 0 = the
+ *  border itself or outside it. Each side's edge follows the border's own
+ *  depth row by row (the deepest point within `reach` rows either side), so
+ *  the fill meets the motifs without escaping through the gaps between them,
+ *  and never goes further out than the shallowest part of that side. Null
+ *  when there is no usable inside. */
+export function insideBorderMask(cells: string[][], sentinel: string, reach = 3): Uint8Array | null {
+  const h = cells.length, w = cells[0]?.length ?? 0;
+  const area = letterAreaInsideBorder(cells, sentinel, 0);
+  if (!area) return null;
+  const isB = (x: number, y: number) => cells[y][x] !== sentinel;
+  // Depth of one side at each position along it, counting only border
+  // stitches no deeper than the clear rectangle's edge (so the far corners'
+  // perpendicular bands don't count).
+  const profile = (len: number, limit: number, at: (along: number, depth: number) => boolean) => {
+    const raw = new Array<number>(len).fill(0);
+    for (let i = 0; i < len; i++)
+      for (let d = limit - 1; d >= 0; d--)
+        if (at(i, d)) {
+          raw[i] = d + 1;
+          break;
+        }
+    const positive = raw.filter((v) => v > 0);
+    const floor = positive.length ? Math.min(...positive) : limit;
+    return raw.map((_, i) => {
+      let m = 0;
+      for (let j = Math.max(0, i - reach); j <= Math.min(len - 1, i + reach); j++) m = Math.max(m, raw[j]);
+      return Math.min(limit, Math.max(m, floor));
+    });
+  };
+  const L = profile(h, area.x, (y, d) => isB(d, y));
+  const R = profile(h, w - area.x - area.w, (y, d) => isB(w - 1 - d, y));
+  const T = profile(w, area.y, (x, d) => isB(x, d));
+  const B = profile(w, h - area.y - area.h, (x, d) => isB(x, h - 1 - d));
+  const mask = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++)
+      if (x >= L[y] && x < w - R[y] && y >= T[x] && y < h - B[x] && !isB(x, y)) mask[y * w + x] = 1;
+  return mask;
+}

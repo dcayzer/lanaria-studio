@@ -52,7 +52,7 @@ import { applyLayerEdits } from "@/lib/merge-manual-edit-attributed";
 import { textToLayer, monogramToLayer, previewGrid, measureTextOnCanvas, letterFit, type LetterArea } from "@/lib/glyph-layers";
 import { HAND_FONTS, type HandFont } from "@/data/hand-charted-fonts";
 
-import { borderToLayer, borderInsets, letterAreaInsideBorder } from "@/lib/border-layers";
+import { borderToLayer, borderInsets, letterAreaInsideBorder, insideBorderMask } from "@/lib/border-layers";
 import { detectInputType, type InputType, type DetectionResult } from "@/lib/input-type-detect";
 import {
   CANVAS_SHAPES, BRICK_BLURB,
@@ -1837,6 +1837,20 @@ function Index() {
   // this one means "this layer doesn't touch this cell", not "outside the
   // finished shape" -- the two concerns are unrelated and must never collide.
   const LAYER_SENTINEL = "__LAYER_TRANSPARENT__";
+  // Stitches inside the border, for the Background tool's "Inside the border
+  // only": up to the border's inner edge, not leaking out between border
+  // motifs. Rectangles only.
+  const chartInsideBorder = useMemo(() => {
+    const w = chartData?.width ?? 0, h = chartData?.height ?? 0;
+    if (!w || !h || borderStyle === "none" || canvasShape !== "rectangle" || !palette.length) return null;
+    const layer = borderToLayer(
+      "inside-border",
+      { style: borderStyle, colors: (borderColors[borderStyle] ?? []).map((c) => c ?? "#3B4F35") },
+      w, h, palette, LAYER_SENTINEL,
+    );
+    return layer ? insideBorderMask(layer.cells as string[][], LAYER_SENTINEL) : null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chartData?.width, chartData?.height, borderStyle, borderColors[borderStyle], canvasShape, palette]);
   const chartBaseRef = useRef<ChartData | null>(null);
   // The exact Layer[] that produced lastCompositeRef. Edit attribution must
   // run against THESE, not freshly-rebuilt layers -- a rebuild would already
@@ -4410,6 +4424,7 @@ function Index() {
                   onMotifResize={resizePlacedMotif}
 
                   onAddMotifFromLibrary={handleOpenMotifLibrary}
+                  insideBorder={chartInsideBorder}
                 />
 
               )}

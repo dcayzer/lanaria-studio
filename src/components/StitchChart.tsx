@@ -210,7 +210,11 @@ export function StitchChart({
   onAddMotifFromLibrary,
   progressOnly,
   progressSaveState,
+  insideBorder,
 }: {
+  /** 1 for each stitch inside the border (not part of it, not in the band
+   *  it runs along), for the Background tool's "Inside the border only". */
+  insideBorder?: Uint8Array | null;
   chart: ChartData;
   palette?: ThreadColor[];
   onChange?: (chart: ChartData) => void;
@@ -545,6 +549,10 @@ export function StitchChart({
   // Background tool: tap selects a whole area of one colour; "stitches" lets a
   // drag pick individual stitches.
   const [bgSelectBy, setBgSelectBy] = useState<"area" | "stitch">("area");
+  const [bgInsideOnly, setBgInsideOnly] = useState(true);
+  const bgMask =
+    bgInsideOnly && insideBorder && insideBorder.length === chart.width * chart.height ? insideBorder : null;
+  const bgAllowed = (i: number) => !bgMask || bgMask[i] === 1;
   // Background fill settings
   const [fillType, setFillType] = useState<"solid" | "stripes" | "bargello" | "gingham">("solid");
   const [solidColor, setSolidColor] = useState<ThreadColor | null>(null);
@@ -2284,7 +2292,7 @@ export function StitchChart({
           (seed / chart.width) | 0,
           notStitchableBg >= 0 ? { sentinel: notStitchableBg } : {},
         ))
-          area.add(i);
+          if (bgAllowed(i)) area.add(i);
       }
       const add = !selection.has(cell.idx);
       setSelection((prev) => {
@@ -2300,6 +2308,7 @@ export function StitchChart({
     if (mode === "background") {
       const add = !selection.has(cell.idx);
       bgDragRef.current = { add, active: true };
+      if (!bgAllowed(cell.idx)) return;
       setSelection((prev) => {
         const next = new Set(prev);
         if (add) next.add(cell.idx);
@@ -2579,6 +2588,7 @@ export function StitchChart({
     }
 
     if (mode === "background" && bgDragRef.current.active) {
+      if (!bgAllowed(cell.idx)) return;
       setSelection((prev) => {
         const had = prev.has(cell.idx);
         if (bgDragRef.current.add ? had : !had) return prev;
@@ -2842,7 +2852,9 @@ export function StitchChart({
   const selectLikelyBackground = () => {
     const skip = chart.palette.findIndex((p) => p.id === NOT_STITCHABLE);
     setSelection(
-      new Set(suggestBackgroundCells(pixels, chart.width, chart.height, chart.palette, skip >= 0 ? skip : undefined)),
+      new Set(
+        suggestBackgroundCells(pixels, chart.width, chart.height, chart.palette, skip >= 0 ? skip : undefined, bgMask),
+      ),
     );
   };
   // Opening the Background tool starts with the background already chosen,
@@ -2865,7 +2877,7 @@ export function StitchChart({
       const next = new Set(prev);
       const allIndexes: number[] = [];
       for (let i = 0; i < pixels.length; i++) {
-        if (pixels[i] === paletteIdx) allIndexes.push(i);
+        if (pixels[i] === paletteIdx && bgAllowed(i)) allIndexes.push(i);
       }
       const allSelected = allIndexes.every((i) => next.has(i));
       if (allSelected) for (const i of allIndexes) next.delete(i);
@@ -4841,6 +4853,21 @@ export function StitchChart({
           >
             Select background
           </button>
+          {insideBorder && (
+            <label className="flex items-center gap-1.5 text-xs">
+              <input
+                type="checkbox"
+                checked={bgInsideOnly}
+                onChange={(e) => {
+                  const on = e.target.checked;
+                  setBgInsideOnly(on);
+                  if (on && insideBorder.length === chart.width * chart.height)
+                    setSelection((prev) => new Set([...prev].filter((i) => insideBorder[i] === 1)));
+                }}
+              />
+              Inside the border only
+            </label>
+          )}
           <span className="text-xs text-muted-foreground">Selected: {selection.size} st</span>
           <button
             type="button"
