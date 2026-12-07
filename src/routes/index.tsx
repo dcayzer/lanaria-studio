@@ -88,6 +88,35 @@ import {
 } from "@/components/ui/select";
 
 
+/**
+ * How many stitches the border takes up from each edge: along the middle row
+ * and column, the last border stitch before the centre.
+ */
+function borderInsets(cells: string[][], sentinel: string) {
+  const h = cells.length,
+    w = cells[0]?.length ?? 0;
+  if (!w || !h) return null;
+  const my = Math.floor(h / 2),
+    mx = Math.floor(w / 2);
+  // A band of rows and columns through the middle, so a gap between motifs
+  // (Flowers' spacer rows) doesn't read as "no border here".
+  const ry = Math.min(16, Math.floor(h / 4)),
+    rx = Math.min(16, Math.floor(w / 4));
+  let left = 0,
+    right = 0,
+    top = 0,
+    bottom = 0;
+  for (let y = my - ry; y <= my + ry; y++) {
+    for (let x = 0; x < mx; x++) if (cells[y][x] !== sentinel) left = Math.max(left, x + 1);
+    for (let x = w - 1; x > mx; x--) if (cells[y][x] !== sentinel) right = Math.max(right, w - x);
+  }
+  for (let x = mx - rx; x <= mx + rx; x++) {
+    for (let y = 0; y < my; y++) if (cells[y][x] !== sentinel) top = Math.max(top, y + 1);
+    for (let y = h - 1; y > my; y--) if (cells[y][x] !== sentinel) bottom = Math.max(bottom, h - y);
+  }
+  return { left, right, top, bottom };
+}
+
 /** Hand-charted borders whose pattern only closes at certain sizes. */
 const CLEAN_SIZE_BORDERS = new Set<string>(["flowers"]);
 
@@ -771,14 +800,39 @@ function Index() {
         console.warn("Could not draw base image", e);
       }
     } else if (opts.baseImageUrl) {
-      // No rect supplied yet (e.g. brand-new image) — cover-fit fallback.
+      // No rect supplied yet (e.g. brand-new image): fit the WHOLE image
+      // inside the canvas (contain), as every preview shows it. This used to
+      // cover-fit, which silently cut off the ends of any image whose shape
+      // differed from the canvas -- a wide helicopter on a square canvas lost
+      // its nose and tail in the chart while the previews showed all of it.
       try {
         const img = await loadImage(opts.baseImageUrl, true);
         const imgAR = img.naturalWidth / img.naturalHeight;
-        let dwN = W, dhN = H;
-        if (imgAR > a) { dhN = H; dwN = dhN * imgAR; }
-        else { dwN = W; dhN = dwN / imgAR; }
-        let dxN = (W - dwN) / 2, dyN = (H - dhN) / 2;
+        // Inside the border, if there is one, so the border doesn't stitch
+        // over the ends of the picture (rectangles; shaped canvases have
+        // their own safe area below).
+        const inner = { x: 0, y: 0, w: W, h: H };
+        if (opts.borderStyle !== "none" && (opts.canvasShape ?? canvasShape) === "rectangle") {
+          const gw = Math.max(1, Math.round(canvasDims.width * meshCount));
+          const gh = Math.max(1, Math.round(canvasDims.height * meshCount));
+          const layer = borderToLayer(
+            "fit-border",
+            { style: opts.borderStyle, colors: opts.borderColors.map((c) => c ?? "#3B4F35") },
+            gw, gh, palette, LAYER_SENTINEL,
+          );
+          const ins = layer ? borderInsets(layer.cells, LAYER_SENTINEL) : null;
+          if (ins && ins.left + ins.right < gw * 0.6 && ins.top + ins.bottom < gh * 0.6) {
+            const gap = 1; // one clear stitch between border and picture
+            inner.x = ((ins.left + gap) / gw) * W;
+            inner.y = ((ins.top + gap) / gh) * H;
+            inner.w = W - ((ins.left + ins.right + 2 * gap) / gw) * W;
+            inner.h = H - ((ins.top + ins.bottom + 2 * gap) / gh) * H;
+          }
+        }
+        let dwN = inner.w, dhN = inner.h;
+        if (imgAR > inner.w / inner.h) { dwN = inner.w; dhN = dwN / imgAR; }
+        else { dhN = inner.h; dwN = dhN * imgAR; }
+        let dxN = inner.x + (inner.w - dwN) / 2, dyN = inner.y + (inner.h - dhN) / 2;
         if (opts.shapeSafeRect) {
           const scan = await detectSubject(opts.baseImageUrl);
           const fitted = applyBBoxFit(dxN / W, dyN / H, dwN / W, dhN / H, scan, opts.shapeSafeRect, ovalRadii);
