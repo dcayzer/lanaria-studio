@@ -2524,6 +2524,7 @@ function Index() {
     setIsCharting(true);
     setChartError(null);
     setChartData(null);
+    let stage = "sending the picture to the chart engine";
     try {
       const fallbackBorderColor = "#3B4F35";
       // Build the EXACT image (cropped, tuned, at canvas aspect) the live
@@ -2569,7 +2570,9 @@ function Index() {
       };
       if (maxColoursTouched) chartPayload.maxColours = Math.min(MAX_COLOURS, Math.max(2, Number(maxColours) || 2));
       const data = await callEdgeFunction<ChartData>("chart", chartPayload);
+      stage = "adding lettering, border and motifs";
       const finalChart = recomposeChart(data, true);
+      stage = "showing the chart";
       chartBaseRef.current = data;
       lastCompositeRef.current = finalChart;
       setChartData(finalChart);
@@ -2584,8 +2587,9 @@ function Index() {
       setMaxColoursTouched(true);
     } catch (err) {
       console.error(err);
+      const detail = err instanceof Error ? err.message : String(err);
       setChartError(
-        "Sorry, we couldn't generate your chart. Please try again in a moment.",
+        `Sorry, we couldn't generate your chart. Please try again in a moment. (Stopped while ${stage}: ${detail})`,
       );
     } finally {
       setIsCharting(false);
