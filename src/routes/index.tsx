@@ -79,6 +79,7 @@ import { serializeProgress, deserializeProgress, reconcileProgress } from "@/lib
 import { gridToSnapshot, snapshotToGrid } from "@/lib/progress-bridge";
 import { listStash, type StashRow } from "@/lib/thread-stash-store";
 import { freshLinks, referenceForSave, storeImage, withFreshThumbnails } from "@/lib/stored-images";
+import { ART_STYLES, isArtStyle, type ArtStyleId } from "@/lib/art-styles";
 
 import {
   Select,
@@ -505,6 +506,9 @@ function Index() {
   const [imageMode, setImageMode] = useState<"generate" | "upload" | "none">("generate");
   const [userText, setUserText] = useState("");
   const [styleId, setStyleId] = useState<string>(STYLE_PRESETS[0].id);
+  const [artStyle, setArtStyle] = useState<ArtStyleId>("classic");
+  // The style the current picture was generated in (the picker may change after).
+  const [imageArtStyle, setImageArtStyle] = useState<ArtStyleId | null>(null);
   // Brick composition: a mode plus independently-generated artwork slots.
   // Replaces the earlier single "scene wrap" prompt, which asked one
   // generation to lay out all five panels and did not comply in practice.
@@ -1065,6 +1069,8 @@ function Index() {
     setImageMode("generate");
     setUserText("");
     setStyleId(STYLE_PRESETS[0].id);
+    setArtStyle("classic");
+    setImageArtStyle(null);
     setGeneratedImageUrl(null);
     setImageRect(null);
     setIsGenerating(false);
@@ -1211,6 +1217,8 @@ function Index() {
       if (d.imageMode !== undefined) setImageMode(d.imageMode);
       if (d.userText !== undefined) setUserText(d.userText);
       if (d.styleId !== undefined) setStyleId(d.styleId);
+      if (isArtStyle(d.artStyle)) setArtStyle(d.artStyle);
+      if (isArtStyle(d.imageArtStyle)) setImageArtStyle(d.imageArtStyle);
       if (d.brickPatternMode !== undefined) setBrickPatternMode(d.brickPatternMode as BrickPatternMode);
       else if (d.brickMode !== undefined) setBrickPatternMode("uniform"); // legacy "sceneWrap"/"allOver" both collapse to uniform
       if (d.brickSlots !== undefined) setBrickSlots(d.brickSlots as Partial<Record<BrickSlotKind, { url: string; repeats: number; contentMode?: BrickSlotContentMode }>>);
@@ -1250,7 +1258,7 @@ function Index() {
           textPos, monogramPos, textAlign, textWrapEnabled, textBoxWidthFrac, placedMotifs,
           borderStyle, borderColors,
           canvasShape, meshCount, finishedWidth, finishedHeight,
-          imageMode, userText, styleId, brickPatternMode, brickSlots, brickSlotPrompts,
+          imageMode, userText, styleId, artStyle, imageArtStyle, brickPatternMode, brickSlots, brickSlotPrompts,
           generatedImageUrl, imageRect,
           isPortrait, orderAcknowledged,
           maxColours, maxColoursTouched, maxColoursAuto, shading,
@@ -1278,7 +1286,7 @@ function Index() {
     textPos, monogramPos, textAlign, textWrapEnabled, textBoxWidthFrac, placedMotifs,
     borderStyle, borderColors,
     canvasShape, meshCount, finishedWidth, finishedHeight,
-    imageMode, userText, styleId, brickPatternMode, brickSlots, brickSlotPrompts,
+    imageMode, userText, styleId, artStyle, imageArtStyle, brickPatternMode, brickSlots, brickSlotPrompts,
     generatedImageUrl, imageRect,
     isPortrait, orderAcknowledged,
     maxColours, maxColoursTouched, maxColoursAuto, shading,
@@ -1345,9 +1353,11 @@ function Index() {
         negativePrompt,
         width: 1024,
         height: 1024,
+        artStyle,
       });
       if (!data?.imageUrl) throw new Error("No image returned");
       setImagesLeft(data.remaining ?? null);
+      setImageArtStyle(artStyle);
       setIsPortrait(false);
       setOrderAcknowledged(false);
       setImageRect(null); // re-fit for new image
@@ -1387,6 +1397,7 @@ function Index() {
         negativePrompt: selectedStyle.negative,
         width: isCenter ? 1536 : 1024,
         height: 1024,
+        artStyle,
       });
       if (!data?.imageUrl) throw new Error("No image returned");
       setImagesLeft(data.remaining ?? null);
@@ -1597,7 +1608,7 @@ function Index() {
       textPos, monogramPos, textAlign, textWrapEnabled, textBoxWidthFrac, placedMotifs,
       borderStyle, borderColors,
       canvasShape, meshCount, finishedWidth, finishedHeight,
-      imageMode, userText, styleId, brickPatternMode, brickSlots, brickSlotPrompts,
+      imageMode, userText, styleId, artStyle, imageArtStyle, brickPatternMode, brickSlots, brickSlotPrompts,
       generatedImageUrl, imageRect,
       isPortrait, orderAcknowledged,
       maxColours, maxColoursTouched, maxColoursAuto, shading,
@@ -1637,6 +1648,8 @@ function Index() {
     if (d.imageMode !== undefined) setImageMode(d.imageMode as "generate" | "upload" | "none");
     if (d.userText !== undefined) setUserText(d.userText as string);
     if (d.styleId !== undefined) setStyleId(d.styleId as string);
+    setArtStyle(isArtStyle(d.artStyle) ? d.artStyle : "classic");
+    setImageArtStyle(isArtStyle(d.imageArtStyle) ? d.imageArtStyle : null);
     if (d.brickPatternMode !== undefined) setBrickPatternMode(d.brickPatternMode as BrickPatternMode);
     else if (d.brickMode !== undefined) setBrickPatternMode("uniform"); // legacy "sceneWrap"/"allOver" both collapse to uniform
     if (d.brickSlots !== undefined) setBrickSlots(d.brickSlots as Partial<Record<BrickSlotKind, { url: string; repeats: number; contentMode?: BrickSlotContentMode }>>);
@@ -2458,7 +2471,7 @@ function Index() {
       const inputType: InputType =
         imageMode === "upload"
           ? (inputTypeOverride ?? detectedInputType?.inputType ?? "generated")
-          : "generated";
+          : imageArtStyle === "realistic" ? "photo" : "generated";
       const chartPayload: Record<string, unknown> = {
         imageUrl: chartImageUrl,
         brand: threadBrand,
@@ -3642,6 +3655,30 @@ function Index() {
                                     ))}
                                   </SelectContent>
                                 </Select>
+                              </div>
+                              <div className="space-y-2">
+                                <Label>Art style</Label>
+                                <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label="Art style">
+                                  {ART_STYLES.map((a) => (
+                                    <button
+                                      key={a.id}
+                                      type="button"
+                                      role="radio"
+                                      aria-checked={artStyle === a.id}
+                                      onClick={() => setArtStyle(a.id)}
+                                      className={`rounded-md border px-2 py-2 text-sm transition-colors ${
+                                        artStyle === a.id
+                                          ? "border-primary bg-primary/10 text-foreground"
+                                          : "border-border bg-card text-muted-foreground hover:bg-secondary"
+                                      }`}
+                                    >
+                                      {a.label}
+                                    </button>
+                                  ))}
+                                </div>
+                                <p className="text-xs text-muted-foreground">
+                                  {ART_STYLES.find((a) => a.id === artStyle)?.hint}
+                                </p>
                               </div>
                               {canvasShape !== "brick" && (
                                 <>

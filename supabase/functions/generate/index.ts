@@ -11,6 +11,7 @@
 //  3. Neither has a negative prompt. Naming unwanted things tends to draw them,
 //     so negativePrompt is accepted but not sent.
 
+import { artStyleText } from "./art-styles.ts";
 import { MESSAGES, release, reserve } from "./limits.ts";
 
 const MAX_PROMPT = 2048;
@@ -68,15 +69,22 @@ function userWords(prompt: string): { words: string; appended: string } {
 
 // Style and subject checks read the user's original words; "rewritten" only
 // changes how the objects are described to the image model.
-function buildPrompt(subject: string, rewritten?: string): string {
+function buildPrompt(subject: string, rewritten?: string, artStyle?: unknown): string {
   let text = subject.trim().replace(/["\u201C\u201D]/g, "");
   const original = userWords(text).words;
-  const period = /\b(antique|heritage|victorian|georgian|engraving|engraved)\b/i.test(text)
+  // A style chosen in the picker wins over words in the description, so
+  // "a Georgian townhouse" describes the building, not how it is drawn.
+  const chosen = artStyleText(artStyle);
+  // Without a chosen style, only words that name a drawing style switch it.
+  // "Georgian" and "Victorian" usually describe the subject, so they no longer do.
+  const period = chosen
+    ? chosen
+    : /\b(antique|heritage|engraving|engraved)\b/i.test(text)
     ? ANTIQUE
     : /\bvintage\b/i.test(text) ? VINTAGE : "";
   const muted = /\b(muted|faded|aged)\b/i.test(text);
   // The app appends modern style words that would override a period look.
-  if (period) text = text.replace(/,\s*(flat painterly style|bold colour)/gi, "");
+  if (period) text = text.replace(/,\s*(flat painterly style|bold colour|limited harmonious palette)/gi, "");
   if (muted) text = text.replace(/,\s*bold colour/gi, "");
   const extras: string[] = [];
   if (text.includes(", single subject") && !PARTIAL.test(original)) extras.push(WHOLE);
@@ -90,7 +98,7 @@ function buildPrompt(subject: string, rewritten?: string): string {
   let first = cut > 0 ? text.slice(0, cut) : text;
   const rest = cut > 0 ? text.slice(cut + 2) : "";
   if (rewritten) first = rewritten;
-  return [SIDE_ASKED.test(original) && SIDE, `${first}.`, ...extras, rest && `${rest}.`, period ? CHARTABLE : STYLE, NO_TEXT]
+  return [SIDE_ASKED.test(original) && SIDE, `${first}.`, ...extras, rest && `${rest}.`, period && !chosen ? CHARTABLE : period ? "" : STYLE, NO_TEXT]
     .filter(Boolean).join(" ").slice(0, MAX_PROMPT);
 }
 
@@ -137,7 +145,7 @@ Deno.serve(async (req) => {
   // Held until an image is delivered; returned to the user if anything fails.
   let held: number | undefined;
   try {
-    const { positivePrompt, width = 1024, height = 1024 } = await req.json();
+    const { positivePrompt, width = 1024, height = 1024, artStyle } = await req.json();
 
     if (!positivePrompt || typeof positivePrompt !== "string") {
       return reply({ error: "positivePrompt is required" }, 400);
@@ -158,7 +166,7 @@ Deno.serve(async (req) => {
     const { words } = userWords(positivePrompt);
     const rewritten = placeObjects(words);
     if (rewritten) console.log("rewritten:", words, "=>", rewritten);
-    const prompt = buildPrompt(positivePrompt, rewritten);
+    const prompt = buildPrompt(positivePrompt, rewritten, artStyle);
     const run = `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/@cf/black-forest-labs/`;
     const auth = { Authorization: `Bearer ${apiToken}` };
 
