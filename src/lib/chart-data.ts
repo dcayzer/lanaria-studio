@@ -54,6 +54,8 @@ export type PlacedMotifView = {
   /** Size control value: 1..10 enlarged, 0/-1/-2 = 1/2, 1/3, 1/4. */
   sizeStep?: number;
   keepBackground?: boolean;
+  /** Lettering or a monogram, shown with the motifs so it can be moved. */
+  lettering?: boolean;
 };
 
 // Bargello patterns live in bargello.ts (upright stitches); re-exported here
