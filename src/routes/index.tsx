@@ -68,6 +68,7 @@ import { shapeMask, applyShapeMask, NOT_STITCHABLE } from "@/lib/canvas-shape-ma
 import { buildBrickSlotPrompt, type BrickPatternMode, type BrickSlotKind, type BrickSlotContentMode } from "@/lib/brick-layout";
 import { drawBrickComposition, type BrickSlotImages } from "@/lib/brick-compose";
 import { chartToCodeGrid, codeGridToChart } from "@/lib/chart-layer-compositor";
+import { liftPicture } from "@/lib/lift-picture";
 import { bakeEditedLettering, editsUnderLettering, letteringCopiedElsewhere } from "@/lib/bake-lettering";
 import { useAuth } from "@/lib/auth-context";
 import { buildChartPdf } from "@/lib/chart-pdf";
@@ -2412,6 +2413,20 @@ function Index() {
   // block), matching how scale already works when flattening.
   // Size steps: 1..10 = that many stitches per motif stitch; 0, -1, -2 =
   // a half, a third and a quarter of the motif's own size.
+  // A motif grows or shrinks about its own centre, so it stays where it was.
+  function resizedAboutCentre(m: PlacedMotif, s: number): PlacedMotif {
+    const scale = s >= 1 ? s : 1, shrink = s >= 1 ? 1 : 2 - s;
+    const turned = (m.rotation ?? 0) === 90 || (m.rotation ?? 0) === 270;
+    const nw = turned ? m.height : m.width, nh = turned ? m.width : m.height;
+    const size = (n: number, sc: number, sh: number) => Math.ceil(n / sh) * sc;
+    const ow = size(nw, m.scale, m.shrink ?? 1), oh = size(nh, m.scale, m.shrink ?? 1);
+    const w = size(nw, scale, shrink), h = size(nh, scale, shrink);
+    return {
+      ...m, scale, shrink,
+      offset: { x: Math.round(m.offset.x + (ow - w) / 2), y: Math.round(m.offset.y + (oh - h) / 2) },
+    };
+  }
+
   function resizePlacedMotif(instanceId: string, step: number) {
     const s = Math.max(-2, Math.min(10, Math.round(step)));
     if (instanceId === "text" || instanceId === "mono") {
@@ -2436,7 +2451,7 @@ function Index() {
     }
     recomposePlacedMotifs(
       placedMotifs.map((m) =>
-        m.instanceId === instanceId ? { ...m, scale: s >= 1 ? s : 1, shrink: s >= 1 ? 1 : 2 - s } : m,
+        m.instanceId === instanceId ? resizedAboutCentre(m, s) : m,
       ),
     );
   }
@@ -2741,9 +2756,37 @@ function Index() {
         geometric: geometricDesign,
       };
       if (maxColoursTouched) chartPayload.maxColours = Math.min(MAX_COLOURS, Math.max(2, Number(maxColours) || 2));
-      const data = await callChartEngine(chartPayload);
+      const charted = await callChartEngine(chartPayload);
       stage = "adding lettering, border and motifs";
-      const finalChart = recomposeChart(data, true);
+      // The picture becomes its own motif so it can be moved and resized
+      // without picking up the background around it (lift-picture.ts).
+      let data = charted;
+      let motifsNow = placedMotifs.filter((m) => !m.instanceId.startsWith("picture-"));
+      {
+        const lifted = liftPicture(chartToCodeGrid(charted), LAYER_SENTINEL, new Set([NOT_STITCHABLE]));
+        if (lifted) {
+          const byCode = new Map(charted.palette.map((p) => [p.id, p]));
+          data = codeGridToChart(lifted.base, (code) => byCode.get(code));
+          // Keep every thread in the base's key: the picture's own threads
+          // are drawn back from it when the layers are put together.
+          const have = new Set(data.palette.map((p) => p.id));
+          data = { ...data, palette: [...data.palette, ...charted.palette.filter((p) => !have.has(p.id))] };
+          const picture: PlacedMotif = {
+            instanceId: `picture-${Date.now()}`,
+            name: "Picture",
+            cells: lifted.cells,
+            width: lifted.width,
+            height: lifted.height,
+            offset: lifted.offset,
+            scale: 1,
+            rotation: 0,
+            keepBackground: true,
+          };
+          motifsNow = [picture, ...motifsNow];
+        }
+        setPlacedMotifs(motifsNow);
+      }
+      const finalChart = recomposeChart(data, true, motifsNow);
       stage = "showing the chart";
       chartBaseRef.current = data;
       lastCompositeRef.current = finalChart;
