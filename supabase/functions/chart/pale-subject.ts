@@ -27,23 +27,33 @@ export function keepPaleSubject(
   // Background colour: the artwork under the background thread's stitches.
   // The image's own edge may be a plain margin added round the picture, so
   // pixels near that colour also count as outside.
-  // One reference colour per background thread.
-  const sums = new Map<number, number[]>();
+  // One reference colour per background thread: the commonest shade among
+  // its pixels (a flat backdrop dominates), not the average, which would be
+  // pulled towards any subject that wrongly shares the thread.
+  const hist = new Map<number, Map<number, number>>();
   for (let y = 0; y < srcH; y += 2) for (let x = 0; x < srcW; x += 2) {
     const gx = Math.floor(x * rw / srcW) + ox, gy = Math.floor(y * rh / srcH) + oy;
     if (gx < 0 || gy < 0 || gx >= gridW || gy >= gridH) continue;
     const t = grid[gy * gridW + gx];
     if (!bgSet.has(t)) continue;
     const i = y * srcW + x;
-    const a = sums.get(t) ?? [0, 0, 0, 0];
-    a[0] += src[i * 3]; a[1] += src[i * 3 + 1]; a[2] += src[i * 3 + 2]; a[3]++;
-    sums.set(t, a);
+    const key = ((src[i * 3] >> 1) << 14) | ((src[i * 3 + 1] >> 1) << 7) | (src[i * 3 + 2] >> 1);
+    let h = hist.get(t);
+    if (!h) { h = new Map(); hist.set(t, h); }
+    h.set(key, (h.get(key) ?? 0) + 1);
   }
-  if (!sums.size) return { components: 0, cells: 0 };
-  const refs = [...sums.values()].map((a) => [a[0] / a[3], a[1] / a[3], a[2] / a[3]]);
+  if (!hist.size) return { components: 0, cells: 0 };
+  const refs = [...hist.values()].map((h) => {
+    let best = 0, n = 0;
+    for (const [k, c] of h) if (c > n) { n = c; best = k; }
+    return [((best >> 14) & 127) * 2 + 1, ((best >> 7) & 127) * 2 + 1, (best & 127) * 2 + 1];
+  });
   // The backdrop proper is the darker (more coloured) reference; a white
   // margin is lighter.
   const bg = refs.reduce((p, q) => (p[0] + p[1] + p[2] <= q[0] + q[1] + q[2] ? p : q));
+  // Only pale backdrops (ivory, cream, white) can swallow a pale subject;
+  // on a coloured background (a gold label) this is left alone.
+  if (Math.min(bg[0], bg[1], bg[2]) < 200) return { components: 0, cells: 0 };
   const edge: number[][] = [[], [], []];
   const take = (i: number) => { for (let k = 0; k < 3; k++) edge[k].push(src[i * 3 + k]); };
   for (let x = 0; x < srcW; x++) { take(x); take((srcH - 1) * srcW + x); }
@@ -61,6 +71,16 @@ export function keepPaleSubject(
       o = Math.max(Math.abs(src[i * 3] - r[0]), Math.abs(src[i * 3 + 1] - r[1]), Math.abs(src[i * 3 + 2] - r[2])) <= NEAR_BG;
     }
     if (o) outside[i] = 1;
+  }
+  // Drawn outlines often have small gaps (a faint or broken line), which let
+  // the outside leak into the subject. Close gaps up to about three stitches
+  // wide (dilate the lines, then erode them back) before tracing the outside.
+  {
+    const r = Math.max(2, Math.round(1.5 * Math.max(srcW / rw, srcH / rh)));
+    const line = new Uint8Array(n);
+    for (let i = 0; i < n; i++) line[i] = outside[i] ? 0 : 1;
+    const closed = erodeSquare(dilateSquare(line, srcW, srcH, r), srcW, srcH, r);
+    for (let i = 0; i < n; i++) if (closed[i] && !line[i]) outside[i] = 0;
   }
   // Flood from the edges through background-pale pixels.
   const reached = new Uint8Array(n);
@@ -117,13 +137,14 @@ export function keepPaleSubject(
       if (!bgSet.has(grid[cell])) continue;
       const i = y * srcW + x;
       vAll[cell]++;
-      if (!reached[i]) { vIn[cell]++; vR[cell] += src[i * 3]; vG[cell] += src[i * 3 + 1]; vB[cell] += src[i * 3 + 2]; }
+      if (near[i] && !reached[i]) { vIn[cell]++; vR[cell] += src[i * 3]; vG[cell] += src[i * 3 + 1]; vB[cell] += src[i * 3 + 2]; }
     }
   }
   let cells = 0;
   const cache = new Map<number, number>();
   for (let cell = 0; cell < G; cell++) {
-    if (!vAll[cell] || vIn[cell] < vAll[cell] * 0.6) continue;
+    if (!vAll[cell]) continue;
+    if (vIn[cell] < vAll[cell] * 0.6) continue;
     const rgb: Rgb = [vR[cell] / vIn[cell], vG[cell] / vIn[cell], vB[cell] / vIn[cell]];
     const key = ((rgb[0] >> 3) << 10) | ((rgb[1] >> 3) << 5) | (rgb[2] >> 3);
     let t = cache.get(key);
@@ -133,4 +154,32 @@ export function keepPaleSubject(
     cells++;
   }
   return { components, cells };
+}
+
+// Square dilation/erosion by radius r, separable and linear in the image size.
+function dilateSquare(src: Uint8Array, w: number, h: number, r: number): Uint8Array {
+  return runPass(runPass(src, w, h, r, true, 1), w, h, r, false, 1);
+}
+function erodeSquare(src: Uint8Array, w: number, h: number, r: number): Uint8Array {
+  return runPass(runPass(src, w, h, r, true, 0), w, h, r, false, 0);
+}
+/** keep=1: a pixel is set if any within r is set; keep=0: only if all are. */
+function runPass(src: Uint8Array, w: number, h: number, r: number, horizontal: boolean, keep: 0 | 1): Uint8Array {
+  const out = new Uint8Array(src.length);
+  const lines = horizontal ? h : w, len = horizontal ? w : h;
+  const at = (l: number, k: number) => (horizontal ? l * w + k : k * w + l);
+  for (let l = 0; l < lines; l++) {
+    // count of set pixels in the window [k-r, k+r], clipped to the line
+    let count = 0;
+    for (let k = 0; k <= Math.min(r, len - 1); k++) count += src[at(l, k)];
+    for (let k = 0; k < len; k++) {
+      const lo = Math.max(0, k - r), hi = Math.min(len - 1, k + r);
+      const size = hi - lo + 1;
+      out[at(l, k)] = keep ? (count > 0 ? 1 : 0) : (count === size ? 1 : 0);
+      const add = k + r + 1, drop = k - r;
+      if (add < len) count += src[at(l, add)];
+      if (drop >= 0) count -= src[at(l, drop)];
+    }
+  }
+  return out;
 }

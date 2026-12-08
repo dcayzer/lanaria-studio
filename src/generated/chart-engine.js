@@ -11347,23 +11347,32 @@ var NEAR_BG = 16;
 var DISTINCT = 5;
 function keepPaleSubject(src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy, bgSet, threadFor) {
   const n = srcW * srcH;
-  const sums = /* @__PURE__ */ new Map();
+  const hist = /* @__PURE__ */ new Map();
   for (let y = 0; y < srcH; y += 2) for (let x = 0; x < srcW; x += 2) {
     const gx = Math.floor(x * rw / srcW) + ox, gy = Math.floor(y * rh / srcH) + oy;
     if (gx < 0 || gy < 0 || gx >= gridW || gy >= gridH) continue;
     const t = grid[gy * gridW + gx];
     if (!bgSet.has(t)) continue;
     const i = y * srcW + x;
-    const a = sums.get(t) ?? [0, 0, 0, 0];
-    a[0] += src[i * 3];
-    a[1] += src[i * 3 + 1];
-    a[2] += src[i * 3 + 2];
-    a[3]++;
-    sums.set(t, a);
+    const key = src[i * 3] >> 1 << 14 | src[i * 3 + 1] >> 1 << 7 | src[i * 3 + 2] >> 1;
+    let h2 = hist.get(t);
+    if (!h2) {
+      h2 = /* @__PURE__ */ new Map();
+      hist.set(t, h2);
+    }
+    h2.set(key, (h2.get(key) ?? 0) + 1);
   }
-  if (!sums.size) return { components: 0, cells: 0 };
-  const refs = [...sums.values()].map((a) => [a[0] / a[3], a[1] / a[3], a[2] / a[3]]);
+  if (!hist.size) return { components: 0, cells: 0 };
+  const refs = [...hist.values()].map((h2) => {
+    let best = 0, n2 = 0;
+    for (const [k, c] of h2) if (c > n2) {
+      n2 = c;
+      best = k;
+    }
+    return [(best >> 14 & 127) * 2 + 1, (best >> 7 & 127) * 2 + 1, (best & 127) * 2 + 1];
+  });
   const bg = refs.reduce((p, q) => p[0] + p[1] + p[2] <= q[0] + q[1] + q[2] ? p : q);
+  if (Math.min(bg[0], bg[1], bg[2]) < 200) return { components: 0, cells: 0 };
   const edge = [[], [], []];
   const take = (i) => {
     for (let k = 0; k < 3; k++) edge[k].push(src[i * 3 + k]);
@@ -11392,6 +11401,13 @@ function keepPaleSubject(src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy, bg
       o = Math.max(Math.abs(src[i * 3] - r[0]), Math.abs(src[i * 3 + 1] - r[1]), Math.abs(src[i * 3 + 2] - r[2])) <= NEAR_BG;
     }
     if (o) outside[i] = 1;
+  }
+  {
+    const r = Math.max(2, Math.round(1.5 * Math.max(srcW / rw, srcH / rh)));
+    const line = new Uint8Array(n);
+    for (let i = 0; i < n; i++) line[i] = outside[i] ? 0 : 1;
+    const closed = erodeSquare(dilateSquare(line, srcW, srcH, r), srcW, srcH, r);
+    for (let i = 0; i < n; i++) if (closed[i] && !line[i]) outside[i] = 0;
   }
   const reached = new Uint8Array(n);
   const stack = [];
@@ -11485,7 +11501,7 @@ function keepPaleSubject(src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy, bg
       if (!bgSet.has(grid[cell])) continue;
       const i = y * srcW + x;
       vAll[cell]++;
-      if (!reached[i]) {
+      if (near[i] && !reached[i]) {
         vIn[cell]++;
         vR[cell] += src[i * 3];
         vG[cell] += src[i * 3 + 1];
@@ -11496,7 +11512,8 @@ function keepPaleSubject(src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy, bg
   let cells = 0;
   const cache = /* @__PURE__ */ new Map();
   for (let cell = 0; cell < G; cell++) {
-    if (!vAll[cell] || vIn[cell] < vAll[cell] * 0.6) continue;
+    if (!vAll[cell]) continue;
+    if (vIn[cell] < vAll[cell] * 0.6) continue;
     const rgb3 = [vR[cell] / vIn[cell], vG[cell] / vIn[cell], vB[cell] / vIn[cell]];
     const key = rgb3[0] >> 3 << 10 | rgb3[1] >> 3 << 5 | rgb3[2] >> 3;
     let t = cache.get(key);
@@ -11509,6 +11526,30 @@ function keepPaleSubject(src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy, bg
     cells++;
   }
   return { components, cells };
+}
+function dilateSquare(src, w2, h2, r) {
+  return runPass(runPass(src, w2, h2, r, true, 1), w2, h2, r, false, 1);
+}
+function erodeSquare(src, w2, h2, r) {
+  return runPass(runPass(src, w2, h2, r, true, 0), w2, h2, r, false, 0);
+}
+function runPass(src, w2, h2, r, horizontal, keep) {
+  const out = new Uint8Array(src.length);
+  const lines = horizontal ? h2 : w2, len = horizontal ? w2 : h2;
+  const at = (l, k) => horizontal ? l * w2 + k : k * w2 + l;
+  for (let l = 0; l < lines; l++) {
+    let count = 0;
+    for (let k = 0; k <= Math.min(r, len - 1); k++) count += src[at(l, k)];
+    for (let k = 0; k < len; k++) {
+      const lo = Math.max(0, k - r), hi = Math.min(len - 1, k + r);
+      const size = hi - lo + 1;
+      out[at(l, k)] = keep ? count > 0 ? 1 : 0 : count === size ? 1 : 0;
+      const add = k + r + 1, drop = k - r;
+      if (add < len) count += src[at(l, add)];
+      if (drop >= 0) count -= src[at(l, drop)];
+    }
+  }
+  return out;
 }
 
 // ../../supabase/functions/chart/background.ts
@@ -15856,8 +15897,9 @@ Deno.serve(async (req) => {
                 near = i;
               }
             });
-            if (near >= 0 && (nearD <= 22 || paleAdded >= 2)) return near;
+            if (near >= 0 && (nearD <= 8 || paleAdded >= 2)) return near;
             paleAdded++;
+            console.log("pale thread added for", JSON.stringify(rgb3.map(Math.round)), "nearest existing", near, nearD.toFixed(1));
             const palIdx = nearestPaletteIndex(rgb3, palRgb, exclude);
             const existing = oldToNew.get(palIdx);
             if (existing !== void 0) return existing;
