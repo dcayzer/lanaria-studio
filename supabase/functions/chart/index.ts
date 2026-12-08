@@ -361,12 +361,6 @@ Deno.serve(async (req) => {
   // Diagnostics only: clear any values left over from a previous request that
   // shared this warm isolate. Never affects charting.
   resetChartDiag();
-  // Each chart has 2 seconds of processing. Optional refinements are skipped
-  // when the budget is running short, so a chart always comes back.
-  const started = Date.now();
-  const elapsed = () => Date.now() - started;
-  const skipped: string[] = [];
-  const room = (name: string, by: number) => { if (elapsed() <= by) return true; skipped.push(name); return false; };
   try {
     const body = await req.json();
     const {
@@ -786,8 +780,7 @@ Deno.serve(async (req) => {
     // photographs have no glazing bars / frames / pith lines to detect, and
     // running the detector on photographic gradients produces false-positive
     // segments (technical plan §5.3).
-    console.log("time before line detection ms:", elapsed());
-    const lineSegments = inputType === "photo" || !room("line detection", 1150)
+    const lineSegments = inputType === "photo"
       ? []
       : detectLineSegments(srcPixelRgb, srcW, srcH, thinLineMap, gridW, gridH, rw, rh, ox, oy);
     if (inputType === "photo") console.log("photo mode: structural detection disabled");
@@ -2364,7 +2357,7 @@ Deno.serve(async (req) => {
             for (let c = 0; c < 3; c++) full[to + c] = Math.round(img.bitmap[from + c] * alpha + 255 * (1 - alpha));
           }
         }
-        const lettering = !room("small lettering", 1550) ? null : redrawSmallLettering(full, lw, lh, remapped, gridW, gridH, outPalette, outUsage);
+        const lettering = redrawSmallLettering(full, lw, lh, remapped, gridW, gridH, outPalette, outUsage);
         console.log("lettering redrawn:", JSON.stringify(lettering));
       }
     }
@@ -2421,7 +2414,7 @@ Deno.serve(async (req) => {
       }
       const bgIds = new Set([...bgSet].map((v) => outPalette[v]?.id));
       // Photos have no drawn outlines to tell subject from backdrop.
-      if (inputType !== "photo" && room("pale subject", 1700) && bgIndex >= 0 && !bgIds.has("NOT_STITCHABLE") && !bgIds.has("__NOT_STITCHABLE__")) {
+      if (inputType !== "photo" && bgIndex >= 0 && !bgIds.has("NOT_STITCHABLE") && !bgIds.has("__NOT_STITCHABLE__")) {
         const exclude = new Set<number>();
         palette.forEach((p, i) => { if (bgIds.has(p.id)) exclude.add(i); });
         let paleAdded = 0;
@@ -2559,7 +2552,6 @@ Deno.serve(async (req) => {
     // shading already applied above via posterisation + effectiveMaxColours.
 
 
-    console.log("chart ms:", elapsed(), "skipped:", JSON.stringify(skipped));
     return new Response(
       JSON.stringify({
         width: gridW,
