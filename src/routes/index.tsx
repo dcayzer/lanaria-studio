@@ -1,3 +1,4 @@
+import { LanariaMonogram } from "@/components/LanariaMonogram";
 import { LanariaWordmark } from "@/components/LanariaWordmark";
 import { findHandBorder } from "@/data/hand-charted-borders";
 import { borderFitAdvice, type CanvasOption } from "@/lib/border-fit";
@@ -4810,8 +4811,9 @@ function Index() {
       </main>
 
       <OrnamentFrame>
-        <div className="py-8 text-center text-xs uppercase tracking-[0.25em]" style={{ color: IVORY, fontFamily: "'IM Fell DW Pica SC', serif" }}>
-          LANARIA STUDIO · DESIGN. PRINT. CREATE.
+        <div className="mx-auto flex max-w-6xl flex-col items-start gap-1 px-2 py-1 sm:px-8" style={{ color: IVORY }}>
+          <LanariaMonogram color={IVORY} className="h-auto w-20 sm:w-24" />
+          <span className="text-xs tracking-[0.15em]">EST. 2026</span>
         </div>
       </OrnamentFrame>
 
