@@ -5264,6 +5264,63 @@ export function StitchChart({
         <div className={stitching ? "flex min-h-0 min-w-0 flex-1 flex-col" : "min-w-0 flex-1"}>
           {/* Window onto the chart: it scrolls over a spacer the chart's full
           size, and the canvas on top draws whatever is in view. */}
+          {/* Always within reach while working: undo, redo, zoom, fit. */}
+          <div className="mb-1 flex justify-end gap-1 rounded-md bg-background p-1">
+            {canEdit && (
+              <>
+                <button
+                  type="button"
+                  onClick={undo}
+                  disabled={past.length === 0}
+                  aria-label="Undo"
+                  className="rounded p-2 disabled:opacity-40"
+                >
+                  <Undo2 size={16} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  onClick={redo}
+                  disabled={future.length === 0}
+                  aria-label="Redo"
+                  className="rounded p-2 disabled:opacity-40"
+                >
+                  <Redo2 size={16} aria-hidden="true" />
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={() => zoomAt(zoom / 1.4)}
+              aria-label="Zoom out"
+              className="rounded p-2"
+            >
+              <ZoomOut size={16} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={() => zoomAt(zoom * 1.4)}
+              aria-label="Zoom in"
+              className="rounded p-2"
+            >
+              <ZoomIn size={16} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={fitToWindow}
+              aria-label="Fit chart to window"
+              className="rounded px-2 text-xs font-medium"
+            >
+              Fit
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowGuide(true)}
+              aria-label="How to use the chart"
+              className="rounded px-2 text-xs font-medium"
+            >
+              ?
+            </button>
+          </div>
           <div
             ref={chartWindowRef}
             className="relative overflow-hidden rounded-md border border-border bg-white"
@@ -5300,63 +5357,6 @@ export function StitchChart({
             {stitching && (
               <canvas ref={rulerRef} className="pointer-events-none absolute left-0 top-0" />
             )}
-            {/* Always within reach while working: undo, redo, zoom, fit. */}
-            <div className="absolute right-2 top-2 flex gap-1 rounded-md bg-background/85 p-1 shadow-sm backdrop-blur">
-              {canEdit && (
-                <>
-                  <button
-                    type="button"
-                    onClick={undo}
-                    disabled={past.length === 0}
-                    aria-label="Undo"
-                    className="rounded p-2 disabled:opacity-40"
-                  >
-                    <Undo2 size={16} aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={redo}
-                    disabled={future.length === 0}
-                    aria-label="Redo"
-                    className="rounded p-2 disabled:opacity-40"
-                  >
-                    <Redo2 size={16} aria-hidden="true" />
-                  </button>
-                </>
-              )}
-              <button
-                type="button"
-                onClick={() => zoomAt(zoom / 1.4)}
-                aria-label="Zoom out"
-                className="rounded p-2"
-              >
-                <ZoomOut size={16} aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                onClick={() => zoomAt(zoom * 1.4)}
-                aria-label="Zoom in"
-                className="rounded p-2"
-              >
-                <ZoomIn size={16} aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                onClick={fitToWindow}
-                aria-label="Fit chart to window"
-                className="rounded px-2 text-xs font-medium"
-              >
-                Fit
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowGuide(true)}
-                aria-label="How to use the chart"
-                className="rounded px-2 text-xs font-medium"
-              >
-                ?
-              </button>
-            </div>
             {showGuide && !stitching && (
               <div
                 className="absolute inset-x-3 bottom-3 rounded-md border border-border bg-background/95 p-3 text-xs shadow-lg backdrop-blur"
