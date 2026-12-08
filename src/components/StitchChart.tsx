@@ -2930,7 +2930,7 @@ export function StitchChart({
   const fillKey = JSON.stringify([
     fillType, bargelloPatternId, bargelloColors.map((c) => c?.code ?? null),
     stripeColors.map((c) => c?.code ?? null), ginghamColors.map((c) => c?.code ?? null),
-    solidColor?.code ?? null,
+    solidColor?.code ?? null, stripeWidth, stripeOrientation, ginghamBlockSize,
   ]);
   useEffect(() => {
     const last = lastFillRef.current;
