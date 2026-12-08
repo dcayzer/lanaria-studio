@@ -24,7 +24,7 @@ export const Route = createFileRoute("/about")({
 function AboutPage() {
   return (
     <div className="min-h-screen bg-background text-foreground">
-      <header className="border-b border-border bg-[#3d5a2a] text-[#f2e9d4]">
+      <header className="border-b border-border bg-[#6B1E2E] text-[#F4EFE0]">
         <div className="mx-auto flex max-w-6xl items-center justify-between px-6 py-6">
           <h1
             className="text-3xl tracking-tight font-black"

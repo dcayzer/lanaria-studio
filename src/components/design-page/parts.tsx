@@ -2,7 +2,7 @@
 // the colour picker, section headings and the decorative frame (moved out of
 // routes/index.tsx unchanged).
 
-import { useEffect, useRef, type ReactElement, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { Label } from "@/components/ui/label";
 import { HAND_BORDERS } from "@/data/hand-charted-borders";
 import { tileHandBorder } from "@/lib/hand-charted-border-tiling";
@@ -228,9 +228,11 @@ export function BorderPreview({
   );
 }
 
-const MOSS = "#3d5a2a";
-export const IVORY = "#f2e9d4";
-const GROUT = "#2a3a1a";
+const MOSS = "#6B1E2E"; // burgundy field
+export const IVORY = "#F4EFE0"; // cream
+const GROUT = "#4E1421"; // deep burgundy
+export const BLUSH = "#DEAAB0";
+const BLUSH_DEEP = "#C4808C";
 
 // Small ivory + mossy-green mosaic tile pattern for text fill.
 const MOSAIC_SVG = `<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'>\
@@ -308,27 +310,56 @@ export function VerticalBorder({ side }: { side: "left" | "right" }) {
   );
 }
 
+// The hero and footer bars, framed in Delaney's charted Scalloped Tulips
+// border. Stitches are drawn at a fixed size and the frame is re-tiled to
+// whatever width the bar has, so it always closes cleanly at the corners.
 export function OrnamentFrame({ children }: { children: ReactNode }) {
+  const boxRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const [size, setSize] = useState<{ w: number; h: number } | null>(null);
+  useEffect(() => {
+    const el = boxRef.current, inner = contentRef.current;
+    if (!el || !inner) return;
+    const measure = () => setSize({ w: el.clientWidth, h: inner.scrollHeight });
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    ro.observe(inner);
+    return () => ro.disconnect();
+  }, []);
+  const border = HAND_BORDERS.find((b) => b.id === "scalloped-tulips")!;
+  const depth = border.corner.height;
+  const S = size && size.w < 640 ? 4 : 6;
+  let grid: number[][] = [];
+  let cols = 0, rows = 0;
+  if (size) {
+    cols = Math.floor(size.w / S);
+    const need = Math.ceil(size.h / S) + 2 * (depth + 1);
+    grid = tileHandBorder(border, cols, need + (border.runRepeat ?? 14)) as number[][];
+    if (grid.length < need) grid = tileHandBorder(border, cols, need + 2 * (border.runRepeat ?? 14)) as number[][];
+    rows = grid.length;
+  }
+  const gh = grid.length, gw = grid[0]?.length ?? 0;
+  const ox = Math.floor((cols - gw) / 2), oy = 0;
+  const roleColors = [IVORY, BLUSH, BLUSH_DEEP];
+  const rects: ReactElement[] = [];
+  for (let r = 0; r < gh; r++)
+    for (let c = 0; c < gw; c++) {
+      const v = grid[r][c];
+      if (v) rects.push(<rect key={`${r}-${c}`} x={ox + c} y={oy + r} width={1.02} height={1.02} fill={roleColors[v - 1] ?? IVORY} />);
+    }
   return (
-    <div
-      className="relative overflow-hidden"
-      style={{
-        padding: T,
-        borderRadius: T + 12,
-        backgroundColor: GROUT,
-      }}
-    >
-      <div
-        className="relative z-10 overflow-hidden"
-        style={{ borderRadius: 4, backgroundColor: MOSS, color: IVORY }}
-      >
-        {children}
+    <div ref={boxRef} className="relative overflow-hidden rounded-md" style={{ backgroundColor: MOSS, color: IVORY, height: size ? rows * S : undefined }}>
+      {size && (
+        <svg aria-hidden className="pointer-events-none absolute top-0" width={cols * S} height={rows * S}
+          viewBox={`0 0 ${cols} ${rows}`} shapeRendering="crispEdges"
+          style={{ left: (size.w - cols * S) / 2 }}>
+          {rects}
+        </svg>
+      )}
+      <div className="relative z-10 flex h-full flex-col justify-center" style={{ padding: (depth + 1) * S }}>
+        <div ref={contentRef}>{children}</div>
       </div>
-
-      <HorizontalBorder position="top" />
-      <HorizontalBorder position="bottom" />
-      <VerticalBorder side="left" />
-      <VerticalBorder side="right" />
     </div>
   );
 }
