@@ -2,7 +2,7 @@
 // Run: deno test --allow-read supabase/functions/chart/test-structural.ts
 
 import { assert, assertEquals } from "https://deno.land/std@0.224.0/assert/mod.ts";
-import { applyConstraints, buildStructuralModel, renderModel, runStructuralPass, type PaletteEntry } from "./structural-model.ts";
+import { applyConstraints, buildStructuralModel, renderModel, runStructuralPass, type PaletteEntry, analyseFrameCandidate } from "./structural-model.ts";
 
 Deno.test("fixture-border: border strokes normalised to 1 with equal panes", async () => {
   const fixturePath = new URL("./_fixture-border.json", import.meta.url);
@@ -396,3 +396,24 @@ Deno.test("fixture-butterfly-2: 8x8 highlight dots must not be promoted as mirro
     `light-grey highlight-dot cells must survive intact: before=${before} after=${after}`);
 });
 
+
+Deno.test("a light band running edge to edge is a picture margin, not a window", () => {
+  const W = 20, H = 20, grid = new Uint16Array(W * H);
+  // light band rows 5..14 across the full width, with a different colour inside
+  for (let r = 5; r <= 14; r++) for (let c = 0; c < W; c++) grid[r * W + c] = (r <= 6 || r >= 13 || c <= 1 || c >= 18) ? 1 : 3;
+  const cells: number[] = []; for (let i = 0; i < W * H; i++) if (grid[i] === 1) cells.push(i);
+  const a = analyseFrameCandidate({ colour: 1, cells, r0: 5, r1: 14, c0: 0, c1: W - 1 }, grid, W);
+  if (a.isFrame) throw new Error("edge-to-edge band was treated as a window frame");
+});
+
+Deno.test("a light frame around a many-coloured picture is not a window", () => {
+  const W = 30, H = 30, grid = new Uint16Array(W * H);
+  for (let r = 5; r <= 24; r++) for (let c = 5; c <= 24; c++) {
+    const edge = r === 5 || r === 24 || c === 5 || c === 24;
+    // pane: mostly colour 3, with fish colours 4, 5 and 6 in it
+    grid[r * W + c] = edge ? 1 : (c < 10 && r < 14) ? 4 : (c > 19 && r > 15) ? 5 : (r === 15 && c < 18) ? 6 : 3;
+  }
+  const cells: number[] = []; for (let i = 0; i < W * H; i++) if (grid[i] === 1) cells.push(i);
+  const a = analyseFrameCandidate({ colour: 1, cells, r0: 5, r1: 24, c0: 5, c1: 24 }, grid, W);
+  if (a.isFrame) throw new Error("a pane full of other colours was treated as glass");
+});
