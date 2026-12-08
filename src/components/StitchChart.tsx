@@ -1191,6 +1191,11 @@ export function StitchChart({
       }
       if (!drawPalette[idx] || r.blank || r.fill === null) return [255, 255, 255, 0];
       let [cr, cg, cb] = _nearWhiteDesign.has(idx) ? [220, 220, 220] : _rgb(r.fill);
+      if (highlightIdx !== null && idx === highlightIdx && Math.min(cr, cg, cb) >= 225 && Math.max(cr, cg, cb) - Math.min(cr, cg, cb) <= 20) {
+        // A white thread would vanish against the faded chart:
+        // show its stitches in a bright marker colour instead.
+        [cr, cg, cb] = [236, 0, 140];
+      }
       if (highlightIdx !== null && idx !== highlightIdx) {
         // Highlighting one colour: everything else fades back.
         cr = Math.round(cr * 0.2 + 255 * 0.8);
