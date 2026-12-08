@@ -1,5 +1,6 @@
 import { fitShapes, removeSlivers } from "./shape-fit.ts";
 import { geometricClean } from "./geometric-clean.ts";
+import { exactRepeats } from "./geometric-repeat.ts";
 // Quantize an input image into a cross-stitch / needlepoint chart using a
 // real thread palette. Returns palette, symbol map, usage counts, sections
 // and a run-length encoded pixel grid.
@@ -382,6 +383,7 @@ Deno.serve(async (req) => {
       // clear specks inside solid patches.
       geometric = false,
     } = body ?? {};
+    let geometricAdvice: string | undefined;
     // Colour-limit default branches on input regime: generated flat art
     // flattens well at 24; photographs go muddy below ~40 and default to 48
     // (user-supplied maxColours always wins).
@@ -2308,6 +2310,12 @@ Deno.serve(async (req) => {
     // key and stitch counts reflect them.
     if (geometric === true) {
       const changedGeo = geometricClean(remapped, gridW, gridH) + removeSlivers(remapped, gridW, gridH) + fitShapes(remapped, gridW, gridH) + removeSlivers(remapped, gridW, gridH);
+      const rep = exactRepeats(remapped, gridW, gridH, Number(mesh), (c) => {
+        const h = outPalette[c]?.hex;
+        return h && outPalette[c].id !== "BG" ? hexToRgb(h) : null;
+      });
+      geometricAdvice = rep.advice;
+      console.log("geometric repeats:", JSON.stringify(rep));
       for (const k of Object.keys(outUsage)) outUsage[k] = 0;
       for (let i = 0; i < remapped.length; i++) outUsage[String(remapped[i])] = (outUsage[String(remapped[i])] ?? 0) + 1;
       console.log("geometric clean: stitches changed", changedGeo);
@@ -2562,6 +2570,7 @@ Deno.serve(async (req) => {
         usage: outUsage,
         sections,
         pixelsRLE,
+        ...(geometricAdvice ? { geometricAdvice } : {}),
         confettiRemoved,
         despeckled,
       }),

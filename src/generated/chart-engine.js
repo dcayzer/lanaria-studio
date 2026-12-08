@@ -1222,7 +1222,7 @@ var require_decoder = __commonJS({
         }
         return code[0].children;
       }
-      function decodeScan(data, offset, frame, components, resetInterval, spectralStart, spectralEnd, successivePrev, successive, opts) {
+      function decodeScan(data, offset, frame, components2, resetInterval, spectralStart, spectralEnd, successivePrev, successive, opts) {
         var precision = frame.precision;
         var samplesPerLine = frame.samplesPerLine;
         var scanLines = frame.scanLines;
@@ -1397,7 +1397,7 @@ var require_decoder = __commonJS({
             return;
           decode5(component2, component2.blocks[blockRow][blockCol]);
         }
-        var componentsLength = components.length;
+        var componentsLength = components2.length;
         var component, i, j, k, n;
         var decodeFn;
         if (progressive) {
@@ -1411,7 +1411,7 @@ var require_decoder = __commonJS({
         var mcu = 0, marker;
         var mcuExpected;
         if (componentsLength == 1) {
-          mcuExpected = components[0].blocksPerLine * components[0].blocksPerColumn;
+          mcuExpected = components2[0].blocksPerLine * components2[0].blocksPerColumn;
         } else {
           mcuExpected = mcusPerLine * frame.mcusPerColumn;
         }
@@ -1419,10 +1419,10 @@ var require_decoder = __commonJS({
         var h2, v;
         while (mcu < mcuExpected) {
           for (i = 0; i < componentsLength; i++)
-            components[i].pred = 0;
+            components2[i].pred = 0;
           eobrun = 0;
           if (componentsLength == 1) {
-            component = components[0];
+            component = components2[0];
             for (n = 0; n < resetInterval; n++) {
               decodeBlock(component, decodeFn, mcu);
               mcu++;
@@ -1430,7 +1430,7 @@ var require_decoder = __commonJS({
           } else {
             for (n = 0; n < resetInterval; n++) {
               for (i = 0; i < componentsLength; i++) {
-                component = components[i];
+                component = components2[i];
                 h2 = component.h;
                 v = component.v;
                 for (j = 0; j < v; j++) {
@@ -1854,13 +1854,13 @@ var require_decoder = __commonJS({
               case 65498:
                 var scanLength = readUint16();
                 var selectorsCount = data[offset++];
-                var components = [], component;
+                var components2 = [], component;
                 for (i = 0; i < selectorsCount; i++) {
                   component = frame.components[data[offset++]];
                   var tableSpec = data[offset++];
                   component.huffmanTableDC = huffmanTablesDC[tableSpec >> 4];
                   component.huffmanTableAC = huffmanTablesAC[tableSpec & 15];
-                  components.push(component);
+                  components2.push(component);
                 }
                 var spectralStart = data[offset++];
                 var spectralEnd = data[offset++];
@@ -1869,7 +1869,7 @@ var require_decoder = __commonJS({
                   data,
                   offset,
                   frame,
-                  components,
+                  components2,
                   resetInterval,
                   spectralStart,
                   spectralEnd,
@@ -2580,6 +2580,317 @@ function diagonalRun(grid, W, H, x, y, c) {
     best = Math.max(best, n);
   }
   return best;
+}
+
+// ../../supabase/functions/chart/shape-rules.ts
+function components(g, W, H) {
+  const seen = new Uint8Array(W * H), out = [];
+  for (let s = 0; s < W * H; s++) {
+    if (seen[s]) continue;
+    const c = g[s], cells = [], st = [s];
+    seen[s] = 1;
+    let x0 = W, y0 = H, x1 = 0, y1 = 0;
+    while (st.length) {
+      const i = st.pop(), x = i % W, y = i / W | 0;
+      cells.push(i);
+      if (x < x0) x0 = x;
+      if (x > x1) x1 = x;
+      if (y < y0) y0 = y;
+      if (y > y1) y1 = y;
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const nx = x + dx, ny = y + dy;
+        if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+        const j = ny * W + nx;
+        if (!seen[j] && g[j] === c) {
+          seen[j] = 1;
+          st.push(j);
+        }
+      }
+    }
+    out.push({ c, cells, x0, y0, x1, y1 });
+  }
+  return out;
+}
+function surroundColour(g, W, H, comp) {
+  const own = new Set(comp.cells), votes = /* @__PURE__ */ new Map();
+  for (const i of comp.cells) {
+    const x = i % W, y = i / W | 0;
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const nx = x + dx, ny = y + dy;
+      if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+      const j = ny * W + nx;
+      if (!own.has(j)) votes.set(g[j], (votes.get(g[j]) ?? 0) + 1);
+    }
+  }
+  let best = comp.c, top = 0;
+  for (const [c, k] of votes) if (k > top) {
+    top = k;
+    best = c;
+  }
+  return best;
+}
+function applyShapeRules(g, W, H) {
+  const before = g.slice();
+  for (let pass = 0; pass < 3; pass++) {
+    for (const comp of components(g, W, H)) {
+      if (comp.cells.length <= 2) {
+        const s = surroundColour(g, W, H, comp);
+        for (const i of comp.cells) g[i] = s;
+      }
+    }
+    for (const comp of components(g, W, H)) {
+      const n = comp.cells.length;
+      if (n < 4 || n > W * H * 0.25) continue;
+      const bw = comp.x1 - comp.x0 + 1, bh = comp.y1 - comp.y0 + 1;
+      if (comp.x0 === 0 || comp.y0 === 0 || comp.x1 === W - 1 || comp.y1 === H - 1) continue;
+      const own = new Set(comp.cells);
+      const cx = (comp.x0 + comp.x1) / 2, cy = (comp.y0 + comp.y1) / 2;
+      const cands = [];
+      {
+        const w2 = Math.max(2, Math.round(Math.sqrt(n)));
+        const x0 = Math.round(cx - (w2 - 1) / 2), y0 = Math.round(cy - (w2 - 1) / 2), c = [];
+        for (let y = y0; y < y0 + w2; y++) for (let x = x0; x < x0 + w2; x++) c.push([x, y]);
+        cands.push(c);
+      }
+      if (Math.abs(bw - bh) <= 1 && bw >= 3) {
+        const r = Math.floor((Math.max(bw, bh) - 1) / 2), ccx = Math.round(cx), ccy = Math.round(cy), c = [];
+        for (let y = ccy - r; y <= ccy + r; y++) for (let x = ccx - r; x <= ccx + r; x++) if (Math.abs(x - ccx) + Math.abs(y - ccy) <= r) c.push([x, y]);
+        cands.push(c);
+      }
+      {
+        const c = [];
+        for (let y = comp.y0; y <= comp.y1; y++) for (let x = comp.x0; x <= comp.x1; x++) c.push([x, y]);
+        cands.push(c);
+      }
+      if (Math.abs(bw - bh) <= 1 && Math.max(bw, bh) >= 4) {
+        const side = Math.max(bw, bh);
+        for (const [ax, ay, sx, sy] of [[comp.x0, comp.y0, 1, 1], [comp.x1, comp.y0, -1, 1], [comp.x0, comp.y1, 1, -1], [comp.x1, comp.y1, -1, -1]]) {
+          const c = [];
+          for (let dy = 0; dy < side; dy++) for (let dx = 0; dx < side - dy; dx++) c.push([ax + sx * dx, ay + sy * dy]);
+          cands.push(c);
+        }
+      }
+      let best = null, bestIou = 0;
+      for (const c of cands) {
+        if (c.some(([x, y]) => x < 0 || y < 0 || x >= W || y >= H)) continue;
+        let inter = 0;
+        for (const [x, y] of c) if (own.has(y * W + x)) inter++;
+        const iou = inter / (c.length + n - inter);
+        if (n - inter > Math.max(1, 0.08 * n)) continue;
+        if (iou > bestIou + 0.02) {
+          bestIou = iou;
+          best = c;
+        }
+      }
+      if (!best || bestIou < 0.7) continue;
+      const keep = new Set(best.map(([x, y]) => y * W + x));
+      const s = surroundColour(g, W, H, comp);
+      for (const i of comp.cells) if (!keep.has(i)) g[i] = s;
+      for (const k of keep) g[k] = comp.c;
+    }
+  }
+  let changed = 0;
+  for (let i = 0; i < g.length; i++) if (g[i] !== before[i]) changed++;
+  return changed;
+}
+function applyShapeRulesToBlock(T, px, py) {
+  const W = px * 3, H = py * 3, big = new Uint16Array(W * H);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) big[y * W + x] = T[y % py * px + x % px];
+  applyShapeRules(big, W, H);
+  let changed = 0;
+  for (let y = 0; y < py; y++) for (let x = 0; x < px; x++) {
+    const v = big[(y + py) * W + x + px];
+    if (T[y * px + x] !== v) {
+      T[y * px + x] = v;
+      changed++;
+    }
+  }
+  return changed;
+}
+
+// ../../supabase/functions/chart/geometric-repeat.ts
+function mergeBlends(g, W, H, rgbOf) {
+  const n = W * H;
+  const count = /* @__PURE__ */ new Map();
+  for (let i = 0; i < n; i++) count.set(g[i], (count.get(g[i]) ?? 0) + 1);
+  const minor = /* @__PURE__ */ new Set();
+  for (const [c, k] of count) if (k < n * 0.03) minor.add(c);
+  if (rgbOf) {
+    const cols = [...count.keys()];
+    for (const c of cols) {
+      if (minor.has(c) || (count.get(c) ?? 0) >= n * 0.12) continue;
+      const p = rgbOf(c);
+      if (!p) continue;
+      for (const a of cols) for (const b of cols) {
+        if (a === c || b === c || a >= b || minor.has(c)) continue;
+        const A = rgbOf(a), B = rgbOf(b);
+        if (!A || !B || (count.get(a) ?? 0) <= (count.get(c) ?? 0) || (count.get(b) ?? 0) <= (count.get(c) ?? 0)) continue;
+        const ab = [B[0] - A[0], B[1] - A[1], B[2] - A[2]];
+        const len2 = ab[0] ** 2 + ab[1] ** 2 + ab[2] ** 2;
+        if (!len2) continue;
+        const t = ((p[0] - A[0]) * ab[0] + (p[1] - A[1]) * ab[1] + (p[2] - A[2]) * ab[2]) / len2;
+        if (t < 0.2 || t > 0.8) continue;
+        const d = Math.hypot(A[0] + t * ab[0] - p[0], A[1] + t * ab[1] - p[1], A[2] + t * ab[2] - p[2]);
+        if (d < 0.12 * Math.sqrt(len2)) minor.add(c);
+      }
+    }
+  }
+  if (!minor.size || minor.size === count.size) return 0;
+  let changed = 0;
+  for (let pass = 0; pass < 4; pass++) {
+    let any = 0;
+    const next = g.slice();
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const i = y * W + x;
+      if (!minor.has(g[i])) continue;
+      const votes = /* @__PURE__ */ new Map();
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        if (!dx && !dy) continue;
+        const nx = x + dx, ny = y + dy;
+        if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+        const c = g[ny * W + nx];
+        if (minor.has(c)) continue;
+        votes.set(c, (votes.get(c) ?? 0) + 1);
+      }
+      let best = -1, top = 0;
+      for (const [c, k] of votes) if (k > top) {
+        top = k;
+        best = c;
+      }
+      if (best >= 0) {
+        next[i] = best;
+        any++;
+      }
+    }
+    g.set(next);
+    changed += any;
+    if (!any) break;
+  }
+  return changed;
+}
+function findPeriod(g, W, H, horizontal) {
+  const len = horizontal ? W : H;
+  const score = [];
+  for (let p = 4; p <= Math.floor(len / 2); p++) {
+    let same = 0, all = 0;
+    for (let y = 0; y < (horizontal ? H : H - p); y++) for (let x = 0; x < (horizontal ? W - p : W); x++) {
+      const a = g[y * W + x], b = horizontal ? g[y * W + x + p] : g[(y + p) * W + x];
+      all++;
+      if (a === b) same++;
+    }
+    score[p] = all ? same / all : 0;
+  }
+  let best = 0;
+  for (let p = 4; p < score.length; p++) best = Math.max(best, score[p] ?? 0);
+  if (best < 0.75) return null;
+  for (let p = 4; p < score.length; p++) if ((score[p] ?? 0) >= best - 0.03) return p;
+  return null;
+}
+function majority(values) {
+  const m = /* @__PURE__ */ new Map();
+  for (const v of values) m.set(v, (m.get(v) ?? 0) + 1);
+  let best = values[0], top = 0;
+  for (const [v, k] of m) if (k > top) {
+    top = k;
+    best = v;
+  }
+  return best;
+}
+function exactRepeats(g, W, H, mesh, rgbOf) {
+  const before = g.slice();
+  const blendsRemoved = mergeBlends(g, W, H, rgbOf);
+  const px = findPeriod(g, W, H, true), py = findPeriod(g, W, H, false);
+  const symmetry = [];
+  let period = null;
+  if (px && py) {
+    period = { x: px, y: py };
+    const T = new Uint16Array(px * py);
+    for (let ty = 0; ty < py; ty++) for (let tx = 0; tx < px; tx++) {
+      const vals = [];
+      for (let y = ty; y < H; y += py) for (let x = tx; x < W; x += px) vals.push(g[y * W + x]);
+      T[ty * px + tx] = majority(vals);
+    }
+    const at = (x, y) => T[(y % py + py) % py * px + (x % px + px) % px];
+    const bestAxis = (mirror, range) => {
+      let best = -1, score = 0;
+      for (let a = 0; a < range; a++) {
+        let same = 0;
+        for (let y = 0; y < py; y++) for (let x = 0; x < px; x++) {
+          const [mx, my] = mirror(x, y, a);
+          if (at(x, y) === at(mx, my)) same++;
+        }
+        if (same / (px * py) > score) {
+          score = same / (px * py);
+          best = a;
+        }
+      }
+      return { a: best, score };
+    };
+    const maps = [];
+    const lr = bestAxis((x, y, a) => [a - x, y], 2 * px);
+    if (lr.score >= 0.85) {
+      maps.push((x, y) => [lr.a - x, y]);
+      symmetry.push("left-right");
+    }
+    const tb = bestAxis((x, y, a) => [x, a - y], 2 * py);
+    if (tb.score >= 0.85) {
+      maps.push((x, y) => [x, tb.a - y]);
+      symmetry.push("top-bottom");
+    }
+    if (px === py && maps.length === 2) {
+      const cx = lr.a / 2, cy = tb.a / 2;
+      const diag = (x, y) => [Math.round(cx + (y - cy)), Math.round(cy + (x - cx))];
+      let same = 0;
+      for (let y = 0; y < py; y++) for (let x = 0; x < px; x++) {
+        const [mx, my] = diag(x, y);
+        if (at(x, y) === at(mx, my)) same++;
+      }
+      if (same / (px * py) >= 0.85 && Number.isInteger(cx - cy)) {
+        maps.push(diag);
+        symmetry.push("diagonal");
+      }
+    }
+    if (maps.length) {
+      const key = (x, y) => (y % py + py) % py * px + (x % px + px) % px;
+      const done = new Uint8Array(px * py);
+      const out = T.slice();
+      for (let s = 0; s < px * py; s++) {
+        if (done[s]) continue;
+        const orbit = /* @__PURE__ */ new Set([s]);
+        const queue = [s];
+        while (queue.length) {
+          const k = queue.pop();
+          const x = k % px, y = k / px | 0;
+          for (const m of maps) {
+            const [mx, my] = m(x, y);
+            const o = key(mx, my);
+            if (!orbit.has(o)) {
+              orbit.add(o);
+              queue.push(o);
+            }
+          }
+        }
+        const v = majority([...orbit].map((k) => T[k]));
+        for (const k of orbit) {
+          out[k] = v;
+          done[k] = 1;
+        }
+      }
+      T.set(out);
+    }
+    applyShapeRulesToBlock(T, px, py);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) g[y * W + x] = T[y % py * px + x % px];
+  } else {
+    applyShapeRules(g, W, H);
+  }
+  let changed = 0;
+  for (let i = 0; i < g.length; i++) if (g[i] !== before[i]) changed++;
+  const result = { blendsRemoved, period, symmetry, changed };
+  if (period && Math.min(period.x, period.y) < 12) {
+    const k = 12 / Math.min(period.x, period.y);
+    result.advice = `The pattern repeats every ${Math.min(period.x, period.y)} stitches, too few for clean shapes. For crisp stars and squares, make the canvas about ${Math.ceil(k * 10) / 10}\xD7 larger${mesh < 18 ? " or use a finer mesh" : ""}, or crop the picture to a smaller part of the pattern.`;
+  }
+  return result;
 }
 
 // node_modules/iobuffer/lib/text.js
@@ -11462,7 +11773,7 @@ function keepPaleSubject(src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy, bg
   };
   flood(reached, 1, (j) => outside[j] === 1);
   const comp = new Int32Array(n);
-  let components = 0, id = 0;
+  let components2 = 0, id = 0;
   for (let s0 = 0; s0 < n; s0++) {
     if (!near[s0] || reached[s0] || comp[s0]) continue;
     id++;
@@ -11484,7 +11795,7 @@ function keepPaleSubject(src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy, bg
       for (const i of px) reached[i] = 1;
       continue;
     }
-    components++;
+    components2++;
   }
   const G = gridW * gridH;
   const vIn = new Int32Array(G), vAll = new Int32Array(G);
@@ -11525,7 +11836,7 @@ function keepPaleSubject(src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy, bg
     grid[cell] = t;
     cells++;
   }
-  return { components, cells };
+  return { components: components2, cells };
 }
 function dilateSquare(src, w2, h2, r) {
   return runPass(runPass(src, w2, h2, r, true, 1), w2, h2, r, false, 1);
@@ -14341,6 +14652,7 @@ Deno.serve(async (req) => {
       // clear specks inside solid patches.
       geometric = false
     } = body ?? {};
+    let geometricAdvice;
     const requestedColours = Number(body?.maxColours);
     const maxColours = typeof body?.maxColours === "number" && Number.isFinite(requestedColours) ? Math.min(MAX_COLOURS, Math.max(2, Math.round(requestedColours))) : inputType === "photo" ? 48 : 24;
     const userSetMaxColours = typeof body?.maxColours === "number";
@@ -15773,6 +16085,12 @@ Deno.serve(async (req) => {
     }
     if (geometric === true) {
       const changedGeo = geometricClean(remapped, gridW, gridH) + removeSlivers(remapped, gridW, gridH) + fitShapes(remapped, gridW, gridH) + removeSlivers(remapped, gridW, gridH);
+      const rep = exactRepeats(remapped, gridW, gridH, Number(mesh), (c) => {
+        const h2 = outPalette[c]?.hex;
+        return h2 && outPalette[c].id !== "BG" ? hexToRgb2(h2) : null;
+      });
+      geometricAdvice = rep.advice;
+      console.log("geometric repeats:", JSON.stringify(rep));
       for (const k of Object.keys(outUsage)) outUsage[k] = 0;
       for (let i = 0; i < remapped.length; i++) outUsage[String(remapped[i])] = (outUsage[String(remapped[i])] ?? 0) + 1;
       console.log("geometric clean: stitches changed", changedGeo);
@@ -16029,6 +16347,7 @@ Deno.serve(async (req) => {
         usage: outUsage,
         sections,
         pixelsRLE,
+        ...geometricAdvice ? { geometricAdvice } : {},
         confettiRemoved,
         despeckled
       }),
