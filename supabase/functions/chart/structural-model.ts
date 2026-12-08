@@ -183,6 +183,13 @@ export function analyseFrameCandidate(
   const { r0, r1, c0, c1 } = region;
   const h = r1 - r0 + 1, w = c1 - c0 + 1;
   if (h < 5 || w < 5) return none;
+  // A light band that runs edge to edge across the whole canvas is the
+  // picture's own margin or mount (a wide image placed on a square canvas),
+  // not a window. Treating it as one filled the whole picture with a single
+  // colour (Delaney, 8 Dec 2026: an uploaded picture charted as a brown
+  // rectangle).
+  const gridH = Math.floor(grid.length / gridW);
+  if ((c0 === 0 && c1 === gridW - 1) || (r0 === 0 && r1 === gridH - 1)) return none;
 
   const cellSet = new Set(region.cells);
   const at = (r: number, c: number) => cellSet.has(r * gridW + c);
