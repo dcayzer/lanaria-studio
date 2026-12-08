@@ -201,6 +201,7 @@ export function StitchChart({
   onTileFillApply,
   onTileFillRescale,
   onTileFillUndo,
+  undoableChartRef,
   onSaveAsMotif,
   placedMotifs,
   motifSentinel,
@@ -257,6 +258,9 @@ export function StitchChart({
   /** Re-applies the fill just made at a new scale (no-op if the chart has changed since). */
   onTileFillRescale?: (scale: number) => void;
   onTileFillUndo?: () => void;
+  /** When the parent changes the chart as an edit (tile fill), it sets this to
+   *  the chart before, so the change joins Undo instead of resetting history. */
+  undoableChartRef?: React.MutableRefObject<ChartData | "replace" | null>;
   /** Called with the extracted cells when saving current selection as a personal motif. */
   onSaveAsMotif?: (cells: (ChartPaletteEntry | null)[], w: number, h: number) => void;
   /** Motifs placed as live layers, bottom-to-top. Omit to hide the Motifs tool. */
@@ -375,6 +379,14 @@ export function StitchChart({
   const lastEmittedRef = useRef<ChartData>(chart);
   useEffect(() => {
     if (chart !== lastEmittedRef.current) {
+      const before = undoableChartRef?.current;
+      if (before && undoableChartRef) {
+        undoableChartRef.current = null;
+        if (before !== "replace") setPast((p) => [...p.slice(-49), before]);
+        setFuture([]);
+        lastEmittedRef.current = chart;
+        return;
+      }
       // External chart change (e.g. fresh generation) — reset history.
       setPast([]);
       setFuture([]);
@@ -4898,7 +4910,7 @@ export function StitchChart({
                     if (!ok) return;
                   }
                   setTileFillScale(s);
-                  if (tileFillJustApplied && tileFillSelection.size === 0) onTileFillRescale?.(s);
+                  if (tileFillSelection.size === 0) onTileFillRescale?.(s);
                 }}
                 className={`rounded border px-2 py-1 text-xs ${
                   tileFillScale === s
@@ -4923,13 +4935,13 @@ export function StitchChart({
           >
             Apply tile fill
           </button>
-          {tileFillJustApplied && tileFillSelection.size === 0 && (
+          {past.length > 0 && tileFillSelection.size === 0 && (
             <button
               type="button"
-              onClick={() => { onTileFillUndo?.(); setTileFillJustApplied(false); }}
+              onClick={() => { undo(); setTileFillJustApplied(false); }}
               className="rounded border border-border bg-background px-2 py-1 text-xs"
             >
-              Undo tile fill
+              Undo
             </button>
           )}
           <button

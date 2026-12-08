@@ -2509,28 +2509,21 @@ function Index() {
   function handleTileFillCanvas(motif: MotifRecord) {
     if (!chartBaseRef.current || !lastCompositeRef.current || !chartDataRef.current) return;
     if (!window.confirm(`Tile-fill the entire canvas with "${motif.name}"? This replaces everything currently on the chart.`)) return;
-    const includeBorder = true; // borders are stamped client-side in every mode (single authority)
-    const folded = foldManualEdits(placedMotifs);
-    const updatedBase = folded.base;
-    if (folded.motifs !== placedMotifs) setPlacedMotifs(folded.motifs);
-    const layer = tileFillWholeCanvas(`tile-${motif.id}`, motif, updatedBase.width, updatedBase.height, LAYER_SENTINEL);
-    const bakedBase = applyLayersToChart(updatedBase, [layer], palette, LAYER_SENTINEL);
-    const next = recomposeChart(bakedBase, includeBorder);
-    chartBaseRef.current = bakedBase;
-    lastCompositeRef.current = next;
-    setChartData(next);
+    handleTileFillApply("all", 1, undefined, motif);
     setMotifLibraryOpen(false);
   }
 
   // The last tile fill, kept so a different scale can replace it, or it can
   // be undone, as long as nothing else has changed on the chart since.
-  const lastTileFillRef = useRef<{ before: typeof chartBaseRef.current; after: typeof chartBaseRef.current; region: number[]; motif: MotifRecord; scale: number } | null>(null);
+  const lastTileFillRef = useRef<{ before: typeof chartBaseRef.current; after: typeof chartBaseRef.current; region: number[] | "all"; motif: MotifRecord; scale: number; shown: typeof chartData } | null>(null);
+  // Set to the chart shown before a tile fill, so the chart's Undo can go back to it.
+  const undoableChartRef = useRef<typeof chartData | "replace" | null>(null);
 
-  function handleTileFillApply(region: number[], scale: number, from?: NonNullable<typeof chartBaseRef.current>, motifArg?: MotifRecord) {
+  function handleTileFillApply(region: number[] | "all", scale: number, from?: NonNullable<typeof chartBaseRef.current>, motifArg?: MotifRecord) {
     const motif = motifArg ?? tileFillMotif;
     if (!motif) return;
     if (!chartBaseRef.current || !lastCompositeRef.current || !chartDataRef.current) return;
-    if (region.length === 0) return;
+    if (region !== "all" && region.length === 0) return;
     const includeBorder = true; // borders are stamped client-side in every mode (single authority)
     let updatedBase = from;
     if (!updatedBase) {
@@ -2543,7 +2536,7 @@ function Index() {
       motif,
       updatedBase.width,
       updatedBase.height,
-      new Set(region),
+      region === "all" ? "all" : new Set(region),
       LAYER_SENTINEL,
       undefined,
       scale,
@@ -2552,14 +2545,16 @@ function Index() {
     const next = recomposeChart(bakedBase, includeBorder);
     chartBaseRef.current = bakedBase;
     lastCompositeRef.current = next;
-    lastTileFillRef.current = { before: updatedBase, after: bakedBase, region, motif, scale };
+    lastTileFillRef.current = { before: updatedBase, after: bakedBase, region, motif, scale, shown: next };
+    // A new fill joins Undo; a rescale replaces the fill in place.
+    undoableChartRef.current = from ? "replace" : chartDataRef.current;
     setChartData(next);
   }
 
   /** True when the last tile fill is still the latest change on the chart. */
   function lastTileFillCurrent() {
     const last = lastTileFillRef.current;
-    return !!last && chartBaseRef.current === last.after;
+    return !!last && chartBaseRef.current === last.after && chartDataRef.current === last.shown;
   }
 
   function handleTileFillRescale(scale: number) {
@@ -4730,6 +4725,7 @@ function Index() {
                   onTileFillApply={(region, scale) => handleTileFillApply(region, scale)}
                   onTileFillRescale={handleTileFillRescale}
                   onTileFillUndo={handleTileFillUndo}
+                  undoableChartRef={undoableChartRef}
                   onSaveAsMotif={handleSaveAsMotif}
                   placedMotifs={placedMotifs.map((m): PlacedMotifView => {
                     const rot = (m.rotation ?? 0) as Quarter;
