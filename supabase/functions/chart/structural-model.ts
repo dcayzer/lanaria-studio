@@ -183,6 +183,13 @@ export function analyseFrameCandidate(
   const { r0, r1, c0, c1 } = region;
   const h = r1 - r0 + 1, w = c1 - c0 + 1;
   if (h < 5 || w < 5) return none;
+  // A light band that runs edge to edge across the whole canvas is the
+  // picture's own margin or mount (a wide image placed on a square canvas),
+  // not a window. Treating it as one filled the whole picture with a single
+  // colour (Delaney, 8 Dec 2026: an uploaded picture charted as a brown
+  // rectangle).
+  const gridH = Math.floor(grid.length / gridW);
+  if ((c0 === 0 && c1 === gridW - 1) || (r0 === 0 && r1 === gridH - 1)) return none;
 
   const cellSet = new Set(region.cells);
   const at = (r: number, c: number) => cellSet.has(r * gridW + c);
@@ -331,6 +338,12 @@ export function analyseFrameCandidate(
     for (let c = iC0; c <= iC1; c++) if (!dividerCols.has(c)) paneArea++;
   }
   if (pc < paneArea * MIN_PANE_PURITY) return none;
+  // A window pane is glass: one colour, perhaps with a reflection. A pane
+  // holding several other colours in any amount is a picture of something
+  // (a fish, a figure), and repainting it would erase that.
+  let otherColours = 0;
+  for (const k in paneTally) if (+k !== paneColour && paneTally[+k] >= Math.max(3, paneArea * 0.02)) otherColours++;
+  if (otherColours >= 3) return none;
   return { isFrame: true, hRows, vCols, paneColour, bw: { t: bwT, b: bwB, l: bwL, r: bwR } };
 }
 
