@@ -37,3 +37,6 @@ _migration_data/
 
 # Supabase CLI local state
 supabase/.temp/
+
+workers/chart/node_modules
+workers/chart/dist

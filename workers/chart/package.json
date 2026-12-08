@@ -1,0 +1,10 @@
+{
+  "name": "lanaria-chart-worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": { "fast-png": "^7.0.0", "jpeg-js": "^0.4.4" },
+  "devDependencies": { "esbuild": "^0.24.0", "wrangler": "^4.0.0" }
+}
