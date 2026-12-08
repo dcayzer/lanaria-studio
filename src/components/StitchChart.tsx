@@ -190,6 +190,7 @@ export function StitchChart({
   chart,
   palette,
   onChange,
+  onModeChange,
   canvasShape,
   canvasWidthInches,
   canvasHeightInches,
@@ -219,6 +220,8 @@ export function StitchChart({
   chart: ChartData;
   palette?: ThreadColor[];
   onChange?: (chart: ChartData) => void;
+  /** Which tool is in use, so the parent knows how a chart edit was made. */
+  onModeChange?: (mode: string) => void;
   /** Non-rectangular canvas outline/mask support. Omit, or pass "rectangle",
    *  for no outline -- both are safe no-ops (drawShapeOutline itself no-ops
    *  for rectangle, since shapeOutline() returns null for it). */
@@ -381,6 +384,7 @@ export function StitchChart({
 
   // Modes
   const [mode, setMode] = useState<Mode>(progressOnly ? "progress" : "none");
+  useEffect(() => { onModeChange?.(mode); }, [mode, onModeChange]);
   // Display-only View panel (view mode + guides). Independent of `mode` so the
   // editing state machine is untouched.
   const [viewOpen, setViewOpen] = useState(false);
@@ -2853,13 +2857,14 @@ export function StitchChart({
     }
   };
 
+  const autoSelRef = useRef<Set<number> | null>(null);
   const selectLikelyBackground = () => {
     const skip = chart.palette.findIndex((p) => p.id === NOT_STITCHABLE);
-    setSelection(
-      new Set(
-        suggestBackgroundCells(pixels, chart.width, chart.height, chart.palette, skip >= 0 ? skip : undefined, bgMask),
-      ),
+    const sel = new Set(
+      suggestBackgroundCells(pixels, chart.width, chart.height, chart.palette, skip >= 0 ? skip : undefined, bgMask),
     );
+    autoSelRef.current = sel;
+    setSelection(sel);
   };
   // Opening the Background tool starts with the background already chosen,
   // so picking a fill and pressing Apply is all most charts need.
@@ -2874,6 +2879,13 @@ export function StitchChart({
     if (canEdit && selection.size === 0) selectLikelyBackground();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode]);
+  // Lettering and motifs lift off when the Background tool opens, which
+  // changes the chart; choose the background again on what's now showing.
+  useEffect(() => {
+    if (mode !== "background" || !canEdit || lastFillRef.current) return;
+    if (autoSelRef.current && selection === autoSelRef.current) selectLikelyBackground();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chart]);
 
   // Background-key "tap colour to select all"
   const toggleAllOfColor = (paletteIdx: number) => {
@@ -4247,7 +4259,7 @@ export function StitchChart({
           ) : (
             <>
               <p className="text-xs text-muted-foreground">
-                Tap a motif on the chart to select it, then drag to move. Use Size to make it bigger or smaller.
+                Tap a motif, lettering or monogram on the chart to select it, then drag to move. Use Size to make it bigger or smaller.
               </p>
               <ul className="space-y-1">
                 {[...placedMotifs].reverse().map((pm) => {
@@ -4346,7 +4358,7 @@ export function StitchChart({
                               Flatten
                             </button>
                           )}
-                          {onMotifToggleBackground && (
+                          {onMotifToggleBackground && !pm.lettering && (
                             <button
                               type="button"
                               onClick={(e) => {
@@ -4907,6 +4919,11 @@ export function StitchChart({
           >
             Select background
           </button>
+          {placedMotifs && placedMotifs.length > 0 && (
+            <p className="w-full text-[11px] text-muted-foreground">
+              Lettering and motifs are lifted off while you fill, so the background goes underneath them. They come back on top when you leave Background.
+            </p>
+          )}
           {insideBorder && (
             <label className="flex items-center gap-1.5 text-xs">
               <input

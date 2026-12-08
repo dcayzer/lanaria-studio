@@ -2,7 +2,7 @@ import { findHandBorder } from "@/data/hand-charted-borders";
 import { borderFitAdvice, type CanvasOption } from "@/lib/border-fit";
 import { useProgressSync, type ProgressRemote } from "@/lib/progress-sync";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useEffect, useMemo, useRef, useState, type ReactElement } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { ImageCropFrame, type ImageCropFrameHandle, type NormRect } from "@/components/ImageCropFrame";
 import { ellipseScale, scanSubject, type SubjectScan } from "@/lib/subject-fit";
 import { assessDetailFit, assessSmallLettering, findBetterFit, MIN_LETTERING_STITCHES, type SmallLettering, type DetailFit } from "@/lib/detail-fit";
@@ -31,7 +31,7 @@ import {
 } from "@/components/ui/dialog";
 import { Loader2, RotateCcw, Crop } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
-import { StitchChart, buildBlankChart, type ChartData, type ChartPaletteEntry } from "@/components/StitchChart";
+import { StitchChart, buildBlankChart, type ChartData, type ChartPaletteEntry, type PlacedMotifView } from "@/components/StitchChart";
 import {
   BORDER_STYLES,
   BorderPreview,
@@ -66,7 +66,7 @@ import { shapeMask, applyShapeMask, NOT_STITCHABLE } from "@/lib/canvas-shape-ma
 import { buildBrickSlotPrompt, type BrickPatternMode, type BrickSlotKind, type BrickSlotContentMode } from "@/lib/brick-layout";
 import { drawBrickComposition, type BrickSlotImages } from "@/lib/brick-compose";
 import { chartToCodeGrid, codeGridToChart } from "@/lib/chart-layer-compositor";
-import { bakeEditedLettering } from "@/lib/bake-lettering";
+import { bakeEditedLettering, editsUnderLettering, letteringCopiedElsewhere } from "@/lib/bake-lettering";
 import { useAuth } from "@/lib/auth-context";
 import { buildChartPdf } from "@/lib/chart-pdf";
 import { AuthModal } from "@/components/AuthModal";
@@ -400,6 +400,30 @@ function Index() {
     keepBackground?: boolean;
   };
   const [placedMotifs, setPlacedMotifs] = useState<PlacedMotif[]>([]);
+  // Lettering and monograms placed on the chart behave like motifs: moved,
+  // resized and stacked as their own layer, never by selecting an area.
+  type LetterPlace = { offset?: { x: number; y: number }; sizeStep?: number };
+  const [letterPlace, setLetterPlace] = useState<{ text?: LetterPlace; mono?: LetterPlace }>({});
+  // Stacking order of motifs and lettering, bottom to top. Items not listed
+  // go on top in their default order (motifs, then lettering).
+  const [overlayOrder, setOverlayOrder] = useState<string[]>([]);
+  const lastLetterNativeRef = useRef<Record<string, { w: number; h: number }>>({});
+  // The chart tool in use when an edit was made (Select, Background, ...).
+  const chartModeRef = useRef("none");
+  const pickedSinceFoldRef = useRef(false);
+  // While the Background tool is open, lettering and motifs are lifted off so
+  // the fill reaches the stitches underneath them too.
+  const [fillingBackground, setFillingBackground] = useState(false);
+  const setChartMode = useCallback((m: string) => { chartModeRef.current = m; setFillingBackground(m === "background"); }, []);
+  // Positioning lettering from its own panel takes over from a chart move.
+  const moveTextFromPanel: typeof setTextPos = (v) => {
+    setLetterPlace((p) => (p.text?.offset ? { ...p, text: { ...p.text, offset: undefined } } : p));
+    setTextPos(v);
+  };
+  const moveMonoFromPanel: typeof setMonogramPos = (v) => {
+    setLetterPlace((p) => (p.mono?.offset ? { ...p, mono: { ...p.mono, offset: undefined } } : p));
+    setMonogramPos(v);
+  };
   // What a placed motif puts on the chart: its stitches only (background
   // left out unless kept), at its chosen size. Native cells are untouched.
   // White, ecru and other near-white threads count as a motif's background.
@@ -1114,6 +1138,8 @@ function Index() {
     // Everything else that belongs to a design: placed motifs, lettering
     // settings, tile fill, brick slots, upload detection, warnings.
     setPlacedMotifs([]);
+    setLetterPlace({});
+    setOverlayOrder([]);
     bakedLetteringRef.current = { text: false, mono: false };
     lastLayersRef.current = null;
     setTextShadowColor(null);
@@ -1241,6 +1267,8 @@ function Index() {
       if (d.textBoxWidthFrac !== undefined) setTextBoxWidthFrac(d.textBoxWidthFrac);
       if (d.monogramPos !== undefined) setMonogramPos(d.monogramPos);
       if (d.placedMotifs !== undefined) setPlacedMotifs(d.placedMotifs as PlacedMotif[]);
+      setLetterPlace((d.letterPlace as typeof letterPlace | undefined) ?? {});
+      setOverlayOrder((d.overlayOrder as string[] | undefined) ?? []);
       if (d.borderStyle !== undefined) setBorderStyle(d.borderStyle);
       if (d.borderColors !== undefined) setBorderColors(d.borderColors);
       if (d.meshCount !== undefined) setMeshCount(d.meshCount);
@@ -1288,7 +1316,7 @@ function Index() {
           textValue, textFontId, textColor, textShadowColor, textRotation, textLetterSpacing,
           initials, initialColors, monogramCount, monogramStyle, monogramShadowColor, monogramRotation,
 
-          textPos, monogramPos, textAlign, textWrapEnabled, textBoxWidthFrac, lettersOverBorder, placedMotifs,
+          textPos, monogramPos, textAlign, textWrapEnabled, textBoxWidthFrac, lettersOverBorder, placedMotifs, letterPlace, overlayOrder,
           borderStyle, borderColors,
           canvasShape, meshCount, finishedWidth, finishedHeight,
           imageMode, userText, styleId, artStyle, imageArtStyle, brickPatternMode, brickSlots, brickSlotPrompts,
@@ -1316,7 +1344,7 @@ function Index() {
     textValue, textFontId, textColor, textShadowColor, textRotation, textLetterSpacing,
     initials, initialColors, monogramCount, monogramStyle, monogramShadowColor, monogramRotation,
 
-    textPos, monogramPos, textAlign, textWrapEnabled, textBoxWidthFrac, lettersOverBorder, placedMotifs,
+    textPos, monogramPos, textAlign, textWrapEnabled, textBoxWidthFrac, lettersOverBorder, placedMotifs, letterPlace, overlayOrder,
     borderStyle, borderColors,
     canvasShape, meshCount, finishedWidth, finishedHeight,
     imageMode, userText, styleId, artStyle, imageArtStyle, brickPatternMode, brickSlots, brickSlotPrompts,
@@ -1638,7 +1666,7 @@ function Index() {
       textValue, textFontId, textColor, textShadowColor, textRotation, textLetterSpacing,
       initials, initialColors, monogramCount, monogramStyle, monogramShadowColor, monogramRotation,
 
-      textPos, monogramPos, textAlign, textWrapEnabled, textBoxWidthFrac, lettersOverBorder, placedMotifs,
+      textPos, monogramPos, textAlign, textWrapEnabled, textBoxWidthFrac, lettersOverBorder, placedMotifs, letterPlace, overlayOrder,
       borderStyle, borderColors,
       canvasShape, meshCount, finishedWidth, finishedHeight,
       imageMode, userText, styleId, artStyle, imageArtStyle, brickPatternMode, brickSlots, brickSlotPrompts,
@@ -1673,6 +1701,8 @@ function Index() {
     if (d.textBoxWidthFrac !== undefined) setTextBoxWidthFrac(d.textBoxWidthFrac as number);
     if (d.monogramPos !== undefined) setMonogramPos(d.monogramPos as { x: number; y: number });
     setPlacedMotifs((d.placedMotifs as PlacedMotif[] | undefined) ?? []);
+    setLetterPlace((d.letterPlace as typeof letterPlace | undefined) ?? {});
+    setOverlayOrder((d.overlayOrder as string[] | undefined) ?? []);
     if (d.borderStyle !== undefined) setBorderStyle(d.borderStyle as BorderStyleId);
     if (d.borderColors !== undefined) setBorderColors(d.borderColors as Record<BorderStyleId, (string | null)[]>);
     if (d.canvasShape !== undefined) setCanvasShape(d.canvasShape as CanvasShape);
@@ -1998,6 +2028,36 @@ function Index() {
     return area;
   }
 
+  // Lettering moved or resized on the chart: same size steps as motifs
+  // (1..10 stitches per lettering stitch; 0, -1, -2 = a half, third, quarter).
+  function placeLettering(l: Layer, place?: LetterPlace): Layer {
+    lastLetterNativeRef.current[l.id] = { w: l.width, h: l.height };
+    if (!place) return l;
+    let cells = l.cells as string[][];
+    let scale = l.scale;
+    if (place.sizeStep !== undefined) {
+      const s = Math.max(-2, Math.min(10, Math.round(place.sizeStep)));
+      if (s >= 1) scale = s;
+      else { scale = 1; cells = shrinkMotif(cells, 2 - s, LAYER_SENTINEL); }
+    }
+    const w = (cells[0]?.length ?? 0) * scale, h = cells.length * scale;
+    // Without a moved position, keep the lettering centred where it was.
+    const offset = place.offset ?? {
+      x: Math.round(l.offset.x + (l.width * l.scale - w) / 2),
+      y: Math.round(l.offset.y + (l.height * l.scale - h) / 2),
+    };
+    return makeLayer({ id: l.id, kind: l.kind, cells, offset, scale });
+  }
+  function overlayKey(l: Layer): string {
+    return l.id.startsWith("placed-") ? l.id.slice(7) : l.id;
+  }
+  function orderOverlay(stack: Layer[]): Layer[] {
+    if (overlayOrder.length === 0) return stack;
+    const rank = new Map(overlayOrder.map((k, i) => [k, i]));
+    const listed = stack.filter((l) => rank.has(overlayKey(l))).sort((a, b) => rank.get(overlayKey(a))! - rank.get(overlayKey(b))!);
+    return [...listed, ...stack.filter((l) => !rank.has(overlayKey(l)))];
+  }
+
   function buildOverlayLayers(
     gridW: number,
     gridH: number,
@@ -2033,12 +2093,13 @@ function Index() {
     // a motif may render in front of the border; only background sits under
     // it), below text/monogram so lettering stays legible on top.
     const motifList = motifsOverride ?? placedMotifs;
-    for (const pm of motifList) {
+    const stack: Layer[] = [];
+    for (const pm of fillingBackground ? [] : motifList) {
       // Rotation is lossless (rotateCells is pure reindexing). Offset stays
       // as stored -- unlike text there's no centring to redo, but note the
       // footprint width/height swap when the rotation is 90 or 270.
       const rotatedCells = rotateCells(placedMotifCells(pm), pm.rotation ?? 0);
-      layers.push(
+      stack.push(
         makeLayer({
           id: `placed-${pm.instanceId}`,
           kind: "motif",
@@ -2064,7 +2125,7 @@ function Index() {
       },
       gridW, gridH, palette, LAYER_SENTINEL, textPos, letterArea,
     );
-    if (tl && !bakedLetteringRef.current.text) layers.push(tl);
+    if (tl && !fillingBackground && !bakedLetteringRef.current.text) stack.push(placeLettering(tl, letterPlace.text));
     const ml = monogramToLayer(
       "mono",
       {
@@ -2076,7 +2137,8 @@ function Index() {
 
       gridW, gridH, palette, LAYER_SENTINEL, monogramPos, letterArea,
     );
-    if (ml && !bakedLetteringRef.current.mono) layers.push(ml);
+    if (ml && !fillingBackground && !bakedLetteringRef.current.mono) stack.push(placeLettering(ml, letterPlace.mono));
+    layers.push(...orderOverlay(stack));
     return layers;
   }
 
@@ -2107,22 +2169,23 @@ function Index() {
       return { base: mergeManualEdit(base, lastComposite, edited), motifs };
     }
     const result = { ...mergeManualEditAttributed(base, lastComposite, edited, layers, LAYER_SENTINEL) };
-    // Lettering is rebuilt from its settings every time the chart is put
-    // together, so edits to it on the chart (resizing it with Select, say)
-    // would be undone and the original drawn back underneath. Instead, once
-    // lettering is edited on the chart, keep exactly what the stitcher left
-    // there as ordinary stitches and stop drawing the original.
+    // Lettering stays its own layer, like a motif. Edits that pass under it
+    // (a background fill, say) go into the stitches beneath it. Only if the
+    // stitcher has moved or resized the lettering itself with Select -- its
+    // stitches now appear somewhere else -- is it kept as ordinary stitches,
+    // so the original isn't drawn back underneath.
     {
-      const baked = bakeEditedLettering(result.base, lastComposite, edited, layers, LAYER_SENTINEL, ["text", "mono"]);
-      result.base = baked.base;
-      if (baked.ids.includes("text")) {
-        bakedLetteringRef.current.text = true;
-        setTextValue("");
+      const picked = pickedSinceFoldRef.current;
+      pickedSinceFoldRef.current = false;
+      const copied = picked ? letteringCopiedElsewhere(lastComposite, edited, layers, LAYER_SENTINEL, ["text", "mono"]) : [];
+      if (copied.length) {
+        const baked = bakeEditedLettering(result.base, lastComposite, edited, layers, LAYER_SENTINEL, copied);
+        result.base = baked.base;
+        if (baked.ids.includes("text")) { bakedLetteringRef.current.text = true; setTextValue(""); }
+        if (baked.ids.includes("mono")) { bakedLetteringRef.current.mono = true; setInitials(["", "", ""]); }
       }
-      if (baked.ids.includes("mono")) {
-        bakedLetteringRef.current.mono = true;
-        setInitials(["", "", ""]);
-      }
+      const live = ["text", "mono"].filter((id) => !copied.includes(id));
+      result.base = editsUnderLettering(result.base, lastComposite, edited, layers, LAYER_SENTINEL, live);
     }
     let nextMotifs = motifs;
     if (result.layerEdits.size > 0) {
@@ -2266,16 +2329,32 @@ function Index() {
   }
 
   function movePlacedMotif(instanceId: string, offset: { x: number; y: number }) {
+    if (instanceId === "text" || instanceId === "mono") {
+      setLetterPlace((p) => ({ ...p, [instanceId]: { ...p[instanceId], offset } }));
+      return;
+    }
     recomposePlacedMotifs(
       placedMotifs.map((m) => (m.instanceId === instanceId ? { ...m, offset } : m)),
     );
   }
   function removePlacedMotif(instanceId: string) {
+    if (instanceId === "text") { setTextValue(""); setLetterPlace((p) => ({ ...p, text: undefined })); return; }
+    if (instanceId === "mono") { setInitials(["", "", ""]); setLetterPlace((p) => ({ ...p, mono: undefined })); return; }
     recomposePlacedMotifs(placedMotifs.filter((m) => m.instanceId !== instanceId));
   }
   // Z-order within the placed-motif band. Array order IS stack order (later
   // = on top), matching how buildOverlayLayers pushes them.
   function reorderPlacedMotif(instanceId: string, direction: "forward" | "backward") {
+    const cur0 = (lastLayersRef.current ?? []).filter((l) => l.kind === "motif" || l.id === "text" || l.id === "mono").map(overlayKey);
+    const k = cur0.indexOf(instanceId);
+    if (k >= 0) {
+      const t = direction === "forward" ? k + 1 : k - 1;
+      if (t < 0 || t >= cur0.length) return;
+      const nextOrder = cur0.slice();
+      [nextOrder[k], nextOrder[t]] = [nextOrder[t], nextOrder[k]];
+      setOverlayOrder(nextOrder);
+      return;
+    }
     const cur = placedMotifs;
     const i = cur.findIndex((m) => m.instanceId === instanceId);
     if (i < 0) return;
@@ -2288,6 +2367,9 @@ function Index() {
   // Quarter-turn rotation: 0 -> 90 -> 180 -> 270 -> 0. Old saves may lack
   // the field entirely; treat missing as 0.
   function rotatePlacedMotif(instanceId: string) {
+    const turn = (q: Quarter): Quarter => (q === 0 ? 90 : q === 90 ? 180 : q === 180 ? 270 : 0);
+    if (instanceId === "text") { setTextRotation((q) => turn(q)); return; }
+    if (instanceId === "mono") { setMonogramRotation((q) => turn(q)); return; }
     recomposePlacedMotifs(
       placedMotifs.map((m) => {
         if (m.instanceId !== instanceId) return m;
@@ -2305,6 +2387,26 @@ function Index() {
   // a half, a third and a quarter of the motif's own size.
   function resizePlacedMotif(instanceId: string, step: number) {
     const s = Math.max(-2, Math.min(10, Math.round(step)));
+    if (instanceId === "text" || instanceId === "mono") {
+      // Keep it centred on the same spot while it grows or shrinks.
+      const l = lastLayersRef.current?.find((x) => x.id === instanceId);
+      setLetterPlace((p) => {
+        const cur = p[instanceId] ?? {};
+        let offset = cur.offset;
+        if (l && offset) {
+          const base = (lastLayersRef.current ?? []).find((x) => x.id === instanceId)!;
+          const cx = offset.x + (base.width * base.scale) / 2, cy = offset.y + (base.height * base.scale) / 2;
+          const nat = lastLetterNativeRef.current[instanceId];
+          if (nat) {
+            const w = s >= 1 ? nat.w * s : Math.ceil(nat.w / (2 - s));
+            const h = s >= 1 ? nat.h * s : Math.ceil(nat.h / (2 - s));
+            offset = { x: Math.round(cx - w / 2), y: Math.round(cy - h / 2) };
+          }
+        }
+        return { ...p, [instanceId]: { ...cur, sizeStep: s, offset } };
+      });
+      return;
+    }
     recomposePlacedMotifs(
       placedMotifs.map((m) =>
         m.instanceId === instanceId ? { ...m, scale: s >= 1 ? s : 1, shrink: s >= 1 ? 1 : 2 - s } : m,
@@ -2324,6 +2426,17 @@ function Index() {
   // base, so painting "over" it would otherwise appear to do nothing.
   function flattenPlacedMotif(instanceId: string) {
     if (!chartBaseRef.current || !lastCompositeRef.current || !chartDataRef.current) return;
+    if (instanceId === "text" || instanceId === "mono") {
+      const l = lastLayersRef.current?.find((x) => x.id === instanceId);
+      if (!l) return;
+      const folded = foldManualEdits(placedMotifs);
+      const bakedBase = applyLayersToChart(folded.base, [l], palette, LAYER_SENTINEL);
+      bakedLetteringRef.current[instanceId] = true;
+      chartBaseRef.current = bakedBase;
+      if (instanceId === "text") setTextValue(""); else setInitials(["", "", ""]);
+      setLetterPlace((p) => ({ ...p, [instanceId]: undefined }));
+      return;
+    }
     const target = placedMotifs.find((m) => m.instanceId === instanceId);
     if (!target) return;
     const includeBorder = true; // borders are stamped client-side in every mode (single authority)
@@ -2437,7 +2550,7 @@ function Index() {
   }, [
     textValue, textColor, textShadowColor, textRotation, textLetterSpacing, textPos, textAlign, textWrapEnabled, textBoxWidthFrac, lettersOverBorder,
     initials, initialColors, monogramCount, monogramShadowColor, monogramRotation, monogramPos,
-    borderStyle, borderColors[borderStyle], placedMotifs,
+    borderStyle, borderColors[borderStyle], placedMotifs, letterPlace, overlayOrder, fillingBackground,
   ]);
 
   // Apply the non-rectangular canvas mask to a finished chart: writes
@@ -3062,7 +3175,7 @@ function Index() {
                                   type="button"
                                   variant="outline"
                                   size="sm"
-                                  onClick={() => setTextPos({ x: 0.5, y: 0.86 })}
+                                  onClick={() => moveTextFromPanel({ x: 0.5, y: 0.86 })}
                                 >
                                   Reset
                                 </Button>
@@ -3072,12 +3185,12 @@ function Index() {
                               </p>
                               <div className="flex items-center gap-3">
                                 <span className="w-10 text-xs text-muted-foreground">Left↔Right</span>
-                                <Slider min={5} max={95} step={1} value={[Math.round(textPos.x * 100)]} onValueChange={(v) => setTextPos((p) => ({ ...p, x: v[0] / 100 }))} className="flex-1" />
+                                <Slider min={5} max={95} step={1} value={[Math.round(textPos.x * 100)]} onValueChange={(v) => moveTextFromPanel((p) => ({ ...p, x: v[0] / 100 }))} className="flex-1" />
                                 <span className="w-10 text-right text-xs tabular-nums text-muted-foreground">{Math.round(textPos.x * 100)}%</span>
                               </div>
                               <div className="flex items-center gap-3">
                                 <span className="w-10 text-xs text-muted-foreground">Top↕Bottom</span>
-                                <Slider min={5} max={95} step={1} value={[Math.round(textPos.y * 100)]} onValueChange={(v) => setTextPos((p) => ({ ...p, y: v[0] / 100 }))} className="flex-1" />
+                                <Slider min={5} max={95} step={1} value={[Math.round(textPos.y * 100)]} onValueChange={(v) => moveTextFromPanel((p) => ({ ...p, y: v[0] / 100 }))} className="flex-1" />
                                 <span className="w-10 text-right text-xs tabular-nums text-muted-foreground">{Math.round(textPos.y * 100)}%</span>
                               </div>
                             </div>
@@ -3357,7 +3470,7 @@ function Index() {
                                   type="button"
                                   variant="outline"
                                   size="sm"
-                                  onClick={() => setMonogramPos({ x: 0.5, y: 0.14 })}
+                                  onClick={() => moveMonoFromPanel({ x: 0.5, y: 0.14 })}
                                 >
                                   Reset
                                 </Button>
@@ -3367,12 +3480,12 @@ function Index() {
                               </p>
                               <div className="flex items-center gap-3">
                                 <span className="w-10 text-xs text-muted-foreground">Left↔Right</span>
-                                <Slider min={5} max={95} step={1} value={[Math.round(monogramPos.x * 100)]} onValueChange={(v) => setMonogramPos((p) => ({ ...p, x: v[0] / 100 }))} className="flex-1" />
+                                <Slider min={5} max={95} step={1} value={[Math.round(monogramPos.x * 100)]} onValueChange={(v) => moveMonoFromPanel((p) => ({ ...p, x: v[0] / 100 }))} className="flex-1" />
                                 <span className="w-10 text-right text-xs tabular-nums text-muted-foreground">{Math.round(monogramPos.x * 100)}%</span>
                               </div>
                               <div className="flex items-center gap-3">
                                 <span className="w-10 text-xs text-muted-foreground">Top↕Bottom</span>
-                                <Slider min={5} max={95} step={1} value={[Math.round(monogramPos.y * 100)]} onValueChange={(v) => setMonogramPos((p) => ({ ...p, y: v[0] / 100 }))} className="flex-1" />
+                                <Slider min={5} max={95} step={1} value={[Math.round(monogramPos.y * 100)]} onValueChange={(v) => moveMonoFromPanel((p) => ({ ...p, y: v[0] / 100 }))} className="flex-1" />
                                 <span className="w-10 text-right text-xs tabular-nums text-muted-foreground">{Math.round(monogramPos.y * 100)}%</span>
                               </div>
                             </div>
@@ -4498,7 +4611,10 @@ function Index() {
                 <StitchChart
                   chart={chartData}
                   palette={palette}
-                  onChange={setChartData}
+                  onChange={(c) => {
+                    if (chartModeRef.current === "select" || chartModeRef.current === "lasso") pickedSinceFoldRef.current = true;
+                    setChartData(c);
+                  }}
                   canvasShape={canvasShape}
                   canvasWidthInches={canvasDims.width}
                   canvasHeightInches={canvasDims.height}
@@ -4509,7 +4625,7 @@ function Index() {
                   onTileFillPickMotif={handleOpenMotifPicker}
                   onTileFillApply={handleTileFillApply}
                   onSaveAsMotif={handleSaveAsMotif}
-                  placedMotifs={placedMotifs.map((m) => {
+                  placedMotifs={placedMotifs.map((m): PlacedMotifView => {
                     const rot = (m.rotation ?? 0) as Quarter;
                     const cells = rotateCells(placedMotifCells(m), rot);
                     const shrink = m.shrink ?? 1;
@@ -4526,8 +4642,28 @@ function Index() {
                       sizeStep: shrink > 1 ? 2 - shrink : m.scale,
                       keepBackground: !!m.keepBackground,
                     };
-                  })}
+                  }).concat((lastLayersRef.current ?? [])
+                    .filter((l) => l.id === "text" || l.id === "mono")
+                    .map((l) => {
+                      const place = letterPlace[l.id as "text" | "mono"];
+                      return {
+                        id: l.id,
+                        name: l.id === "text" ? `Lettering: ${textValue.trim().slice(0, 24)}` : `Monogram: ${initials.join("")}`,
+                        cells: l.cells as string[][],
+                        width: l.width,
+                        height: l.height,
+                        offset: { ...l.offset },
+                        scale: l.scale,
+                        sizeStep: place?.sizeStep ?? l.scale,
+                        lettering: true,
+                      };
+                    }))
+                    // Same order as drawn, so tapping picks what's on top.
+                    .map((v, i, all) => ({ v, r: (lastLayersRef.current ?? []).findIndex((l) => overlayKey(l) === v.id), i, n: all.length }))
+                    .sort((a, b) => (a.r < 0 ? 1e6 + a.i : a.r) - (b.r < 0 ? 1e6 + b.i : b.r))
+                    .map((x) => x.v)}
                   motifSentinel={LAYER_SENTINEL}
+                  onModeChange={setChartMode}
                   onMotifMove={movePlacedMotif}
                   onMotifRemove={removePlacedMotif}
                   onMotifReorder={reorderPlacedMotif}
