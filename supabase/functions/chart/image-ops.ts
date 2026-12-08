@@ -91,6 +91,12 @@ export function areaAverageResize(src: Image, rw: number, rh: number): Image {
     for (let k = 0; k <= cells; k++) if (k < cells - k) b[cells - k] = len - b[k];
     return b;
   };
+  const makeScratch = (m: number) => ({
+    length: m,
+    pxR: new Float64Array(m), pxG: new Float64Array(m), pxB: new Float64Array(m), pxA: new Float64Array(m),
+    pxL: new Float64Array(m), pxLa: new Float64Array(m), pxLb: new Float64Array(m),
+  });
+  let scratch = makeScratch(256);
   const rxBound = symmetricResizeBounds(rw, sw);
   const ryBound = symmetricResizeBounds(rh, sh);
   for (let oy = 0; oy < rh; oy++) {
@@ -107,14 +113,10 @@ export function areaAverageResize(src: Image, rw: number, rh: number): Image {
       const boxH = sy1 - sy0;
       const n = boxW * boxH;
 
-      // Pass 1: flat mean + cache per-pixel RGB/A and Lab.
-      const pxR = new Float64Array(n);
-      const pxG = new Float64Array(n);
-      const pxB = new Float64Array(n);
-      const pxA = new Float64Array(n);
-      const pxL = new Float64Array(n);
-      const pxLa = new Float64Array(n);
-      const pxLb = new Float64Array(n);
+      // Pass 1: flat mean + cache per-pixel RGB/A and Lab, in buffers reused
+      // across boxes (only the first n entries are read).
+      if (scratch.length < n) scratch = makeScratch(n);
+      const { pxR, pxG, pxB, pxA, pxL, pxLa, pxLb } = scratch;
       let rSum = 0, gSum = 0, bSum = 0, aSum = 0;
       let i = 0;
       for (let sy = sy0; sy < sy1; sy++) {

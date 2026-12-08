@@ -2431,8 +2431,9 @@ Deno.serve(async (req) => {
               const d = Math.sqrt(labDistSq(want, rgbToLab(r, g, b)));
               if (d < nearD) { nearD = d; near = i; }
             });
-            if (near >= 0 && (nearD <= 22 || paleAdded >= 2)) return near;
+            if (near >= 0 && (nearD <= 8 || paleAdded >= 2)) return near;
             paleAdded++;
+            console.log("pale thread added for", JSON.stringify(rgb.map(Math.round)), "nearest existing", near, nearD.toFixed(1));
             const palIdx = nearestPaletteIndex(rgb, palRgb, exclude);
             const existing = oldToNew.get(palIdx);
             if (existing !== undefined) return existing;
