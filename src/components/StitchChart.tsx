@@ -1180,7 +1180,16 @@ export function StitchChart({
     // colour as its own grey (like a black-and-white printed chart) so the
     // design is still visible, rather than an empty grid.
     const _symbolsTooSmall = viewMode === "symbol" && cellSize < SYMBOL_MIN_CELL;
+    // White threads (by the thread's own colour, not the grey they are drawn
+    // in) show in a bright marker colour when highlighted.
+    const _isWhite = (idx: number) => {
+      const e = drawPalette[idx];
+      if (!e) return false;
+      const [r0, g0, b0] = _rgb(e.hex);
+      return Math.min(r0, g0, b0) >= 225 && Math.max(r0, g0, b0) - Math.min(r0, g0, b0) <= 20;
+    };
     const _rgba = _renders.map((r, idx) => {
+      if (highlightIdx !== null && idx === highlightIdx && drawPalette[idx] && !r.blank && _isWhite(idx)) return [236, 0, 140, 255];
       if (_symbolsTooSmall && drawPalette[idx] && !r.blank && r.fill === null) {
         const e = drawPalette[idx]!;
         if (isBackground(e)) return [255, 255, 255, 255];
@@ -1191,7 +1200,7 @@ export function StitchChart({
       }
       if (!drawPalette[idx] || r.blank || r.fill === null) return [255, 255, 255, 0];
       let [cr, cg, cb] = _nearWhiteDesign.has(idx) ? [220, 220, 220] : _rgb(r.fill);
-      if (highlightIdx !== null && idx === highlightIdx && Math.min(cr, cg, cb) >= 225 && Math.max(cr, cg, cb) - Math.min(cr, cg, cb) <= 20) {
+      if (highlightIdx !== null && idx === highlightIdx && _isWhite(idx)) {
         // A white thread would vanish against the faded chart:
         // show its stitches in a bright marker colour instead.
         [cr, cg, cb] = [236, 0, 140];

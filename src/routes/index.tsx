@@ -1779,6 +1779,16 @@ function Index() {
 
   async function saveDesign(name: string, forceNew: boolean = false) {
     if (!user) return;
+    // Saving under a different name over the loaded design would replace it
+    // (Delaney lost a finished fox this way): ask first, and offer a new
+    // design instead.
+    if (currentDesignId && !forceNew && currentDesignName && name.trim() !== currentDesignName.trim()) {
+      const replace = window.confirm(
+        `This will replace your saved design "${currentDesignName}" with "${name.trim()}".\n\n` +
+          `OK: replace "${currentDesignName}".\nCancel: keep it and save "${name.trim()}" as a new design.`,
+      );
+      if (!replace) forceNew = true;
+    }
     let thumbnail_url: string | null = null;
     try {
       // Thumbnail reflects the actual charted stitch data, not the pre-chart
