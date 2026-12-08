@@ -565,6 +565,8 @@ export function StitchChart({
   );
   const [bargelloColors, setBargelloColors] = useState<(ThreadColor | null)[]>([null, null, null]);
   const [bargelloPatternId, setBargelloPatternId] = useState<string>(BARGELLO_PATTERNS[0].id);
+  // Bargello drawn larger: stitches, steps and columns all multiplied.
+  const [bargelloScale, setBargelloScale] = useState(1);
   // Gingham background fill -- 3 thread shades matching Delaney's own charted
   // check: [base (light), blend (mid), main (dark)].
   const [ginghamColors, setGinghamColors] = useState<(ThreadColor | null)[]>([null, null, null]);
@@ -2911,7 +2913,7 @@ export function StitchChart({
     }
     const cols = bargelloColors.filter((c): c is ThreadColor => !!c);
     if (cols.length < 2) return null;
-    return { type: "bargello", colours: cols, patternId: bargelloPatternId };
+    return { type: "bargello", colours: cols, patternId: bargelloPatternId, scale: bargelloScale };
   };
 
   // The last fill applied, so trying another pattern or thread just swaps it
@@ -2930,7 +2932,7 @@ export function StitchChart({
   const fillKey = JSON.stringify([
     fillType, bargelloPatternId, bargelloColors.map((c) => c?.code ?? null),
     stripeColors.map((c) => c?.code ?? null), ginghamColors.map((c) => c?.code ?? null),
-    solidColor?.code ?? null, stripeWidth, stripeOrientation, ginghamBlockSize,
+    solidColor?.code ?? null, stripeWidth, stripeOrientation, ginghamBlockSize, bargelloScale,
   ]);
   useEffect(() => {
     const last = lastFillRef.current;
@@ -5098,6 +5100,38 @@ export function StitchChart({
                   {BARGELLO_PATTERNS.find((p) => p.id === bargelloPatternId)?.about} The fill starts in the middle of the
                   area, as bargello is worked.
                 </p>
+                <div className="flex items-center gap-2" role="group" aria-label="Pattern size">
+                  <span className="text-sm">Pattern size:</span>
+                  <button
+                    type="button"
+                    onClick={() => setBargelloScale((k) => Math.max(1, k - 1))}
+                    disabled={bargelloScale <= 1}
+                    aria-label="Smaller pattern"
+                    className="rounded border border-border bg-background px-2 py-0.5 text-sm disabled:opacity-40"
+                  >
+                    −
+                  </button>
+                  <span className="min-w-[2.5rem] text-center text-sm tabular-nums">{bargelloScale}×</span>
+                  <button
+                    type="button"
+                    onClick={() => setBargelloScale((k) => Math.min(6, k + 1))}
+                    disabled={bargelloScale >= 6}
+                    aria-label="Larger pattern"
+                    className="rounded border border-border bg-background px-2 py-0.5 text-sm disabled:opacity-40"
+                  >
+                    +
+                  </button>
+                  {bargelloScale > 1 && (
+                    <span className="text-xs text-muted-foreground">
+                      Stitches over {(() => {
+                        const p = BARGELLO_PATTERNS.find((q) => q.id === bargelloPatternId);
+                        if (!p) return "";
+                        const lens = p.kind === "line" ? [...new Set(p.rows)] : [p.length];
+                        return lens.map((l) => l * bargelloScale).join(" and ");
+                      })()} threads
+                    </span>
+                  )}
+                </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-sm">
                     Threads, palest first (designed for{" "}
@@ -5264,6 +5298,63 @@ export function StitchChart({
         <div className={stitching ? "flex min-h-0 min-w-0 flex-1 flex-col" : "min-w-0 flex-1"}>
           {/* Window onto the chart: it scrolls over a spacer the chart's full
           size, and the canvas on top draws whatever is in view. */}
+          {/* Always within reach while working: undo, redo, zoom, fit. */}
+          <div className="mb-1 flex justify-end gap-1 rounded-md bg-background p-1">
+            {canEdit && (
+              <>
+                <button
+                  type="button"
+                  onClick={undo}
+                  disabled={past.length === 0}
+                  aria-label="Undo"
+                  className="rounded p-2 disabled:opacity-40"
+                >
+                  <Undo2 size={16} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  onClick={redo}
+                  disabled={future.length === 0}
+                  aria-label="Redo"
+                  className="rounded p-2 disabled:opacity-40"
+                >
+                  <Redo2 size={16} aria-hidden="true" />
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={() => zoomAt(zoom / 1.4)}
+              aria-label="Zoom out"
+              className="rounded p-2"
+            >
+              <ZoomOut size={16} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={() => zoomAt(zoom * 1.4)}
+              aria-label="Zoom in"
+              className="rounded p-2"
+            >
+              <ZoomIn size={16} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={fitToWindow}
+              aria-label="Fit chart to window"
+              className="rounded px-2 text-xs font-medium"
+            >
+              Fit
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowGuide(true)}
+              aria-label="How to use the chart"
+              className="rounded px-2 text-xs font-medium"
+            >
+              ?
+            </button>
+          </div>
           <div
             ref={chartWindowRef}
             className="relative overflow-hidden rounded-md border border-border bg-white"
@@ -5300,63 +5391,6 @@ export function StitchChart({
             {stitching && (
               <canvas ref={rulerRef} className="pointer-events-none absolute left-0 top-0" />
             )}
-            {/* Always within reach while working: undo, redo, zoom, fit. */}
-            <div className="absolute right-2 top-2 flex gap-1 rounded-md bg-background/85 p-1 shadow-sm backdrop-blur">
-              {canEdit && (
-                <>
-                  <button
-                    type="button"
-                    onClick={undo}
-                    disabled={past.length === 0}
-                    aria-label="Undo"
-                    className="rounded p-2 disabled:opacity-40"
-                  >
-                    <Undo2 size={16} aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={redo}
-                    disabled={future.length === 0}
-                    aria-label="Redo"
-                    className="rounded p-2 disabled:opacity-40"
-                  >
-                    <Redo2 size={16} aria-hidden="true" />
-                  </button>
-                </>
-              )}
-              <button
-                type="button"
-                onClick={() => zoomAt(zoom / 1.4)}
-                aria-label="Zoom out"
-                className="rounded p-2"
-              >
-                <ZoomOut size={16} aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                onClick={() => zoomAt(zoom * 1.4)}
-                aria-label="Zoom in"
-                className="rounded p-2"
-              >
-                <ZoomIn size={16} aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                onClick={fitToWindow}
-                aria-label="Fit chart to window"
-                className="rounded px-2 text-xs font-medium"
-              >
-                Fit
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowGuide(true)}
-                aria-label="How to use the chart"
-                className="rounded px-2 text-xs font-medium"
-              >
-                ?
-              </button>
-            </div>
             {showGuide && !stitching && (
               <div
                 className="absolute inset-x-3 bottom-3 rounded-md border border-border bg-background/95 p-3 text-xs shadow-lg backdrop-blur"

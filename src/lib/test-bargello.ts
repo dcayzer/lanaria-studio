@@ -47,3 +47,15 @@ for (const { seg: [x1, y1, , y2] } of lines) {
   if (y1 > 0) assert.notEqual(bargelloAt(p, x - ox, y1 - 1 - oy).key, bargelloAt(p, x - ox, y1 - oy).key, "line starts mid-stitch");
 }
 console.log(`ok: ${lines.length} stitch lines on a ${W}x${H} fill all match their colours`);
+
+// Larger sizes keep the pattern's shape: every stitch k times longer, and the
+// stitch id round-trips to the same scaled pattern.
+import { scaleBargello, parseBargelloStitchId } from "./bargello";
+for (const base of BARGELLO_PATTERNS) {
+  const k = 3, big = scaleBargello(base, k);
+  const segs = bargelloSegments(big);
+  if (base.kind === "line") for (const [, a, , b] of segs) assert.ok(base.rows.map((r) => r * k).includes(b - a), `${base.id} x3 length`);
+  const back = parseBargelloStitchId(bargelloStitchId(base, 5, 7, k))!;
+  assert.deepEqual(bargelloRepeat(back.pattern), bargelloRepeat(big));
+}
+console.log("ok: larger sizes scale every stitch and round-trip");
