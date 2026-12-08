@@ -10379,8 +10379,8 @@ function redrawSmallLettering(pixels, w2, h2, grid, gridW, gridH, palette, usage
       }
       if (!inkIdx.length || !restIdx.length) continue;
       const ink = median2(inkIdx), ground = median2(restIdx);
-      const lum2 = (c) => 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
-      if ((lum2(ink) - lum2(ground)) * sign < MIN_LUMA_GAP) continue;
+      const lum3 = (c) => 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+      if ((lum3(ink) - lum3(ground)) * sign < MIN_LUMA_GAP) continue;
       const px = (i) => [pixels[i * 3], pixels[i * 3 + 1], pixels[i * 3 + 2]];
       const half = dist(ink, ground) / 2;
       const plain = restIdx.filter((i) => dist(px(i), ground) <= half * 0.6).length / restIdx.length;
@@ -11617,6 +11617,62 @@ function traceInteriorLines(src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy,
     for (const i of comp) {
       grid[i] = best;
       changed++;
+    }
+  }
+  return changed;
+}
+
+// ../../supabase/functions/chart/one-outline.ts
+var lum2 = (p) => 0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2];
+function unifyOutline(grid, W, H, rgb3) {
+  const dark = /* @__PURE__ */ new Set();
+  rgb3.forEach((p, i) => {
+    if (p && lum2(p) < 70) dark.add(i);
+  });
+  if (dark.size < 2) return 0;
+  const count = /* @__PURE__ */ new Map(), edgeCount = /* @__PURE__ */ new Map();
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const c = grid[y * W + x];
+    if (!dark.has(c)) continue;
+    count.set(c, (count.get(c) ?? 0) + 1);
+    let light = false;
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const nx = x + dx, ny = y + dy;
+      if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+      if (!dark.has(grid[ny * W + nx])) light = true;
+    }
+    if (light) edgeCount.set(c, (edgeCount.get(c) ?? 0) + 1);
+  }
+  const lineLike = [...dark].filter((c) => (count.get(c) ?? 0) > 0 && (edgeCount.get(c) ?? 0) / (count.get(c) ?? 1) >= 0.6);
+  if (lineLike.length < 2) return 0;
+  lineLike.sort((a, b) => (count.get(b) ?? 0) - (count.get(a) ?? 0));
+  const main = lineLike[0];
+  let changed = 0;
+  const seen = new Uint8Array(W * H);
+  for (let s = 0; s < W * H; s++) {
+    const c = grid[s];
+    if (c === main || !lineLike.includes(c) || seen[s]) continue;
+    const comp = [], st = [s];
+    seen[s] = 1;
+    let touchMain = 0;
+    while (st.length) {
+      const i = st.pop(), x = i % W, y = i / W | 0;
+      comp.push(i);
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        if (!dx && !dy) continue;
+        const nx = x + dx, ny = y + dy;
+        if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+        const j = ny * W + nx;
+        if (grid[j] === main) touchMain++;
+        if (grid[j] === c && !seen[j]) {
+          seen[j] = 1;
+          st.push(j);
+        }
+      }
+    }
+    if (touchMain > 0 && comp.length <= Math.max(40, (count.get(main) ?? 0) * 0.5)) {
+      for (const i of comp) grid[i] = main;
+      changed += comp.length;
     }
   }
   return changed;
@@ -16399,6 +16455,7 @@ Deno.serve(async (req) => {
       const prgb = outPalette.map((p) => !p || p.id === "BG" || String(p.id).includes("NOT_STITCHABLE") ? null : hexToRgb2(p.hex));
       const n = traceInteriorLines(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, prgb);
       console.log("interior lines:", n);
+      console.log("one outline:", unifyOutline(remapped, gridW, gridH, prgb));
     }
     {
       const bgFound = findBackgroundCells(remapped, gridW, gridH);
