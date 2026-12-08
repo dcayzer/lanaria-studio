@@ -199,6 +199,8 @@ export function StitchChart({
   tileFillMotifName,
   onTileFillPickMotif,
   onTileFillApply,
+  onTileFillRescale,
+  onTileFillUndo,
   onSaveAsMotif,
   placedMotifs,
   motifSentinel,
@@ -252,6 +254,9 @@ export function StitchChart({
    *  cell data StitchChart doesn't) and feeds the result back via the normal
    *  chart/onChange flow -- same as every other commit path. */
   onTileFillApply?: (region: number[], scale: number) => void;
+  /** Re-applies the fill just made at a new scale (no-op if the chart has changed since). */
+  onTileFillRescale?: (scale: number) => void;
+  onTileFillUndo?: () => void;
   /** Called with the extracted cells when saving current selection as a personal motif. */
   onSaveAsMotif?: (cells: (ChartPaletteEntry | null)[], w: number, h: number) => void;
   /** Motifs placed as live layers, bottom-to-top. Omit to hide the Motifs tool. */
@@ -492,6 +497,8 @@ export function StitchChart({
   // upscale only, matching the same "never shrink a charted motif" rule
   // tile-fill.ts's buildTileFillLayer now enforces.
   const [tileFillScale, setTileFillScale] = useState(1);
+  // A fill was just applied and can still be rescaled or undone.
+  const [tileFillJustApplied, setTileFillJustApplied] = useState(false);
   // Lasso mode: the live freehand trace (fractional cell-space points, for
   // drawing the in-progress path) and the finalized rasterized selection
   // once the pointer lifts.
@@ -2491,6 +2498,7 @@ export function StitchChart({
         notStitchableIdx >= 0 ? { sentinel: notStitchableIdx } : {},
       );
       setTileFillSelection(new Set(region));
+      setTileFillJustApplied(false);
       return;
     }
     if (mode === "cleanup") {
@@ -4890,6 +4898,7 @@ export function StitchChart({
                     if (!ok) return;
                   }
                   setTileFillScale(s);
+                  if (tileFillJustApplied && tileFillSelection.size === 0) onTileFillRescale?.(s);
                 }}
                 className={`rounded border px-2 py-1 text-xs ${
                   tileFillScale === s
@@ -4907,12 +4916,22 @@ export function StitchChart({
               if (!onTileFillApply || tileFillSelection.size === 0) return;
               onTileFillApply(Array.from(tileFillSelection), tileFillScale);
               setTileFillSelection(new Set());
+              setTileFillJustApplied(true);
             }}
             disabled={tileFillSelection.size === 0 || !tileFillMotifName}
             className="rounded bg-primary px-3 py-1 text-xs text-primary-foreground disabled:opacity-50"
           >
             Apply tile fill
           </button>
+          {tileFillJustApplied && tileFillSelection.size === 0 && (
+            <button
+              type="button"
+              onClick={() => { onTileFillUndo?.(); setTileFillJustApplied(false); }}
+              className="rounded border border-border bg-background px-2 py-1 text-xs"
+            >
+              Undo tile fill
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setTileFillSelection(new Set())}

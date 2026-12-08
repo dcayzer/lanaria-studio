@@ -2522,17 +2522,25 @@ function Index() {
     setMotifLibraryOpen(false);
   }
 
-  function handleTileFillApply(region: number[], scale: number) {
-    if (!tileFillMotif) return;
+  // The last tile fill, kept so a different scale can replace it, or it can
+  // be undone, as long as nothing else has changed on the chart since.
+  const lastTileFillRef = useRef<{ before: typeof chartBaseRef.current; after: typeof chartBaseRef.current; region: number[]; motif: MotifRecord; scale: number } | null>(null);
+
+  function handleTileFillApply(region: number[], scale: number, from?: NonNullable<typeof chartBaseRef.current>, motifArg?: MotifRecord) {
+    const motif = motifArg ?? tileFillMotif;
+    if (!motif) return;
     if (!chartBaseRef.current || !lastCompositeRef.current || !chartDataRef.current) return;
     if (region.length === 0) return;
     const includeBorder = true; // borders are stamped client-side in every mode (single authority)
-    const folded = foldManualEdits(placedMotifs);
-    const updatedBase = folded.base;
-    if (folded.motifs !== placedMotifs) setPlacedMotifs(folded.motifs);
+    let updatedBase = from;
+    if (!updatedBase) {
+      const folded = foldManualEdits(placedMotifs);
+      updatedBase = folded.base;
+      if (folded.motifs !== placedMotifs) setPlacedMotifs(folded.motifs);
+    }
     const layer = buildTileFillLayer(
-      `tile-region-${tileFillMotif.id}-${Date.now()}`,
-      tileFillMotif,
+      `tile-region-${motif.id}-${Date.now()}`,
+      motif,
       updatedBase.width,
       updatedBase.height,
       new Set(region),
@@ -2544,6 +2552,29 @@ function Index() {
     const next = recomposeChart(bakedBase, includeBorder);
     chartBaseRef.current = bakedBase;
     lastCompositeRef.current = next;
+    lastTileFillRef.current = { before: updatedBase, after: bakedBase, region, motif, scale };
+    setChartData(next);
+  }
+
+  /** True when the last tile fill is still the latest change on the chart. */
+  function lastTileFillCurrent() {
+    const last = lastTileFillRef.current;
+    return !!last && chartBaseRef.current === last.after;
+  }
+
+  function handleTileFillRescale(scale: number) {
+    const last = lastTileFillRef.current;
+    if (!last || !lastTileFillCurrent() || !last.before || last.scale === scale) return;
+    handleTileFillApply(last.region, scale, last.before, last.motif);
+  }
+
+  function handleTileFillUndo() {
+    const last = lastTileFillRef.current;
+    if (!last || !lastTileFillCurrent() || !last.before) return;
+    const next = recomposeChart(last.before, true);
+    chartBaseRef.current = last.before;
+    lastCompositeRef.current = next;
+    lastTileFillRef.current = null;
     setChartData(next);
   }
 
@@ -4696,7 +4727,9 @@ function Index() {
                   progressSaveState={currentDesignId ? progressSync.state : "unsaved"}
                   tileFillMotifName={tileFillMotif?.name ?? null}
                   onTileFillPickMotif={handleOpenMotifPicker}
-                  onTileFillApply={handleTileFillApply}
+                  onTileFillApply={(region, scale) => handleTileFillApply(region, scale)}
+                  onTileFillRescale={handleTileFillRescale}
+                  onTileFillUndo={handleTileFillUndo}
                   onSaveAsMotif={handleSaveAsMotif}
                   placedMotifs={placedMotifs.map((m): PlacedMotifView => {
                     const rot = (m.rotation ?? 0) as Quarter;
