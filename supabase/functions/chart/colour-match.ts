@@ -21,12 +21,34 @@ export function dist(a: number[], b: number[]): number {
   return dr * dr + dg * dg + db * db;
 }
 
-export function srgbToLinear(c: number): number {
+function srgbToLinearExact(c: number): number {
   const v = c / 255;
   return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
 }
+// Whole-number channels (nearly every call) read a precomputed table: the
+// same values, without a Math.pow per channel per pixel.
+const LINEAR = Array.from({ length: 256 }, (_, i) => srgbToLinearExact(i));
+export function srgbToLinear(c: number): number {
+  return (c | 0) === c && c >= 0 && c <= 255 ? LINEAR[c] : srgbToLinearExact(c);
+}
 
+// Lab values for whole-number colours are remembered, so repeated colours
+// (most of a flat illustration) are converted once.
+const LAB_CACHE = new Map<number, [number, number, number]>();
 export function rgbToLab(r: number, g: number, b: number): [number, number, number] {
+  if ((r | 0) === r && (g | 0) === g && (b | 0) === b && r >= 0 && g >= 0 && b >= 0 && r <= 255 && g <= 255 && b <= 255) {
+    const key = (r << 16) | (g << 8) | b;
+    const hit = LAB_CACHE.get(key);
+    if (hit) return [hit[0], hit[1], hit[2]];
+    const lab = rgbToLabExact(r, g, b);
+    if (LAB_CACHE.size > 200000) LAB_CACHE.clear();
+    LAB_CACHE.set(key, lab);
+    return [lab[0], lab[1], lab[2]];
+  }
+  return rgbToLabExact(r, g, b);
+}
+
+function rgbToLabExact(r: number, g: number, b: number): [number, number, number] {
   const rl = srgbToLinear(r), gl = srgbToLinear(g), bl = srgbToLinear(b);
   let x = rl * 0.4124564 + gl * 0.3575761 + bl * 0.1804375;
   let y = rl * 0.2126729 + gl * 0.7151522 + bl * 0.0721750;
