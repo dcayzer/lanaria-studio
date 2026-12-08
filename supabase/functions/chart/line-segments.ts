@@ -171,6 +171,12 @@ export function detectLineSegments(
       // count computed without building arrays, so this stays within the
       // Edge Function CPU budget even across many components.
       const toRemove: number[] = [];
+      // Only the component's own pixels can ever be removed, so each pass
+      // walks that list rather than the whole bounding box (a long outline's
+      // box is mostly empty). Same pixels, same order, same result.
+      let live: number[] = [];
+      for (const [px, py] of pixels) live.push((py - baseY) * compW + (px - baseX));
+      live.sort((x, y) => x - y);
       let changed = true;
       let guard = 0;
       while (changed && guard < 100) {
@@ -178,10 +184,9 @@ export function detectLineSegments(
         guard++;
         for (let step = 0; step < 2; step++) {
           toRemove.length = 0;
-          for (let y = 1; y < compH - 1; y++) {
-            const rowBase = y * compW;
-            for (let x = 1; x < compW - 1; x++) {
-              const ci = rowBase + x;
+          {
+            for (let li = 0; li < live.length; li++) {
+              const ci = live[li];
               if (bmp[ci] !== 1) continue;
               // P2..P9 clockwise from North
               const p2 = bmp[ci - compW];      // N
@@ -218,6 +223,7 @@ export function detectLineSegments(
           if (toRemove.length) {
             changed = true;
             for (let i = 0; i < toRemove.length; i++) bmp[toRemove[i]] = 0;
+            live = live.filter((ci) => bmp[ci] === 1);
           }
         }
       }
