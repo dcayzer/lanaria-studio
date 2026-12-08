@@ -3064,6 +3064,30 @@ function Index() {
                               />
                             </div>
 
+                            {/* Thread colour sits right under the text box, on the right. */}
+                            <div className="flex flex-col items-end gap-2">
+                              <ColorPicker
+                                label="Thread Colour"
+                                palette={palette}
+                                selectedHex={textColor}
+                                onSelect={setTextColor}
+                              />
+                              {TEXT_FONTS.find((f) => f.id === textFontId)?.hand?.colours === 2 && (
+                                <div className="space-y-2">
+                                  <ColorPicker
+                                    label="Shadow Colour"
+                                    palette={palette}
+                                    selectedHex={textShadowColor}
+                                    onSelect={setTextShadowColor}
+                                  />
+                                  <p className="text-[11px] italic text-muted-foreground">
+                                    This font is charted in two colours. Leave unset to stitch the whole
+                                    letter in the main colour.
+                                  </p>
+                                </div>
+                              )}
+                            </div>
+
                             <div className="space-y-2">
                               <Label className="font-serif text-base">Font</Label>
                               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -3120,27 +3144,6 @@ function Index() {
                             </div>
 
 
-                            <ColorPicker
-                              label="Thread Colour"
-                              palette={palette}
-                              selectedHex={textColor}
-                              onSelect={setTextColor}
-                            />
-
-                            {TEXT_FONTS.find((f) => f.id === textFontId)?.hand?.colours === 2 && (
-                              <div className="space-y-2">
-                                <ColorPicker
-                                  label="Shadow Colour"
-                                  palette={palette}
-                                  selectedHex={textShadowColor}
-                                  onSelect={setTextShadowColor}
-                                />
-                                <p className="text-[11px] italic text-muted-foreground">
-                                  This font is charted in two colours. Leave unset to stitch the whole
-                                  letter in the main colour.
-                                </p>
-                              </div>
-                            )}
 
                             {textValue && textColor && (() => {
                               const gw = Math.max(1, Math.round(canvasDims.width * meshCount));
