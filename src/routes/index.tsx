@@ -2791,10 +2791,10 @@ function Index() {
   return (
     <div className="min-h-screen bg-background text-foreground">
       <OrnamentFrame>
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-2 py-1">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-2 py-1 sm:px-8 sm:py-2">
           <div className="min-w-0">
             <h1 className="flex items-end gap-3" style={{ color: IVORY, fontFamily: "'IM Fell DW Pica SC', serif" }}>
-              <LanariaWordmark color={IVORY} className="h-auto w-[60vw] max-w-[620px] sm:w-[56vw]" />
+              <LanariaWordmark color={IVORY} className="h-auto w-[60vw] max-w-[500px] sm:w-[40vw]" />
             </h1>
             <p className="mt-1 text-sm italic" style={{ color: IVORY, opacity: 0.85, fontFamily: "'IM Fell DW Pica SC', serif" }}>
               Design. Print. Create.
