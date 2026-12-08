@@ -12,7 +12,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: |
           mkdir out
-          for i in 0 1 2 3 4 5 6 7; do
+          for i in 0 1 2 3 4; do
             curl -fsS --max-time 140 -X POST \
               "https://xursfpypryhdfuyshpve.supabase.co/functions/v1/model-compare?i=$i" \
               -H "apikey: sb_publishable_DV3Ogvm9V-pRvTuI87sajQ_JOguX-J4" -o out/$i.json || echo "failed $i"
