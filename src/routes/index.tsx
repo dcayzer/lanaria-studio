@@ -1392,6 +1392,31 @@ function Index() {
     return (await res.json()) as T;
   }
 
+  // Charts are made by the engine in the app's own Cloudflare Worker
+  // (/api/chart), which has time for detailed pictures. If it cannot be
+  // reached at all, the same engine on Supabase is used instead.
+  async function callChartEngine(payload: unknown): Promise<ChartData> {
+    let res: Response | null = null;
+    try {
+      res = await fetch("/api/chart", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+    } catch {
+      res = null;
+    }
+    if (!res || res.status === 404 || res.status === 405 || res.status >= 500) {
+      return callEdgeFunction<ChartData>("chart", payload);
+    }
+    if (!res.ok) {
+      let msg = `Request failed (${res.status})`;
+      try { const j = await res.json(); msg = j?.error || j?.message || msg; } catch {}
+      throw new Error(msg);
+    }
+    return (await res.json()) as ChartData;
+  }
+
   // Images left on this account; null when there is no personal limit.
   const [imagesLeft, setImagesLeft] = useState<number | null>(null);
   useEffect(() => { setImagesLeft(null); }, [user?.id]);
@@ -2716,7 +2741,7 @@ function Index() {
         geometric: geometricDesign,
       };
       if (maxColoursTouched) chartPayload.maxColours = Math.min(MAX_COLOURS, Math.max(2, Number(maxColours) || 2));
-      const data = await callEdgeFunction<ChartData>("chart", chartPayload);
+      const data = await callChartEngine(chartPayload);
       stage = "adding lettering, border and motifs";
       const finalChart = recomposeChart(data, true);
       stage = "showing the chart";
