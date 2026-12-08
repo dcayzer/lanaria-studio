@@ -279,6 +279,26 @@ export function StitchChart({
   const bitmapRef = useRef<HTMLCanvasElement | null>(null);
   const [viewportSize, setViewportSize] = useState({ w: 0, h: 0 });
   const chartWindowRef = useRef<HTMLDivElement | null>(null);
+
+  // iPhone Safari zooms the whole page on a pinch even where the chart has
+  // touch-action: none, which pushed the pinned toolbar out of view and left
+  // the app unusable until a refresh. Pinches on the chart zoom the chart only.
+  useEffect(() => {
+    const el = chartWindowRef.current;
+    if (!el) return;
+    const stop = (e: Event) => e.preventDefault();
+    const multi = (e: TouchEvent) => { if (e.touches.length > 1) e.preventDefault(); };
+    el.addEventListener("gesturestart", stop, { passive: false } as AddEventListenerOptions);
+    el.addEventListener("gesturechange", stop, { passive: false } as AddEventListenerOptions);
+    el.addEventListener("gestureend", stop, { passive: false } as AddEventListenerOptions);
+    el.addEventListener("touchmove", multi, { passive: false });
+    return () => {
+      el.removeEventListener("gesturestart", stop);
+      el.removeEventListener("gesturechange", stop);
+      el.removeEventListener("gestureend", stop);
+      el.removeEventListener("touchmove", multi);
+    };
+  });
   const bottomBarRef = useRef<HTMLDivElement | null>(null);
   // The chart window fills the screen above the tool bar (phone) or most of
   // the screen (desktop), so the whole chart is reachable inside it.
