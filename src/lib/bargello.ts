@@ -184,6 +184,22 @@ export function findBargello(id: string): BargelloPattern {
   return BARGELLO_PATTERNS.find((p) => p.id === id) ?? BARGELLO_PATTERNS[0];
 }
 
+/**
+ * The same pattern drawn larger: every stitch covers k times the threads,
+ * every step is k times higher and every column is k stitches wide, so the
+ * shape keeps its proportions.
+ */
+export function scaleBargello(p: BargelloPattern, k: number): BargelloPattern {
+  const n = Math.max(1, Math.min(6, Math.round(k)));
+  if (n === 1) return p;
+  if (p.kind === "line") {
+    const tops: number[] = [];
+    for (const t of p.tops) for (let i = 0; i < n; i++) tops.push(t * n);
+    return { ...p, tops, rows: p.rows.map((r) => r * n) };
+  }
+  return { ...p, length: p.length * n, step: p.step * n, group: p.group * n };
+}
+
 const mod = (a: number, n: number) => ((a % n) + n) % n;
 
 /** Size of one repeat, in stitches, across and down. */
@@ -247,16 +263,18 @@ export function bargelloSegments(p: BargelloPattern): Segment[] {
 }
 
 /** Stitch-layer id for a pattern anchored at (ox, oy). */
-export function bargelloStitchId(p: BargelloPattern, ox: number, oy: number): string {
-  const { w, h } = bargelloRepeat(p);
-  return `bargello:${p.id}:${mod(ox, w)}:${mod(oy, h)}`;
+export function bargelloStitchId(p: BargelloPattern, ox: number, oy: number, scale = 1): string {
+  const { w, h } = bargelloRepeat(scaleBargello(p, scale));
+  const base = `bargello:${p.id}:${mod(ox, w)}:${mod(oy, h)}`;
+  return scale > 1 ? `${base}:${Math.round(scale)}` : base;
 }
 
+/** Pattern (already scaled) and anchor for a bargello stitch id. */
 export function parseBargelloStitchId(id: string): { pattern: BargelloPattern; ox: number; oy: number } | null {
-  const m = /^bargello:([a-z0-9-]+):(\d+):(\d+)$/.exec(id);
+  const m = /^bargello:([a-z0-9-]+):(\d+):(\d+)(?::(\d+))?$/.exec(id);
   if (!m) return null;
   const pattern = BARGELLO_PATTERNS.find((p) => p.id === m[1]);
-  return pattern ? { pattern, ox: +m[2], oy: +m[3] } : null;
+  return pattern ? { pattern: scaleBargello(pattern, m[4] ? +m[4] : 1), ox: +m[2], oy: +m[3] } : null;
 }
 
 /**

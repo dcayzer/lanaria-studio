@@ -7,7 +7,7 @@ import type { ThreadColor } from "@/data/threadPalettes";
 import { NOT_STITCHABLE } from "@/lib/canvas-shape-mask";
 import type { StitchLayer } from "@/lib/stitch-types";
 import { applyStitch, decodeStitchLayer, isBargelloStitch } from "@/lib/stitch-types";
-import { bargelloAnchor, bargelloAt, bargelloStitchId, findBargello } from "@/lib/bargello";
+import { bargelloAnchor, bargelloAt, bargelloStitchId, findBargello, scaleBargello } from "@/lib/bargello";
 import {
   backgroundEntry,
   isBackground,
@@ -68,7 +68,7 @@ export type FillSpec =
       stripeWidth: number;
       orientation: "horizontal" | "vertical";
     }
-  | { type: "bargello"; colours: ThreadColor[]; patternId: string }
+  | { type: "bargello"; colours: ThreadColor[]; patternId: string; /** 1 = as designed; 2+ = larger */ scale?: number }
   | { type: "gingham"; colours: ThreadColor[]; blockSize: number };
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -304,14 +304,15 @@ export function applyBackgroundFill(
     // Upright stitches: each square takes the colour of the stitch covering
     // it, and the area is marked with the pattern's stitch so the chart, the
     // stitch guide and the PDF show the long stitches.
-    const pattern = findBargello(fill.patternId);
+    const scale = Math.max(1, Math.round(fill.scale ?? 1));
+    const pattern = scaleBargello(findBargello(fill.patternId), scale);
     const { ox, oy } = bargelloAnchor(pattern, mask, width);
     const n = colIdxs.length;
     for (const idx of mask) {
       const { slot } = bargelloAt(pattern, (idx % width) - ox, Math.floor(idx / width) - oy);
       pxIdx[idx] = colIdxs[((slot % n) + n) % n];
     }
-    stitchLayer = applyStitch(chart.stitchLayer, width, height, mask, bargelloStitchId(pattern, ox, oy));
+    stitchLayer = applyStitch(chart.stitchLayer, width, height, mask, bargelloStitchId(findBargello(fill.patternId), ox, oy, scale));
   } else if (fill.type === "gingham") {
     // Classic woven check: two perpendicular bands of "main" alternating with
     // "base" every blockSize stitches. Base+base -> lightest (colIdxs[0]),

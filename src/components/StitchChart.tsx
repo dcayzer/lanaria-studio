@@ -565,6 +565,8 @@ export function StitchChart({
   );
   const [bargelloColors, setBargelloColors] = useState<(ThreadColor | null)[]>([null, null, null]);
   const [bargelloPatternId, setBargelloPatternId] = useState<string>(BARGELLO_PATTERNS[0].id);
+  // Bargello drawn larger: stitches, steps and columns all multiplied.
+  const [bargelloScale, setBargelloScale] = useState(1);
   // Gingham background fill -- 3 thread shades matching Delaney's own charted
   // check: [base (light), blend (mid), main (dark)].
   const [ginghamColors, setGinghamColors] = useState<(ThreadColor | null)[]>([null, null, null]);
@@ -2911,7 +2913,7 @@ export function StitchChart({
     }
     const cols = bargelloColors.filter((c): c is ThreadColor => !!c);
     if (cols.length < 2) return null;
-    return { type: "bargello", colours: cols, patternId: bargelloPatternId };
+    return { type: "bargello", colours: cols, patternId: bargelloPatternId, scale: bargelloScale };
   };
 
   // The last fill applied, so trying another pattern or thread just swaps it
@@ -2930,7 +2932,7 @@ export function StitchChart({
   const fillKey = JSON.stringify([
     fillType, bargelloPatternId, bargelloColors.map((c) => c?.code ?? null),
     stripeColors.map((c) => c?.code ?? null), ginghamColors.map((c) => c?.code ?? null),
-    solidColor?.code ?? null, stripeWidth, stripeOrientation, ginghamBlockSize,
+    solidColor?.code ?? null, stripeWidth, stripeOrientation, ginghamBlockSize, bargelloScale,
   ]);
   useEffect(() => {
     const last = lastFillRef.current;
@@ -5098,6 +5100,38 @@ export function StitchChart({
                   {BARGELLO_PATTERNS.find((p) => p.id === bargelloPatternId)?.about} The fill starts in the middle of the
                   area, as bargello is worked.
                 </p>
+                <div className="flex items-center gap-2" role="group" aria-label="Pattern size">
+                  <span className="text-sm">Pattern size:</span>
+                  <button
+                    type="button"
+                    onClick={() => setBargelloScale((k) => Math.max(1, k - 1))}
+                    disabled={bargelloScale <= 1}
+                    aria-label="Smaller pattern"
+                    className="rounded border border-border bg-background px-2 py-0.5 text-sm disabled:opacity-40"
+                  >
+                    −
+                  </button>
+                  <span className="min-w-[2.5rem] text-center text-sm tabular-nums">{bargelloScale}×</span>
+                  <button
+                    type="button"
+                    onClick={() => setBargelloScale((k) => Math.min(6, k + 1))}
+                    disabled={bargelloScale >= 6}
+                    aria-label="Larger pattern"
+                    className="rounded border border-border bg-background px-2 py-0.5 text-sm disabled:opacity-40"
+                  >
+                    +
+                  </button>
+                  {bargelloScale > 1 && (
+                    <span className="text-xs text-muted-foreground">
+                      Stitches over {(() => {
+                        const p = BARGELLO_PATTERNS.find((q) => q.id === bargelloPatternId);
+                        if (!p) return "";
+                        const lens = p.kind === "line" ? [...new Set(p.rows)] : [p.length];
+                        return lens.map((l) => l * bargelloScale).join(" and ");
+                      })()} threads
+                    </span>
+                  )}
+                </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-sm">
                     Threads, palest first (designed for{" "}
