@@ -10379,8 +10379,8 @@ function redrawSmallLettering(pixels, w2, h2, grid, gridW, gridH, palette, usage
       }
       if (!inkIdx.length || !restIdx.length) continue;
       const ink = median2(inkIdx), ground = median2(restIdx);
-      const lum = (c) => 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
-      if ((lum(ink) - lum(ground)) * sign < MIN_LUMA_GAP) continue;
+      const lum2 = (c) => 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+      if ((lum2(ink) - lum2(ground)) * sign < MIN_LUMA_GAP) continue;
       const px = (i) => [pixels[i * 3], pixels[i * 3 + 1], pixels[i * 3 + 2]];
       const half = dist(ink, ground) / 2;
       const plain = restIdx.filter((i) => dist(px(i), ground) <= half * 0.6).length / restIdx.length;
@@ -11508,6 +11508,118 @@ function evenStroke(grid, W, H, stroke, thread, isProtected, tol = 1) {
     }
     res.runs++;
   }
+}
+
+// ../../supabase/functions/chart/interior-lines.ts
+var lum = (r, g, b) => 0.299 * r + 0.587 * g + 0.114 * b;
+function traceInteriorLines(src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy, paletteRgb) {
+  const N = gridW * gridH;
+  const frac = new Float32Array(N), sum = new Float32Array(N * 3);
+  const sx = srcW / rw, sy = srcH / rh;
+  for (let gy = 0; gy < rh; gy++) for (let gx = 0; gx < rw; gx++) {
+    const x0 = Math.floor(gx * sx), x1 = Math.max(x0 + 1, Math.floor((gx + 1) * sx));
+    const y0 = Math.floor(gy * sy), y1 = Math.max(y0 + 1, Math.floor((gy + 1) * sy));
+    let dark = 0, all = 0;
+    const c = (gy + oy) * gridW + gx + ox;
+    for (let y = y0; y < y1 && y < srcH; y++) for (let x = x0; x < x1 && x < srcW; x++) {
+      const o = (y * srcW + x) * 3;
+      all++;
+      if (lum(src[o], src[o + 1], src[o + 2]) < 55) {
+        dark++;
+        sum[c * 3] += src[o];
+        sum[c * 3 + 1] += src[o + 1];
+        sum[c * 3 + 2] += src[o + 2];
+      }
+    }
+    frac[c] = all ? dark / all : 0;
+  }
+  const darkIdx = [];
+  paletteRgb.forEach((p, i) => {
+    if (p && lum(...p) < 60) darkIdx.push(i);
+  });
+  if (!darkIdx.length) return 0;
+  const cand = new Uint8Array(N);
+  for (let y = 1; y < gridH - 1; y++) for (let x = 1; x < gridW - 1; x++) {
+    const i = y * gridW + x, p = paletteRgb[grid[i]];
+    if (!p || darkIdx.includes(grid[i]) || lum(...p) < 70 || frac[i] < 0.2 || frac[i] > 0.75) continue;
+    let nl = 0, nn = 0;
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      if (!dx && !dy) continue;
+      const q = paletteRgb[grid[(y + dy) * gridW + x + dx]];
+      if (q && frac[(y + dy) * gridW + x + dx] < 0.2) {
+        nl += lum(...q);
+        nn++;
+      }
+    }
+    if (nn < 3 || nl / nn < lum(...p) - 30) continue;
+    let edge = false;
+    for (const [dx, dy] of [[1, 0], [0, 1], [-1, 0], [0, -1]]) {
+      const a1 = (y + dy) * gridW + x + dx, a2 = (y - dy) * gridW + x - dx;
+      if (darkIdx.includes(grid[a1]) && !darkIdx.includes(grid[a2]) && frac[a2] < 0.2) edge = true;
+    }
+    if (edge) continue;
+    cand[i] = 1;
+  }
+  const seen = new Uint8Array(N);
+  let changed = 0;
+  for (let s = 0; s < N; s++) {
+    if (!cand[s] || seen[s]) continue;
+    const comp = [], st = [s];
+    seen[s] = 1;
+    let touchesDark = false;
+    while (st.length) {
+      const i = st.pop(), x = i % gridW, y = i / gridW | 0;
+      comp.push(i);
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        if (!dx && !dy) continue;
+        const nx = x + dx, ny = y + dy;
+        if (nx < 0 || ny < 0 || nx >= gridW || ny >= gridH) continue;
+        const j = ny * gridW + nx;
+        if (darkIdx.includes(grid[j])) touchesDark = true;
+        if (cand[j] && !seen[j]) {
+          seen[j] = 1;
+          st.push(j);
+        }
+      }
+    }
+    if (comp.length < 2 && !touchesDark) continue;
+    let r = 0, g = 0, b = 0, w2 = 0;
+    for (const i of comp) {
+      const k = frac[i];
+      r += sum[i * 3];
+      g += sum[i * 3 + 1];
+      b += sum[i * 3 + 2];
+      w2 += k > 0 ? 1 : 0;
+    }
+    let px = 0;
+    for (const i of comp) {
+      const x0 = sum[i * 3] + sum[i * 3 + 1] + sum[i * 3 + 2];
+      if (x0) px++;
+    }
+    let n = 0;
+    for (const i of comp) n += frac[i];
+    const totalDark = comp.reduce((a, i) => a + (sum[i * 3] + sum[i * 3 + 1] + sum[i * 3 + 2] > 0 ? 1 : 0), 0);
+    const cnt = comp.length;
+    const mean = [r, g, b];
+    let pxCount = 0;
+    const tot = r + g + b || 1;
+    const shape = [r / tot, g / tot, b / tot];
+    let best = darkIdx[0], bd = Infinity;
+    for (const k of darkIdx) {
+      const p = paletteRgb[k];
+      const pt = p[0] + p[1] + p[2] || 1;
+      const d = Math.hypot(p[0] / pt - shape[0], p[1] / pt - shape[1], p[2] / pt - shape[2]) * 3 + lum(...p) / 255;
+      if (d < bd) {
+        bd = d;
+        best = k;
+      }
+    }
+    for (const i of comp) {
+      grid[i] = best;
+      changed++;
+    }
+  }
+  return changed;
 }
 
 // ../../supabase/functions/chart/eyes.ts
@@ -16282,6 +16394,11 @@ Deno.serve(async (req) => {
         );
         console.log("eyes:", JSON.stringify({ found: eyePoints.length, placed: placedEyes.length }));
       }
+    }
+    if (inputType !== "photo") {
+      const prgb = outPalette.map((p) => !p || p.id === "BG" || String(p.id).includes("NOT_STITCHABLE") ? null : hexToRgb2(p.hex));
+      const n = traceInteriorLines(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, prgb);
+      console.log("interior lines:", n);
     }
     {
       const bgFound = findBackgroundCells(remapped, gridW, gridH);

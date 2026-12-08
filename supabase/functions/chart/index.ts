@@ -30,6 +30,7 @@ import {
 } from "./palette-derivation.ts";
 import { shapeMask } from "./shape-outline.ts";
 import { evenStroke } from "./line-evening.ts";
+import { traceInteriorLines } from "./interior-lines.ts";
 import { eyesPaused, findEyePoints, placeEyes, type EyePoint } from "./eyes.ts";
 import { keepPaleSubject } from "./pale-subject.ts";
 import { findBackgroundCells, BACKGROUND_CODE, BACKGROUND_SYMBOL } from "./background.ts";
@@ -2492,6 +2493,13 @@ Deno.serve(async (req) => {
         );
         console.log("eyes:", JSON.stringify({ found: eyePoints.length, placed: placedEyes.length }));
       }
+    }
+
+    // Interior line work: dark lines thinner than a stitch (interior-lines.ts).
+    if (inputType !== "photo") {
+      const prgb = outPalette.map((p) => (!p || p.id === "BG" || String(p.id).includes("NOT_STITCHABLE") ? null : hexToRgb(p.hex)));
+      const n = traceInteriorLines(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, prgb);
+      console.log("interior lines:", n);
     }
 
     // Background as "B" (background.ts): the plain area round the design
