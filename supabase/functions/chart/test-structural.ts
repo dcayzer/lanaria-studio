@@ -405,3 +405,15 @@ Deno.test("a light band running edge to edge is a picture margin, not a window",
   const a = analyseFrameCandidate({ colour: 1, cells, r0: 5, r1: 14, c0: 0, c1: W - 1 }, grid, W);
   if (a.isFrame) throw new Error("edge-to-edge band was treated as a window frame");
 });
+
+Deno.test("a light frame around a many-coloured picture is not a window", () => {
+  const W = 30, H = 30, grid = new Uint16Array(W * H);
+  for (let r = 5; r <= 24; r++) for (let c = 5; c <= 24; c++) {
+    const edge = r === 5 || r === 24 || c === 5 || c === 24;
+    // pane: mostly colour 3, with fish colours 4, 5 and 6 in it
+    grid[r * W + c] = edge ? 1 : (c < 10 && r < 14) ? 4 : (c > 19 && r > 15) ? 5 : (r === 15 && c < 18) ? 6 : 3;
+  }
+  const cells: number[] = []; for (let i = 0; i < W * H; i++) if (grid[i] === 1) cells.push(i);
+  const a = analyseFrameCandidate({ colour: 1, cells, r0: 5, r1: 24, c0: 5, c1: 24 }, grid, W);
+  if (a.isFrame) throw new Error("a pane full of other colours was treated as glass");
+});

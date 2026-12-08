@@ -338,6 +338,12 @@ export function analyseFrameCandidate(
     for (let c = iC0; c <= iC1; c++) if (!dividerCols.has(c)) paneArea++;
   }
   if (pc < paneArea * MIN_PANE_PURITY) return none;
+  // A window pane is glass: one colour, perhaps with a reflection. A pane
+  // holding several other colours in any amount is a picture of something
+  // (a fish, a figure), and repainting it would erase that.
+  let otherColours = 0;
+  for (const k in paneTally) if (+k !== paneColour && paneTally[+k] >= Math.max(3, paneArea * 0.02)) otherColours++;
+  if (otherColours >= 3) return none;
   return { isFrame: true, hRows, vCols, paneColour, bw: { t: bwT, b: bwB, l: bwL, r: bwR } };
 }
 
