@@ -19,6 +19,12 @@ const MODEL = "@cf/moondream/moondream3.1-9B-A2B";
 const TIMEOUT_MS = 6000;
 const MAX_EYES = 6;
 
+// When the vision service has run out of its allowance, preparing the
+// picture for it only spends the chart's 2-second budget, so it is skipped
+// for a while.
+let pausedUntil = 0;
+export function eyesPaused(): boolean { return Date.now() < pausedUntil; }
+
 /** Ask the vision model where the eyes are. Never throws; [] on any failure. */
 export async function findEyePoints(imageDataUri: string): Promise<EyePoint[]> {
   const accountId = Deno.env.get("CLOUDFLARE_ACCOUNT_ID");
@@ -33,7 +39,7 @@ export async function findEyePoints(imageDataUri: string): Promise<EyePoint[]> {
       body: JSON.stringify({ task: "point", image: imageDataUri, target: "eye", max_objects: MAX_EYES }),
       signal: ctrl.signal,
     });
-    if (!res.ok) return [];
+    if (!res.ok) { if (res.status === 429) pausedUntil = Date.now() + 10 * 60 * 1000; return []; }
     const j = await res.json();
     const pts = (j?.result?.points ?? j?.points ?? []) as Array<Record<string, number>>;
     return pts

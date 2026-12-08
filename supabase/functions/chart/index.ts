@@ -29,7 +29,8 @@ import {
 } from "./palette-derivation.ts";
 import { shapeMask } from "./shape-outline.ts";
 import { evenStroke } from "./line-evening.ts";
-import { findEyePoints, placeEyes, type EyePoint } from "./eyes.ts";
+import { eyesPaused, findEyePoints, placeEyes, type EyePoint } from "./eyes.ts";
+import { keepPaleSubject } from "./pale-subject.ts";
 import { findBackgroundCells, BACKGROUND_CODE, BACKGROUND_SYMBOL } from "./background.ts";
 import { CHART_DIAG, resetChartDiag } from "./diag.ts";
 import {
@@ -501,7 +502,8 @@ Deno.serve(async (req) => {
     // Ask where the eyes are now, in parallel with charting (see eyes.ts).
     const eyePointsPromise: Promise<EyePoint[]> = (async () => {
       try {
-        const scale = Math.min(1, 768 / Math.max(img.width, img.height));
+        if (eyesPaused()) return [];
+        const scale = Math.min(1, 512 / Math.max(img.width, img.height));
         const small = img.clone().resize(Math.max(1, Math.round(img.width * scale)), Math.max(1, Math.round(img.height * scale)));
         const png = await small.encode();
         let bin = "";
@@ -2371,6 +2373,88 @@ Deno.serve(async (req) => {
     if (confettiMin > 0) {
       const folded = foldRareShades(remapped, outPalette, outUsage);
       console.log("rare shades folded:", JSON.stringify(folded));
+    }
+
+    // Pale parts of the subject that the background thread swallowed get
+    // their own pale thread (pale-subject.ts). Before the eyes, which may
+    // sit on such a face.
+    {
+      // The background thread: the commonest stitch round the picture's edge.
+      const tally = new Map<number, number>();
+      const count = (x: number, y: number) => {
+        if (x < 0 || y < 0 || x >= gridW || y >= gridH) return;
+        const v = remapped[y * gridW + x];
+        tally.set(v, (tally.get(v) ?? 0) + 1);
+      };
+      for (let x = ox; x < ox + rw; x++) { count(x, oy); count(x, oy + rh - 1); }
+      for (let y = oy; y < oy + rh; y++) { count(ox, y); count(ox + rw - 1, y); }
+      let bgIndex = -1, top = 0;
+      for (const [v, c] of tally) if (c > top) { top = c; bgIndex = v; }
+      // The picture may sit on a plain margin with its own thread; its
+      // backdrop is then the commonest thread beside that margin. Both count
+      // as background.
+      const bgSet = new Set<number>([bgIndex]);
+      {
+        const beside = new Map<number, number>();
+        for (let y = 0; y < gridH; y++) for (let x = 0; x < gridW; x++) {
+          if (remapped[y * gridW + x] !== bgIndex) continue;
+          for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+            const nx = x + dx, ny = y + dy;
+            if (nx < 0 || ny < 0 || nx >= gridW || ny >= gridH) continue;
+            const v = remapped[ny * gridW + nx];
+            if (v !== bgIndex) beside.set(v, (beside.get(v) ?? 0) + 1);
+          }
+        }
+        let best = -1, most = 0;
+        for (const [v, c] of beside) if (c > most) { most = c; best = v; }
+        // Only a real backdrop: it must fill a good share of the picture.
+        let cnt = 0;
+        for (let i = 0; i < remapped.length; i++) if (remapped[i] === best) cnt++;
+        if (best >= 0 && cnt > remapped.length * 0.15) bgSet.add(best);
+      }
+      const bgIds = new Set([...bgSet].map((v) => outPalette[v]?.id));
+      // Photos have no drawn outlines to tell subject from backdrop.
+      if (inputType !== "photo" && bgIndex >= 0 && !bgIds.has("NOT_STITCHABLE") && !bgIds.has("__NOT_STITCHABLE__")) {
+        const exclude = new Set<number>();
+        palette.forEach((p, i) => { if (bgIds.has(p.id)) exclude.add(i); });
+        let paleAdded = 0;
+        const kept = keepPaleSubject(
+          srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, bgSet,
+          (rgb) => {
+            // Prefer a thread already in the chart; add one only when none is
+            // close, so this never multiplies the colour count.
+            const want = rgbToLab(rgb[0], rgb[1], rgb[2]);
+            let near = -1, nearD = Infinity;
+            outPalette.forEach((p, i) => {
+              if (bgSet.has(i) || p.id === "BG" || p.id === "NOT_STITCHABLE" || p.id === "__NOT_STITCHABLE__") return;
+              const [r, g, b] = hexToRgb(p.hex);
+              const d = Math.sqrt(labDistSq(want, rgbToLab(r, g, b)));
+              if (d < nearD) { nearD = d; near = i; }
+            });
+            if (near >= 0 && (nearD <= 22 || paleAdded >= 2)) return near;
+            paleAdded++;
+            const palIdx = nearestPaletteIndex(rgb, palRgb, exclude);
+            const existing = oldToNew.get(palIdx);
+            if (existing !== undefined) return existing;
+            const newIdx = outPalette.length;
+            const p = palette[palIdx];
+            outPalette.push({ id: p.id, name: p.n, family: p.f, hex: p.hex });
+            oldToNew.set(palIdx, newIdx);
+            let sec = sections.find((sct) => sct.name === p.f);
+            if (!sec) { sec = { name: p.f, paletteIndexes: [] }; sections.push(sec); }
+            sec.paletteIndexes.push(newIdx);
+            outUsage[String(newIdx)] = 0;
+            symMap[String(newIdx)] = SYMBOLS[newIdx % SYMBOLS.length];
+            return newIdx;
+          },
+        );
+        if (kept.cells) {
+          // Usage counts follow the grid.
+          for (const k of Object.keys(outUsage)) outUsage[k] = 0;
+          for (let i = 0; i < remapped.length; i++) outUsage[String(remapped[i])] = (outUsage[String(remapped[i])] ?? 0) + 1;
+        }
+        console.log("pale subject kept:", JSON.stringify(kept));
+      }
     }
 
     // Eyes: make each one at least a stitch (eyes.ts). After every tidy pass,
