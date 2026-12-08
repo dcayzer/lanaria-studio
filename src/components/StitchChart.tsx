@@ -1942,6 +1942,22 @@ export function StitchChart({
       limit: SIMILARITY[similarity],
     });
   }, [mergeOpen, similarity, pixels, chart.palette, chart.width, chart.height]);
+  /** Every stitch of colour `idx` becomes background (B). Joins the existing
+   *  background if there is one; otherwise this colour becomes it, stitched
+   *  in the same thread. */
+  const makeBackground = (idx: number) => {
+    if (!canEdit) return;
+    const entry = chart.palette[idx];
+    if (!entry || isBackground(entry) || entry.id === NOT_STITCHABLE) return;
+    const bgIdx = chart.palette.findIndex((p) => isBackground(p));
+    if (bgIdx >= 0) {
+      mergeColours(bgIdx, idx);
+      return;
+    }
+    const bgEntry = backgroundEntry({ code: entry.id, name: entry.name ?? entry.id, family: entry.family ?? "Other", hex: entry.hex });
+    setHighlightIdx(null);
+    commit({ ...chart, palette: chart.palette.map((p, i) => (i === idx ? bgEntry : p)) });
+  };
   /** Every stitch of `drop` becomes `keep`. */
   const mergeColours = (keep: number, drop: number) => {
     if (!canEdit) return;
@@ -5716,6 +5732,17 @@ export function StitchChart({
                                     {label}
                                   </button>
                                 ))}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    makeBackground(idx);
+                                    setKeySwapIdx(null);
+                                  }}
+                                  title="Every stitch of this colour becomes background (B)"
+                                  className="rounded border border-border bg-background px-2 py-1 text-xs"
+                                >
+                                  Make background
+                                </button>
                               </div>
                             )}
                             {!bg && keySwapMode === "swap" ? (
