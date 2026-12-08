@@ -93,7 +93,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
           "Design needlepoint charts from your own ideas and pictures, and stitch from them.",
       },
       { property: "og:type", content: "website" },
-      { name: "theme-color", content: "#3B4F35" },
+      { name: "theme-color", content: "#6B1E2E" },
       { name: "mobile-web-app-capable", content: "yes" },
       { name: "apple-mobile-web-app-capable", content: "yes" },
       { name: "apple-mobile-web-app-title", content: "Lanaria" },
