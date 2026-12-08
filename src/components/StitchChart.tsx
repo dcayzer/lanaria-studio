@@ -2914,14 +2914,44 @@ export function StitchChart({
     return { type: "bargello", colours: cols, patternId: bargelloPatternId };
   };
 
+  // The last fill applied, so trying another pattern or thread just swaps it
+  // on the chart: the same stitches are refilled from how they were before,
+  // as one undo step, until the stitcher selects something else or edits.
+  const lastFillRef = useRef<{ before: ChartData; cells: Set<number>; after: ChartData } | null>(null);
   const applyFill = () => {
     if (!canEdit || selection.size === 0) return;
     const fill = buildFill();
     if (!fill) return;
     const next = applyBackgroundFill(chart, selection, fill);
     commit(next);
+    lastFillRef.current = { before: chart, cells: new Set(selection), after: next };
     setSelection(new Set());
   };
+  const fillKey = JSON.stringify([
+    fillType, bargelloPatternId, bargelloColors.map((c) => c?.code ?? null),
+    stripeColors.map((c) => c?.code ?? null), ginghamColors.map((c) => c?.code ?? null),
+    solidColor?.code ?? null, stripeWidth, stripeOrientation, ginghamBlockSize,
+  ]);
+  useEffect(() => {
+    const last = lastFillRef.current;
+    if (!last || mode !== "background" || selection.size > 0 || !canEdit) return;
+    // Only while the chart is still exactly as the fill left it.
+    if (chart !== last.after && JSON.stringify(chart.pixelsRLE) !== JSON.stringify(last.after.pixelsRLE)) {
+      lastFillRef.current = null;
+      return;
+    }
+    const fill = buildFill();
+    if (!fill) return;
+    const next = applyBackgroundFill(last.before, last.cells, fill);
+    lastFillRef.current = { ...last, after: next };
+    lastEmittedRef.current = next;
+    setFuture([]);
+    onChange?.(next);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fillKey]);
+  useEffect(() => {
+    if (mode !== "background") lastFillRef.current = null;
+  }, [mode]);
 
   const fillReady = !!buildFill() && selection.size > 0;
 
@@ -5105,7 +5135,12 @@ export function StitchChart({
           </div>
 
           <div className="mt-4 flex flex-wrap items-center justify-end gap-3">
-            {!fillReady && (
+            {lastFillRef.current && selection.size === 0 && (
+              <span className="w-full text-xs text-muted-foreground">
+                Tap another pattern or thread to try it on the same area. Undo goes back to before the fill.
+              </span>
+            )}
+            {!fillReady && !(lastFillRef.current && selection.size === 0) && (
               <span className="text-xs text-muted-foreground">
                 {selection.size === 0
                   ? "Select an area on the chart first."
