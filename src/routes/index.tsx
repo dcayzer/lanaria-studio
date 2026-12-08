@@ -4003,7 +4003,7 @@ function Index() {
                                   </SelectContent>
                                 </Select>
                               </div>
-                              <div className="hidden space-y-2" data-held-back="art-style">
+                              <div className="space-y-2">
                                 <Label>Art style</Label>
                                 <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label="Art style">
                                   {ART_STYLES.map((a) => (
@@ -4144,7 +4144,7 @@ function Index() {
                                         </button>
                                       ))}
                                     </div>
-                                    <label className="hidden items-start gap-2 rounded-md border border-border bg-secondary/40 px-3 py-2" data-geometric-toggle>
+                                    <label className="flex items-start gap-2 rounded-md border border-border bg-secondary/40 px-3 py-2" data-geometric-toggle>
                                       <Checkbox
                                         checked={geometricDesign}
                                         onCheckedChange={(c) => setGeometricDesign(!!c)}
