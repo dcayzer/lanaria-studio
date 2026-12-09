@@ -9253,7 +9253,7 @@ function analyseFrameCandidate(region, grid, gridW) {
   const none = { isFrame: false, hRows: [], vCols: [], paneColour: -1, bw: { t: 1, b: 1, l: 1, r: 1 } };
   const { r0, r1, c0, c1 } = region;
   const h2 = r1 - r0 + 1, w2 = c1 - c0 + 1;
-  if (h2 < 7 || w2 < 7) return none;
+  if (h2 < 5 || w2 < 5) return none;
   const gridH = Math.floor(grid.length / gridW);
   if (c0 === 0 && c1 === gridW - 1 || r0 === 0 && r1 === gridH - 1) return none;
   const cellSet = new Set(region.cells);
@@ -9450,7 +9450,7 @@ function buildStructuralModel(grid, gridW, gridH, outPalette, segmentStampedCell
   for (const region of lightRegions) {
     const a = analyseFrameCandidate(region, grid, gridW);
     const rH = region.r1 - region.r0 + 1, rW = region.c1 - region.c0 + 1;
-    if (rH < 7 || rW < 7) continue;
+    if (rH < 5 || rW < 5) continue;
     if (a.isFrame) {
       model.frames.push({
         kind: "frame",
@@ -9778,6 +9778,14 @@ function renderModel(model, grid, outUsage, outPalette, renderFreeLines = true) 
 }
 function runStructuralPass(grid, gridW, gridH, outPalette, outUsage, segmentStampedCells, opts = {}) {
   const model = buildStructuralModel(grid, gridW, gridH, outPalette, segmentStampedCells, opts.canvasShape);
+  if (opts.verifyFrame) {
+    const kept = model.frames.filter((f) => opts.verifyFrame(f));
+    if (kept.length !== model.frames.length) {
+      console.log("structural frames rejected (no straight edges in the picture):", model.frames.length - kept.length);
+      for (const f of kept) f.pairId = null;
+      model.frames = kept;
+    }
+  }
   const before = model.frames.map((f) => ({ ...f }));
   applyConstraints(model);
   renderModel(model, grid, outUsage, outPalette, opts.renderFreeLines ?? true);
@@ -16052,7 +16060,15 @@ Deno.serve(async (req) => {
         outPalette,
         outUsage,
         segmentStampedCells,
-        { renderFreeLines: false, canvasShape: shape }
+        {
+          renderFreeLines: false,
+          canvasShape: shape,
+          // A window frame is drawn with straight edges. Each of its four
+          // sides must show in the source picture as one straight line of
+          // the frame's colour along the whole side; chance clusters in a
+          // busy pattern (toile, a mallet's band) do not (Delaney, 9 Dec 2026).
+          verifyFrame: (f) => frameHasStraightEdges(srcPixelRgb, srcW, srcH, rw, rh, ox, oy, f)
+        }
       );
       structuralOwnedCells = structuralModel.ownedCells;
       console.log("structural model (LIVE):", JSON.stringify({
@@ -16536,6 +16552,75 @@ Deno.serve(async (req) => {
     );
   }
 });
+function frameHasStraightEdges(src, srcW, srcH, rw, rh, ox, oy, f) {
+  const sx = srcW / rw, sy = srcH / rh;
+  const X = (c) => Math.max(0, Math.min(srcW, Math.round((c - ox) * sx)));
+  const Y = (r) => Math.max(0, Math.min(srcH, Math.round((r - oy) * sy)));
+  let R = 0, G = 0, B = 0, N = 0;
+  const addCell = (r, c) => {
+    for (let y = Y(r); y < Y(r + 1); y++) for (let x = X(c); x < X(c + 1); x++) {
+      const o = (y * srcW + x) * 3;
+      R += src[o];
+      G += src[o + 1];
+      B += src[o + 2];
+      N++;
+    }
+  };
+  for (let c = f.c0; c <= f.c1; c++) {
+    addCell(f.r0, c);
+    addCell(f.r1, c);
+  }
+  for (let r = f.r0 + 1; r < f.r1; r++) {
+    addCell(r, f.c0);
+    addCell(r, f.c1);
+  }
+  if (!N) return false;
+  R /= N;
+  G /= N;
+  B /= N;
+  const near = (o) => Math.hypot(src[o] - R, src[o + 1] - G, src[o + 2] - B) < 60;
+  const side = (horizontal, at, from, to) => {
+    let best = 0;
+    if (horizontal) {
+      const x0 = X(from), x1 = X(to + 1);
+      for (let y = Math.max(0, Y(at) - Math.round(sy / 2)); y < Math.min(srcH, Y(at + 1) + Math.round(sy / 2)); y++) {
+        let hit = 0;
+        for (let x = x0; x < x1; x++) if (near((y * srcW + x) * 3)) hit++;
+        best = Math.max(best, hit / Math.max(1, x1 - x0));
+      }
+    } else {
+      const y0 = Y(from), y1 = Y(to + 1);
+      for (let x = Math.max(0, X(at) - Math.round(sx / 2)); x < Math.min(srcW, X(at + 1) + Math.round(sx / 2)); x++) {
+        let hit = 0;
+        for (let y = y0; y < y1; y++) if (near((y * srcW + x) * 3)) hit++;
+        best = Math.max(best, hit / Math.max(1, y1 - y0));
+      }
+    }
+    return best;
+  };
+  const scores = [side(true, f.r0, f.c0, f.c1), side(true, f.r1, f.c0, f.c1), side(false, f.c0, f.r0, f.r1), side(false, f.c1, f.r0, f.r1)];
+  const share = (cells) => {
+    let hit = 0, all = 0;
+    for (const [r, c] of cells) for (let y = Y(r); y < Y(r + 1); y++) for (let x = X(c); x < X(c + 1); x++) {
+      all++;
+      if (near((y * srcW + x) * 3)) hit++;
+    }
+    return all ? hit / all : 1;
+  };
+  const inner = [], outer = [];
+  for (let r = f.r0 + 2; r <= f.r1 - 2; r++) for (let c = f.c0 + 2; c <= f.c1 - 2; c++) inner.push([r, c]);
+  for (let c = f.c0 - 1; c <= f.c1 + 1; c++) {
+    outer.push([f.r0 - 1, c]);
+    outer.push([f.r1 + 1, c]);
+  }
+  for (let r = f.r0; r <= f.r1; r++) {
+    outer.push([r, f.c0 - 1]);
+    outer.push([r, f.c1 + 1]);
+  }
+  const pane = share(inner), ground = share(outer.filter(([r, c]) => r >= oy && c >= ox && r < oy + rh && c < ox + rw));
+  console.log("frame straightness:", JSON.stringify({ f: [f.r0, f.c0, f.r1, f.c1], scores: scores.map((v) => +v.toFixed(2)), pane: +pane.toFixed(2), ground: +ground.toFixed(2) }));
+  return scores.every((v) => v >= 0.8) && pane < 0.4 && ground < 0.5;
+}
 
 // app-entry.ts
 async function runChart(req, vars) {

@@ -182,10 +182,7 @@ export function analyseFrameCandidate(
   const none = { isFrame: false, hRows: [], vCols: [], paneColour: -1, bw: { t: 1, b: 1, l: 1, r: 1 } };
   const { r0, r1, c0, c1 } = region;
   const h = r1 - r0 + 1, w = c1 - c0 + 1;
-  // At least 7 stitches each way: smaller "frames" are chance clusters in
-  // busy patterns (Delaney, 9 Dec 2026: toile drapery charted with small
-  // hollow squares), not windows with a frame and panes.
-  if (h < 7 || w < 7) return none;
+  if (h < 5 || w < 5) return none;
   // A light band that runs edge to edge across the whole canvas is the
   // picture's own margin or mount (a wide image placed on a square canvas),
   // not a window. Treating it as one filled the whole picture with a single
@@ -437,7 +434,7 @@ export function buildStructuralModel(
   for (const region of lightRegions) {
     const a = analyseFrameCandidate(region, grid, gridW);
     const rH = region.r1 - region.r0 + 1, rW = region.c1 - region.c0 + 1;
-    if (rH < 7 || rW < 7) continue;
+    if (rH < 5 || rW < 5) continue;
 
     if (a.isFrame) {
       model.frames.push({
@@ -817,9 +814,21 @@ export function runStructuralPass(
   outPalette: PaletteEntry[],
   outUsage: Record<string, number>,
   segmentStampedCells: Set<number>,
-  opts: { renderFreeLines?: boolean; canvasShape?: string | null } = {},
+  opts: {
+    renderFreeLines?: boolean; canvasShape?: string | null;
+    /** True when the source picture really has this frame (straight edges). */
+    verifyFrame?: (f: { r0: number; c0: number; r1: number; c1: number }) => boolean;
+  } = {},
 ): StructuralModel {
   const model = buildStructuralModel(grid, gridW, gridH, outPalette, segmentStampedCells, opts.canvasShape);
+  if (opts.verifyFrame) {
+    const kept = model.frames.filter((f) => opts.verifyFrame!(f));
+    if (kept.length !== model.frames.length) {
+      console.log("structural frames rejected (no straight edges in the picture):", model.frames.length - kept.length);
+      for (const f of kept) f.pairId = null;
+      model.frames = kept;
+    }
+  }
 
   // Snapshot frame footprints BEFORE constraints so shrunk frames get their
   // orphaned cells cleared back to the surrounding fill.

@@ -2023,7 +2023,14 @@ Deno.serve(async (req) => {
     try {
       const structuralModel = runStructuralPass(
         remapped, gridW, gridH, outPalette, outUsage, segmentStampedCells,
-        { renderFreeLines: false, canvasShape: shape },
+        {
+          renderFreeLines: false, canvasShape: shape,
+          // A window frame is drawn with straight edges. Each of its four
+          // sides must show in the source picture as one straight line of
+          // the frame's colour along the whole side; chance clusters in a
+          // busy pattern (toile, a mallet's band) do not (Delaney, 9 Dec 2026).
+          verifyFrame: (f) => frameHasStraightEdges(srcPixelRgb, srcW, srcH, rw, rh, ox, oy, f),
+        },
       );
       structuralOwnedCells = structuralModel.ownedCells;
       console.log("structural model (LIVE):", JSON.stringify({
@@ -2594,3 +2601,58 @@ Deno.serve(async (req) => {
     );
   }
 });
+
+function frameHasStraightEdges(
+  src: Uint8Array, srcW: number, srcH: number, rw: number, rh: number, ox: number, oy: number,
+  f: { r0: number; c0: number; r1: number; c1: number },
+): boolean {
+  const sx = srcW / rw, sy = srcH / rh;
+  const X = (c: number) => Math.max(0, Math.min(srcW, Math.round((c - ox) * sx)));
+  const Y = (r: number) => Math.max(0, Math.min(srcH, Math.round((r - oy) * sy)));
+  // The frame's colour: the source pixels of its border cells.
+  let R = 0, G = 0, B = 0, N = 0;
+  const addCell = (r: number, c: number) => {
+    for (let y = Y(r); y < Y(r + 1); y++) for (let x = X(c); x < X(c + 1); x++) {
+      const o = (y * srcW + x) * 3; R += src[o]; G += src[o + 1]; B += src[o + 2]; N++;
+    }
+  };
+  for (let c = f.c0; c <= f.c1; c++) { addCell(f.r0, c); addCell(f.r1, c); }
+  for (let r = f.r0 + 1; r < f.r1; r++) { addCell(r, f.c0); addCell(r, f.c1); }
+  if (!N) return false;
+  R /= N; G /= N; B /= N;
+  const near = (o: number) => Math.hypot(src[o] - R, src[o + 1] - G, src[o + 2] - B) < 60;
+  // Best straight run along one side: any source row (or column) within the
+  // side's stitch, give or take half a stitch, matching along 80% of it.
+  const side = (horizontal: boolean, at: number, from: number, to: number) => {
+    let best = 0;
+    if (horizontal) {
+      const x0 = X(from), x1 = X(to + 1);
+      for (let y = Math.max(0, Y(at) - Math.round(sy / 2)); y < Math.min(srcH, Y(at + 1) + Math.round(sy / 2)); y++) {
+        let hit = 0; for (let x = x0; x < x1; x++) if (near((y * srcW + x) * 3)) hit++;
+        best = Math.max(best, hit / Math.max(1, x1 - x0));
+      }
+    } else {
+      const y0 = Y(from), y1 = Y(to + 1);
+      for (let x = Math.max(0, X(at) - Math.round(sx / 2)); x < Math.min(srcW, X(at + 1) + Math.round(sx / 2)); x++) {
+        let hit = 0; for (let y = y0; y < y1; y++) if (near((y * srcW + x) * 3)) hit++;
+        best = Math.max(best, hit / Math.max(1, y1 - y0));
+      }
+    }
+    return best;
+  };
+  const scores = [side(true, f.r0, f.c0, f.c1), side(true, f.r1, f.c0, f.c1), side(false, f.c0, f.r0, f.r1), side(false, f.c1, f.r0, f.r1)];
+  // A frame is a band: the pane inside it and the ground just outside it
+  // are other colours, so the edges are edges and not part of a larger area.
+  const share = (cells: [number, number][]) => {
+    let hit = 0, all = 0;
+    for (const [r, c] of cells) for (let y = Y(r); y < Y(r + 1); y++) for (let x = X(c); x < X(c + 1); x++) { all++; if (near((y * srcW + x) * 3)) hit++; }
+    return all ? hit / all : 1;
+  };
+  const inner: [number, number][] = [], outer: [number, number][] = [];
+  for (let r = f.r0 + 2; r <= f.r1 - 2; r++) for (let c = f.c0 + 2; c <= f.c1 - 2; c++) inner.push([r, c]);
+  for (let c = f.c0 - 1; c <= f.c1 + 1; c++) { outer.push([f.r0 - 1, c]); outer.push([f.r1 + 1, c]); }
+  for (let r = f.r0; r <= f.r1; r++) { outer.push([r, f.c0 - 1]); outer.push([r, f.c1 + 1]); }
+  const pane = share(inner), ground = share(outer.filter(([r, c]) => r >= oy && c >= ox && r < oy + rh && c < ox + rw));
+  console.log("frame straightness:", JSON.stringify({ f: [f.r0, f.c0, f.r1, f.c1], scores: scores.map((v) => +v.toFixed(2)), pane: +pane.toFixed(2), ground: +ground.toFixed(2) }));
+  return scores.every((v) => v >= 0.8) && pane < 0.4 && ground < 0.5;
+}
