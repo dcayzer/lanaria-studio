@@ -301,7 +301,25 @@ export function StitchChart({
     el.addEventListener("gesturechange", stop, { passive: false } as AddEventListenerOptions);
     el.addEventListener("gestureend", stop, { passive: false } as AddEventListenerOptions);
     el.addEventListener("touchmove", multi, { passive: false });
+    // A shape drag owns the finger: keep the browser from taking the
+    // gesture over, and keep following the finger if it already has.
+    const shapeMove = (e: TouchEvent) => {
+      if (e.touches.length !== 1 || !shapeDragRef.current.active) return;
+      e.preventDefault();
+      const t = e.touches[0];
+      shapeTouchRef.current?.move(t.clientX, t.clientY);
+    };
+    const shapeEnd = (e: TouchEvent) => {
+      if (!shapeDragRef.current.active || e.touches.length > 0) return;
+      shapeTouchRef.current?.end();
+    };
+    el.addEventListener("touchmove", shapeMove, { passive: false });
+    el.addEventListener("touchend", shapeEnd);
+    el.addEventListener("touchcancel", shapeEnd);
     return () => {
+      el.removeEventListener("touchmove", shapeMove);
+      el.removeEventListener("touchend", shapeEnd);
+      el.removeEventListener("touchcancel", shapeEnd);
       el.removeEventListener("gesturestart", stop);
       el.removeEventListener("gesturechange", stop);
       el.removeEventListener("gestureend", stop);
@@ -576,6 +594,7 @@ export function StitchChart({
   const [shapeThickness, setShapeThickness] = useState(1);
   const [shapeStart, setShapeStart] = useState<{ x: number; y: number } | null>(null);
   const [shapeEnd, setShapeEnd] = useState<{ x: number; y: number } | null>(null);
+  const shapeTouchRef = useRef<{ move: (x: number, y: number) => void; end: () => void; last: { x: number; y: number } | null } | null>(null);
   const shapeDragRef = useRef<{ active: boolean }>({ active: false });
 
   // Motifs mode -- select/drag a placed motif that still has its identity.
@@ -2552,6 +2571,7 @@ export function StitchChart({
     if (mode === "shapes") {
       if (!paintColor) return;
       shapeDragRef.current.active = true;
+      if (shapeTouchRef.current) shapeTouchRef.current.last = null;
       setShapeStart({ x: cell.x, y: cell.y });
       setShapeEnd({ x: cell.x, y: cell.y });
       return;
@@ -2803,6 +2823,58 @@ export function StitchChart({
     }
   };
 
+  const commitShapeDrag = (endOverride?: { x: number; y: number }) => {
+    shapeDragRef.current.active = false;
+    if (canEdit && paintColor && shapeStart && (endOverride ?? shapeEnd)) {
+      const notStitchableIdxShape = chart.palette.findIndex((p) => p.id === NOT_STITCHABLE);
+      const dims = { width: chart.width, height: chart.height };
+      const effectiveThickness =
+        (shapeKind === "rect" || shapeKind === "circle" || shapeKind === "triangle") &&
+        rectFillMode === "filled"
+          ? 1
+          : shapeThickness;
+      const opts = {
+        thickness: effectiveThickness,
+        cells: pixels,
+        sentinel: notStitchableIdxShape >= 0 ? notStitchableIdxShape : undefined,
+      };
+      const a: ShapePoint = shapeStart;
+      const b: ShapePoint = (endOverride ?? shapeEnd)!;
+      const result =
+        shapeKind === "line"
+          ? lineCells(a, b, dims, opts)
+          : shapeKind === "circle"
+            ? ellipseCells(a, b, dims, rectFillMode, opts)
+            : shapeKind === "triangle"
+              ? triangleCells(a, b, dims, rectFillMode, opts)
+              : rectCells(a, b, dims, rectFillMode, opts);
+      if (result.cells.length > 0) {
+        let next: { pixels: Uint16Array; palette: ChartPaletteEntry[] } = {
+          pixels: new Uint16Array(pixels),
+          palette: chart.palette.slice(),
+        };
+        next = paintCellsInLive(next, result.cells, paintColor);
+        commit({
+          ...chart,
+          ...rebuildChart(chart.width, chart.height, next.palette, next.pixels),
+        });
+      }
+    }
+    setShapeStart(null);
+    setShapeEnd(null);
+  };
+  shapeTouchRef.current = {
+    move: (clientX, clientY) => {
+      const pt = chartPoint({ clientX, clientY });
+      const x = Math.min(chart.width - 1, Math.max(0, Math.floor(pt.x / cellSize)));
+      const y = Math.min(chart.height - 1, Math.max(0, Math.floor(pt.y / cellSize)));
+      shapeTouchRef.current!.last = { x, y };
+      setShapeEnd({ x, y });
+    },
+    end: () => commitShapeDrag(shapeTouchRef.current?.last ?? undefined),
+    last: shapeTouchRef.current?.last ?? null,
+  };
+
   const onPointerUp = (e: React.PointerEvent<HTMLElement>) => {
     try {
       e.currentTarget.releasePointerCapture(e.pointerId);
@@ -2873,44 +2945,11 @@ export function StitchChart({
         setLive(null);
       }
     } else if (mode === "shapes" && shapeDragRef.current.active) {
-      shapeDragRef.current.active = false;
-      if (canEdit && paintColor && shapeStart && shapeEnd) {
-        const notStitchableIdxShape = chart.palette.findIndex((p) => p.id === NOT_STITCHABLE);
-        const dims = { width: chart.width, height: chart.height };
-        const effectiveThickness =
-          (shapeKind === "rect" || shapeKind === "circle" || shapeKind === "triangle") &&
-          rectFillMode === "filled"
-            ? 1
-            : shapeThickness;
-        const opts = {
-          thickness: effectiveThickness,
-          cells: pixels,
-          sentinel: notStitchableIdxShape >= 0 ? notStitchableIdxShape : undefined,
-        };
-        const a: ShapePoint = shapeStart;
-        const b: ShapePoint = shapeEnd;
-        const result =
-          shapeKind === "line"
-            ? lineCells(a, b, dims, opts)
-            : shapeKind === "circle"
-              ? ellipseCells(a, b, dims, rectFillMode, opts)
-              : shapeKind === "triangle"
-                ? triangleCells(a, b, dims, rectFillMode, opts)
-                : rectCells(a, b, dims, rectFillMode, opts);
-        if (result.cells.length > 0) {
-          let next: { pixels: Uint16Array; palette: ChartPaletteEntry[] } = {
-            pixels: new Uint16Array(pixels),
-            palette: chart.palette.slice(),
-          };
-          next = paintCellsInLive(next, result.cells, paintColor);
-          commit({
-            ...chart,
-            ...rebuildChart(chart.width, chart.height, next.palette, next.pixels),
-          });
-        }
-      }
-      setShapeStart(null);
-      setShapeEnd(null);
+      // iPhone Safari may cancel a long finger drag part-way; the shape then
+      // keeps following the finger through touch events and commits when
+      // the finger lifts (see shapeTouchRef), not at the point of cancel.
+      if (e.type === "pointercancel" && e.pointerType === "touch") return;
+      commitShapeDrag();
     } else if (mode === "select") {
       selectRef.current.active = false;
       floatDragRef.current = null;
