@@ -4039,6 +4039,7 @@ function Index() {
                                   </SelectContent>
                                 </Select>
                               </div>
+                              {ART_STYLES.length > 1 && (
                               <div className="space-y-2">
                                 <Label>Art style</Label>
                                 <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label="Art style">
@@ -4063,6 +4064,7 @@ function Index() {
                                   {ART_STYLES.find((a) => a.id === artStyle)?.hint}
                                 </p>
                               </div>
+                              )}
                               {canvasShape !== "brick" && (
                                 <>
                                   <div className="space-y-2">

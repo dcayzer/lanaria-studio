@@ -97,6 +97,9 @@ export function applyShapeRules(g: Uint16Array, W: number, H: number): number {
         // Fill chips, but never cut off points: at most 8% of the shape may
         // lie outside the exact shape.
         if (n - inter > Math.max(1, 0.08 * n)) continue;
+        // Only fill chips: a few missing stitches, never a hole or a curve.
+        // A circle is missing its four corners, a ring its middle; both stay.
+        if (c.length - inter > Math.max(1, 0.12 * n)) continue;
         if (iou > bestIou + 0.02) { bestIou = iou; best = c; }
       }
       if (!best || bestIou < 0.7) continue;

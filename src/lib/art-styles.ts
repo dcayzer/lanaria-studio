@@ -4,16 +4,10 @@ export type ArtStyleId =
   | "classic" | "preppy" | "botanical" | "whimsical" | "vintage"
   | "folk" | "ornate" | "popart" | "realistic";
 
+// Only the house style for launch (Delaney, 9 Dec 2026). The other styles'
+// wording is kept in supabase/functions/generate/art-styles.ts for later.
 export const ART_STYLES: { id: ArtStyleId; label: string; hint: string }[] = [
-  { id: "classic", label: "Classic", hint: "Clean, flat colour. Charts most crisply." },
-  { id: "preppy", label: "Preppy", hint: "Bright, bold and graphic: hot pink, kelly green, cobalt." },
-  { id: "botanical", label: "Botanical", hint: "Like a botanical illustration plate." },
-  { id: "whimsical", label: "Whimsical", hint: "Charming storybook illustration." },
-  { id: "vintage", label: "Vintage", hint: "Early 20th-century lithograph, soft muted colours." },
-  { id: "folk", label: "Folk", hint: "Stylised shapes and rich traditional colours." },
-  { id: "ornate", label: "Ornate", hint: "Scrolling heritage detail, jewel tones and gold." },
-  { id: "popart", label: "Pop art", hint: "Bold outlines and bright primary colours." },
-  { id: "realistic", label: "Realistic", hint: "Lifelike painting. Uses more thread colours." },
+  { id: "classic", label: "Lanaria", hint: "The house style." },
 ];
 
 export function isArtStyle(v: unknown): v is ArtStyleId {

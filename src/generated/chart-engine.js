@@ -2677,6 +2677,7 @@ function applyShapeRules(g, W, H) {
         for (const [x, y] of c) if (own.has(y * W + x)) inter++;
         const iou = inter / (c.length + n - inter);
         if (n - inter > Math.max(1, 0.08 * n)) continue;
+        if (c.length - inter > Math.max(1, 0.12 * n)) continue;
         if (iou > bestIou + 0.02) {
           bestIou = iou;
           best = c;
