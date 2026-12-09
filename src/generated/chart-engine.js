@@ -9253,7 +9253,7 @@ function analyseFrameCandidate(region, grid, gridW) {
   const none = { isFrame: false, hRows: [], vCols: [], paneColour: -1, bw: { t: 1, b: 1, l: 1, r: 1 } };
   const { r0, r1, c0, c1 } = region;
   const h2 = r1 - r0 + 1, w2 = c1 - c0 + 1;
-  if (h2 < 5 || w2 < 5) return none;
+  if (h2 < 7 || w2 < 7) return none;
   const gridH = Math.floor(grid.length / gridW);
   if (c0 === 0 && c1 === gridW - 1 || r0 === 0 && r1 === gridH - 1) return none;
   const cellSet = new Set(region.cells);
@@ -9450,7 +9450,7 @@ function buildStructuralModel(grid, gridW, gridH, outPalette, segmentStampedCell
   for (const region of lightRegions) {
     const a = analyseFrameCandidate(region, grid, gridW);
     const rH = region.r1 - region.r0 + 1, rW = region.c1 - region.c0 + 1;
-    if (rH < 5 || rW < 5) continue;
+    if (rH < 7 || rW < 7) continue;
     if (a.isFrame) {
       model.frames.push({
         kind: "frame",

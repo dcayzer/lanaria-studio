@@ -132,9 +132,10 @@ const designSteps = [
   { id: "thread-brand", number: "02", title: "Thread Brand" },
   { id: "image", number: "03", title: "Image" },
   { id: "text-lettering", number: "04", title: "Text & Lettering" },
-  { id: "monogram", number: "05", title: "Monogram" },
-  { id: "border-frame", number: "06", title: "Border & Frame" },
-  { id: "image-tuning", number: "07", title: "Image Tuning" },
+  // Monogram step hidden for launch (Delaney, 9 Dec 2026): its styles are
+  // the same as Text & Lettering. Saved monograms still show.
+  { id: "border-frame", number: "05", title: "Border & Frame" },
+  { id: "image-tuning", number: "06", title: "Image Tuning" },
 ];
 
 const STYLE_PRESETS = [
@@ -4087,7 +4088,8 @@ function Index() {
                                       "Generate"
                                     )}
                                   </Button>
-                                  {userText.trim() && (
+                                  {/* Prompt preview: internal only, hidden from customers. */}
+                                  {false && userText.trim() && (
                                     <div className="space-y-2 rounded-md border border-border bg-secondary/30 p-3">
                                       <p className="text-[10px] uppercase tracking-[0.2em] text-muted-foreground">Prompt preview</p>
                                       <div className="space-y-1 text-xs">

@@ -182,7 +182,10 @@ export function analyseFrameCandidate(
   const none = { isFrame: false, hRows: [], vCols: [], paneColour: -1, bw: { t: 1, b: 1, l: 1, r: 1 } };
   const { r0, r1, c0, c1 } = region;
   const h = r1 - r0 + 1, w = c1 - c0 + 1;
-  if (h < 5 || w < 5) return none;
+  // At least 7 stitches each way: smaller "frames" are chance clusters in
+  // busy patterns (Delaney, 9 Dec 2026: toile drapery charted with small
+  // hollow squares), not windows with a frame and panes.
+  if (h < 7 || w < 7) return none;
   // A light band that runs edge to edge across the whole canvas is the
   // picture's own margin or mount (a wide image placed on a square canvas),
   // not a window. Treating it as one filled the whole picture with a single
@@ -434,7 +437,7 @@ export function buildStructuralModel(
   for (const region of lightRegions) {
     const a = analyseFrameCandidate(region, grid, gridW);
     const rH = region.r1 - region.r0 + 1, rW = region.c1 - region.c0 + 1;
-    if (rH < 5 || rW < 5) continue;
+    if (rH < 7 || rW < 7) continue;
 
     if (a.isFrame) {
       model.frames.push({
