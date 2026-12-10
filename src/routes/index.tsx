@@ -68,6 +68,7 @@ import { shapeMask, applyShapeMask, NOT_STITCHABLE } from "@/lib/canvas-shape-ma
 import { buildBrickSlotPrompt, type BrickPatternMode, type BrickSlotKind, type BrickSlotContentMode } from "@/lib/brick-layout";
 import { drawBrickComposition, type BrickSlotImages } from "@/lib/brick-compose";
 import { chartToCodeGrid, codeGridToChart } from "@/lib/chart-layer-compositor";
+import { applyBackgroundFill, type FillSpec } from "@/lib/chart-data";
 import { liftPicture } from "@/lib/lift-picture";
 import { bakeEditedLettering, editsUnderLettering, letteringCopiedElsewhere } from "@/lib/bake-lettering";
 import { useAuth } from "@/lib/auth-context";
@@ -2568,6 +2569,38 @@ function Index() {
     return !!last && chartBaseRef.current === last.after && chartDataRef.current === last.shown;
   }
 
+  /** "Make background" on a colour (Delaney, 10 Dec 2026: grass in a placed
+   *  motif stayed on a Bargello background). The colour leaves every placed
+   *  motif, so the background shows through, and its stitches on the chart
+   *  itself take the background fill (in step with the pattern) when there
+   *  is one. Returns false to let the chart handle a plain recolour. */
+  function handleMakeBackground(code: string, bgFill: FillSpec | null): boolean {
+    if (!chartBaseRef.current || !lastCompositeRef.current || !chartDataRef.current) return false;
+    const inMotif = placedMotifs.some((m) => m.cells.some((r) => r.includes(code)));
+    if (!inMotif && !bgFill) return false;
+    const folded = foldManualEdits(placedMotifs);
+    let base = folded.base;
+    if (bgFill) {
+      const grid = chartToCodeGrid(base);
+      const mask = new Set<number>();
+      grid.forEach((row, y) => row.forEach((c, x) => { if (c === code) mask.add(y * base.width + x); }));
+      if (mask.size) base = applyBackgroundFill(base, mask, bgFill);
+    }
+    const motifs = folded.motifs.map((m) =>
+      m.cells.some((r) => r.includes(code))
+        ? { ...m, cells: m.cells.map((r) => r.map((c) => (c === code ? LAYER_SENTINEL : c))) }
+        : m,
+    );
+    undoableChartRef.current = chartDataRef.current;
+    chartBaseRef.current = base;
+    lastCompositeRef.current = chartDataRef.current; // edits are folded in already
+    const next = recomposeChart(base, true, motifs);
+    lastCompositeRef.current = next;
+    setPlacedMotifs(motifs);
+    setChartData(next);
+    return true;
+  }
+
   function handleTileFillRescale(scale: number) {
     const last = lastTileFillRef.current;
     if (!last || !lastTileFillCurrent() || !last.before || last.scale === scale) return;
@@ -4739,6 +4772,7 @@ function Index() {
                   onTileFillApply={(region, scale) => handleTileFillApply(region, scale)}
                   onTileFillRescale={handleTileFillRescale}
                   onTileFillUndo={handleTileFillUndo}
+                  onMakeBackground={handleMakeBackground}
                   undoableChartRef={undoableChartRef}
                   onSaveAsMotif={handleSaveAsMotif}
                   placedMotifs={placedMotifs.map((m): PlacedMotifView => {

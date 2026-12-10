@@ -202,6 +202,7 @@ export function StitchChart({
   onTileFillRescale,
   onTileFillUndo,
   undoableChartRef,
+  onMakeBackground,
   onSaveAsMotif,
   placedMotifs,
   motifSentinel,
@@ -261,6 +262,9 @@ export function StitchChart({
   /** When the parent changes the chart as an edit (tile fill), it sets this to
    *  the chart before, so the change joins Undo instead of resetting history. */
   undoableChartRef?: React.MutableRefObject<ChartData | "replace" | null>;
+  /** The page handles "Make background" when the colour is in a placed motif
+   *  or the background has a fill; returns false to leave it to the chart. */
+  onMakeBackground?: (code: string, bgFill: FillSpec | null) => boolean;
   /** Called with the extracted cells when saving current selection as a personal motif. */
   onSaveAsMotif?: (cells: (ChartPaletteEntry | null)[], w: number, h: number) => void;
   /** Motifs placed as live layers, bottom-to-top. Omit to hide the Motifs tool. */
@@ -2024,6 +2028,10 @@ export function StitchChart({
     // A filled background (Bargello, stripes, gingham, a plain thread):
     // these stitches join it, continuing the pattern in step with the rest.
     const bgFill = chart.backgroundFill ?? bgFillRef.current;
+    if (onMakeBackground?.(entry.id, bgFill ?? null)) {
+      setHighlightIdx(null);
+      return;
+    }
     if (bgFill) {
       const mask = new Set<number>();
       for (let i = 0; i < pixels.length; i++) if (pixels[i] === idx) mask.add(i);
