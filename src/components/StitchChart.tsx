@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { NumberInput } from "@/components/NumberInput";
 import { bargelloAt, bargelloRepeat, type BargelloPattern } from "@/lib/bargello";
 import type { ThreadColor } from "@/data/threadPalettes";
 import { drawShapeOutline } from "@/lib/canvasShapeOutline";
@@ -4219,14 +4220,11 @@ export function StitchChart({
           <div className="flex flex-wrap items-center gap-3">
             <label className="flex items-center gap-2 text-xs">
               Speck size up to
-              <input
-                type="number"
+              <NumberInput
                 min={1}
                 max={10}
                 value={confettiMaxSize}
-                onChange={(e) =>
-                  setConfettiMaxSize(Math.max(1, Math.min(10, Number(e.target.value) || 1)))
-                }
+                onChange={setConfettiMaxSize}
                 className="w-14 rounded border border-border bg-background px-2 py-1 text-xs"
               />
               stitches
@@ -5165,12 +5163,11 @@ export function StitchChart({
                 <div className="flex flex-wrap items-center gap-4">
                   <label className="flex items-center gap-2 text-sm">
                     Width:
-                    <input
-                      type="number"
+                    <NumberInput
                       min={1}
                       max={20}
                       value={stripeWidth}
-                      onChange={(e) => setStripeWidth(Math.max(1, Number(e.target.value) || 1))}
+                      onChange={setStripeWidth}
                       className="w-16 rounded border border-border bg-background px-2 py-1 text-sm"
                     />
                     st
@@ -5208,12 +5205,11 @@ export function StitchChart({
                 />
                 <label className="flex items-center gap-2 text-sm">
                   Check size:
-                  <input
-                    type="number"
+                  <NumberInput
                     min={1}
                     max={20}
                     value={ginghamBlockSize}
-                    onChange={(e) => setGinghamBlockSize(Math.max(1, Number(e.target.value) || 1))}
+                    onChange={setGinghamBlockSize}
                     className="w-16 rounded border border-border bg-background px-2 py-1 text-sm"
                   />
                   st per band
