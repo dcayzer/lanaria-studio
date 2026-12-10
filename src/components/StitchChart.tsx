@@ -2423,13 +2423,7 @@ export function StitchChart({
           for (const i of area) if (bgAllowed(i)) { if (add) next.add(i); else next.delete(i); }
           return next;
         });
-        const read = add ? backgroundFillFromChart(chart) : null;
-        if (read && read.type === "bargello") {
-          setFillType("bargello");
-          setBargelloPatternId(read.patternId);
-          setBargelloScale(read.scale ?? 1);
-          setBargelloColors(read.colours);
-        }
+        if (add) loadBargelloIntoPanel();
         return;
       }
       const notStitchableBg = chart.palette.findIndex((p) => p.id === NOT_STITCHABLE);
@@ -3021,7 +3015,30 @@ export function StitchChart({
   };
 
   const autoSelRef = useRef<Set<number> | null>(null);
+  /** Set the fill panel to the Bargello the chart already has. */
+  const loadBargelloIntoPanel = () => {
+    const read = backgroundFillFromChart(chart);
+    if (!read || read.type !== "bargello") return;
+    setFillType("bargello");
+    setBargelloPatternId(read.patternId);
+    setBargelloScale(read.scale ?? 1);
+    setBargelloColors(read.colours);
+  };
   const selectLikelyBackground = () => {
+    // A Bargello background is the whole Bargello area, not one colour line
+    // of it; the panel is set to its pattern so it can be changed straight away.
+    if (stitchLayer) {
+      const sel = new Set<number>();
+      stitchLayer.cells.forEach((v, i) => {
+        if (v && isBargelloStitch(stitchLayer.kinds[v - 1]) && bgAllowed(i)) sel.add(i);
+      });
+      if (sel.size) {
+        autoSelRef.current = sel;
+        setSelection(sel);
+        loadBargelloIntoPanel();
+        return;
+      }
+    }
     const skip = chart.palette.findIndex((p) => p.id === NOT_STITCHABLE);
     const sel = new Set(
       suggestBackgroundCells(pixels, chart.width, chart.height, chart.palette, skip >= 0 ? skip : undefined, bgMask),
