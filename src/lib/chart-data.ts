@@ -7,7 +7,7 @@ import type { ThreadColor } from "@/data/threadPalettes";
 import { NOT_STITCHABLE } from "@/lib/canvas-shape-mask";
 import type { StitchLayer } from "@/lib/stitch-types";
 import { applyStitch, decodeStitchLayer, isBargelloStitch } from "@/lib/stitch-types";
-import { bargelloAnchor, bargelloAt, bargelloStitchId, findBargello, scaleBargello } from "@/lib/bargello";
+import { bargelloAnchor, bargelloAt, bargelloStitchId, findBargello, parseBargelloStitchId, scaleBargello } from "@/lib/bargello";
 import {
   backgroundEntry,
   isBackground,
@@ -343,4 +343,67 @@ export function applyBackgroundFill(
   }
 
   return { ...chart, ...rebuildChart(width, height, palette, pxIdx), stitchLayer, backgroundFill: recorded };
+}
+
+/**
+ * The Bargello background a chart already has, read back from its stitch
+ * layer (pattern and anchor are saved there for the stitch guide and PDF)
+ * and its stitches (which thread each shade of the pattern uses). Lets
+ * "Make background" continue the pattern in a design reopened later.
+ */
+export function backgroundFillFromChart(chart: ChartData): FillSpec | null {
+  const { width, height } = chart;
+  const layer = decodeStitchLayer(chart.stitchLayer, width, height);
+  if (!layer) return null;
+  // The bargello kind covering most stitches.
+  const counts = new Map<number, number>();
+  layer.cells.forEach((v) => { if (v && isBargelloStitch(layer.kinds[v - 1])) counts.set(v, (counts.get(v) ?? 0) + 1); });
+  let kind = 0, most = 0;
+  for (const [v, n] of counts) if (n > most) { most = n; kind = v; }
+  if (!kind) return null;
+  const id = layer.kinds[kind - 1];
+  const parsed = parseBargelloStitchId(id);
+  const m = /^bargello:([a-z0-9-]+):\d+:\d+(?::(\d+))?$/.exec(id);
+  if (!parsed || !m) return null;
+  const px = expandRLE(chart.pixelsRLE, width * height);
+  // Pattern shade -> thread votes. Shades can be negative: the saved anchor
+  // is the start position wrapped into one repeat.
+  const votes = new Map<number, Map<number, number>>();
+  for (let i = 0; i < px.length; i++) {
+    if (layer.cells[i] !== kind) continue;
+    const { slot } = bargelloAt(parsed.pattern, (i % width) - parsed.ox, Math.floor(i / width) - parsed.oy);
+    let v = votes.get(slot);
+    if (!v) { v = new Map(); votes.set(slot, v); }
+    v.set(px[i], (v.get(px[i]) ?? 0) + 1);
+  }
+  if (!votes.size) return null;
+  const minS = Math.min(...votes.keys()), maxS = Math.max(...votes.keys());
+  const seen: (ThreadColor | null)[] = [];
+  for (let s = minS; s <= maxS; s++) {
+    const v = votes.get(s);
+    if (!v) { seen.push(null); continue; }
+    let best = -1, top = 0;
+    for (const [p, c] of v) if (c > top) { top = c; best = p; }
+    const e = chart.palette[best];
+    if (!e) return null;
+    seen.push({ code: e.id, name: e.name ?? e.id, family: e.family ?? "Other", hex: e.hex } as ThreadColor);
+  }
+  // The fill gives shade s the thread s mod n; find n from the shades seen.
+  const fits = (k: number) => {
+    if (k < 2) return false;
+    for (let s = 0; s < seen.length; s++) {
+      const a = seen[s], b = seen[s % k];
+      if (a && (!b || a.code !== b.code)) return false;
+    }
+    for (let s = 0; s < k; s++) if (!seen[s]) return false;
+    return true;
+  };
+  let n = 0;
+  for (let k = 2; k <= seen.length && !n; k++) if (fits(k)) n = k;
+  if (!n) return null;
+  // seen[t] is shade minS + t; colours[c] must be the thread of shade c.
+  const colours = Array.from({ length: n }, (_, c) => seen[(((c - minS) % n) + n) % n]) as ThreadColor[];
+  if (colours.some((c) => !c)) return null;
+  if (colours.length < 2) return null;
+  return { type: "bargello", colours, patternId: m[1], scale: m[2] ? +m[2] : 1, anchor: { ox: parsed.ox, oy: parsed.oy } };
 }

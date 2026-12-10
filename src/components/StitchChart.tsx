@@ -63,6 +63,7 @@ import {
   decodeStitchLayer,
   visibleStitchLines,
   type StitchLayer,
+  isBargelloStitch,
 } from "@/lib/stitch-types";
 import { tidyArea, type TidyStrength } from "@/lib/tidy-area";
 import { findNearPairs, describeDifference, SIMILARITY, type Similarity } from "@/lib/near-colours";
@@ -70,6 +71,7 @@ import { QuickColours, type ColourChip } from "@/components/QuickColours";
 import {
   BARGELLO_PATTERNS,
   applyBackgroundFill,
+  backgroundFillFromChart,
   buildBlankChart,
   expandRLE,
   normalizeMap,
@@ -2028,7 +2030,7 @@ export function StitchChart({
     if (!entry || isBackground(entry) || entry.id === NOT_STITCHABLE) return;
     // A filled background (Bargello, stripes, gingham, a plain thread):
     // these stitches join it, continuing the pattern in step with the rest.
-    const bgFill = chart.backgroundFill ?? bgFillRef.current;
+    const bgFill = chart.backgroundFill ?? bgFillRef.current ?? backgroundFillFromChart(chart);
     if (onMakeBackground?.(entry.id, bgFill ?? null)) {
       setHighlightIdx(null);
       return;
@@ -2397,6 +2399,39 @@ export function StitchChart({
     if (mode === "background" && bgSelectBy === "area") {
       // One tap takes the whole touching area of that colour (with symmetry,
       // each mirror image's area too); a second tap on it lets it go.
+      // A Bargello stitch: the whole Bargello area it belongs to, whatever
+      // its colours, with the pattern panel set to the pattern and threads it
+      // uses, so the pattern can be changed again at any time (Delaney,
+      // 10 Dec 2026).
+      const kindAt = stitchLayer?.cells[cell.idx] ?? 0;
+      if (kindAt && isBargelloStitch(stitchLayer!.kinds[kindAt - 1])) {
+        const area = new Set<number>([cell.idx]);
+        const stack = [cell.idx];
+        const W = chart.width, H = chart.height;
+        while (stack.length) {
+          const i = stack.pop()!;
+          const x = i % W, y = (i / W) | 0;
+          for (const j of [x > 0 ? i - 1 : -1, x < W - 1 ? i + 1 : -1, y > 0 ? i - W : -1, y < H - 1 ? i + W : -1]) {
+            if (j < 0 || area.has(j) || stitchLayer!.cells[j] !== kindAt) continue;
+            area.add(j);
+            stack.push(j);
+          }
+        }
+        const add = !selection.has(cell.idx);
+        setSelection((prev) => {
+          const next = new Set(prev);
+          for (const i of area) if (bgAllowed(i)) { if (add) next.add(i); else next.delete(i); }
+          return next;
+        });
+        const read = add ? backgroundFillFromChart(chart) : null;
+        if (read && read.type === "bargello") {
+          setFillType("bargello");
+          setBargelloPatternId(read.patternId);
+          setBargelloScale(read.scale ?? 1);
+          setBargelloColors(read.colours);
+        }
+        return;
+      }
       const notStitchableBg = chart.palette.findIndex((p) => p.id === NOT_STITCHABLE);
       const area = new Set<number>();
       for (const seed of withMirror([cell.idx])) {

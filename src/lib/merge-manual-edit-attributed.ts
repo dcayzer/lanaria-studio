@@ -231,9 +231,13 @@ export function mergeManualEditAttributed(
     }
   }
 
+  const keep = {
+    stitchLayer: editedByUser.stitchLayer ?? chartBase.stitchLayer,
+    backgroundFill: editedByUser.backgroundFill ?? chartBase.backgroundFill,
+  };
   if (touched === 0) {
     return {
-      base: chartBase,
+      base: { ...chartBase, ...keep },
       layerEdits: empty,
       discardedOnRebuiltLayers: 0,
       refusedOnScaledLayers: 0,
@@ -241,7 +245,7 @@ export function mergeManualEditAttributed(
     };
   }
 
-  const base = baseWrites === 0 ? chartBase : rebuild(baseGrid, chartBase, editedByUser);
+  const base = baseWrites === 0 ? { ...chartBase, ...keep } : rebuild(baseGrid, chartBase, editedByUser);
 
   return {
     base,
@@ -256,7 +260,12 @@ function rebuild(grid: string[][], chartBase: ChartData, edited: ChartData): Cha
   const entryByCode = new Map<string, ChartPaletteEntry>();
   for (const p of chartBase.palette) entryByCode.set(p.id, p);
   for (const p of edited.palette) if (!entryByCode.has(p.id)) entryByCode.set(p.id, p);
-  return codeGridToChart(grid, (code) => entryByCode.get(code));
+  // Keep the decorative-stitch areas and background fill (latest edit wins).
+  return {
+    ...codeGridToChart(grid, (code) => entryByCode.get(code)),
+    stitchLayer: edited.stitchLayer ?? chartBase.stitchLayer,
+    backgroundFill: edited.backgroundFill ?? chartBase.backgroundFill,
+  };
 }
 
 /**

@@ -61,13 +61,17 @@ export function mergeManualEdit(
     }
   }
 
-  if (touched === 0) return chartBase; // nothing actually changed
+  const keep = {
+    stitchLayer: editedByUser.stitchLayer ?? chartBase.stitchLayer,
+    backgroundFill: editedByUser.backgroundFill ?? chartBase.backgroundFill,
+  };
+  if (touched === 0) return { ...chartBase, ...keep }; // no colour changed (stitch kinds may have)
 
   const entryByCode = new Map<string, ChartPaletteEntry>();
   for (const p of chartBase.palette) entryByCode.set(p.id, p);
   for (const p of editedByUser.palette) if (!entryByCode.has(p.id)) entryByCode.set(p.id, p);
 
-  return codeGridToChart(baseGrid, (code) => entryByCode.get(code));
+  return { ...codeGridToChart(baseGrid, (code) => entryByCode.get(code)), ...keep };
 }
 
 /** How many cells actually differ between two same-size ChartData grids (diagnostic use). */

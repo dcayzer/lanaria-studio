@@ -68,7 +68,7 @@ import { shapeMask, applyShapeMask, NOT_STITCHABLE } from "@/lib/canvas-shape-ma
 import { buildBrickSlotPrompt, type BrickPatternMode, type BrickSlotKind, type BrickSlotContentMode } from "@/lib/brick-layout";
 import { drawBrickComposition, type BrickSlotImages } from "@/lib/brick-compose";
 import { chartToCodeGrid, codeGridToChart } from "@/lib/chart-layer-compositor";
-import { applyBackgroundFill, type FillSpec } from "@/lib/chart-data";
+import { applyBackgroundFill, backgroundFillFromChart, type FillSpec } from "@/lib/chart-data";
 import { liftPicture } from "@/lib/lift-picture";
 import { bakeEditedLettering, editsUnderLettering, letteringCopiedElsewhere } from "@/lib/bake-lettering";
 import { useAuth } from "@/lib/auth-context";
@@ -2270,7 +2270,10 @@ function Index() {
     const layers = buildOverlayLayers(base.width, base.height, includeBorder, motifsOverride);
     lastLayersRef.current = layers;
     const composited = applyLayersToChart(base, layers, palette, LAYER_SENTINEL);
-    return applyCanvasShapeMask(composited, canvasShape, canvasDims.width, canvasDims.height);
+    const masked = applyCanvasShapeMask(composited, canvasShape, canvasDims.width, canvasDims.height);
+    // Which stitches are Bargello (or other decorative stitches) and the
+    // background's fill belong to the chart, not its colours: keep them.
+    return { ...masked, stitchLayer: base.stitchLayer, backgroundFill: base.backgroundFill };
   }
 
 
@@ -2577,14 +2580,18 @@ function Index() {
   function handleMakeBackground(code: string, bgFill: FillSpec | null): boolean {
     if (!chartBaseRef.current || !lastCompositeRef.current || !chartDataRef.current) return false;
     const inMotif = placedMotifs.some((m) => m.cells.some((r) => r.includes(code)));
-    if (!inMotif && !bgFill) return false;
     const folded = foldManualEdits(placedMotifs);
     let base = folded.base;
-    if (bgFill) {
-      const grid = chartToCodeGrid(base);
+    // The fill used this session, or the Bargello the chart already has.
+    const fill = bgFill ?? backgroundFillFromChart(base);
+    if (!inMotif && !fill) return false;
+    if (fill) {
+      // Every stitch showing this colour now, on the chart or in a motif: the
+      // ones in a motif uncover the chart beneath, which takes the fill too.
+      const shown = chartToCodeGrid(chartDataRef.current);
       const mask = new Set<number>();
-      grid.forEach((row, y) => row.forEach((c, x) => { if (c === code) mask.add(y * base.width + x); }));
-      if (mask.size) base = applyBackgroundFill(base, mask, bgFill);
+      shown.forEach((row, y) => row.forEach((c, x) => { if (c === code) mask.add(y * base.width + x); }));
+      if (mask.size) base = applyBackgroundFill(base, mask, fill);
     }
     const motifs = folded.motifs.map((m) =>
       m.cells.some((r) => r.includes(code))
