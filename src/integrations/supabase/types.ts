@@ -164,6 +164,7 @@ export type Database = {
       motifs: {
         Row: {
           brand: string
+          category: string | null
           cells: Json
           created_at: string
           height: number
@@ -176,6 +177,7 @@ export type Database = {
         }
         Insert: {
           brand: string
+          category?: string | null
           cells: Json
           created_at?: string
           height: number
@@ -188,6 +190,7 @@ export type Database = {
         }
         Update: {
           brand?: string
+          category?: string | null
           cells?: Json
           created_at?: string
           height?: number

@@ -33,6 +33,8 @@ export interface MotifRecord {
   cells: string[][];
   thumbnailUrl: string | null;
   updatedAt: string;
+  /** Library section, e.g. "Animals & Birds". Null for a user's own motifs. */
+  category: string | null;
 }
 
 interface MotifRow {
@@ -45,6 +47,7 @@ interface MotifRow {
   cells: unknown;
   thumbnail_url: string | null;
   updated_at: string;
+  category?: string | null;
 }
 
 function rowToRecord(row: MotifRow): MotifRecord | null {
@@ -66,6 +69,7 @@ function rowToRecord(row: MotifRow): MotifRecord | null {
     cells: cells as string[][],
     thumbnailUrl: row.thumbnail_url,
     updatedAt: row.updated_at,
+    category: row.category ?? null,
   };
 }
 
@@ -82,7 +86,7 @@ export async function listMotifs(brand: ThreadBrand): Promise<{
 }> {
   const { data, error } = await supabase
     .from("motifs")
-    .select("id, user_id, name, width, height, cells, brand, thumbnail_url, updated_at")
+    .select("id, user_id, name, width, height, cells, brand, thumbnail_url, updated_at, category")
     .eq("brand", brand)
     .order("updated_at", { ascending: false });
   if (error) return { mine: [], preloaded: [], error: error.message };
@@ -212,7 +216,7 @@ export function insertMotifIntoChart(
 export async function listMyMotifs(): Promise<{ motifs: MotifRecord[]; error: string | null }> {
   const { data, error } = await supabase
     .from("motifs")
-    .select("id, user_id, name, width, height, cells, brand, thumbnail_url, updated_at")
+    .select("id, user_id, name, width, height, cells, brand, thumbnail_url, updated_at, category")
     .not("user_id", "is", null)
     .order("updated_at", { ascending: false });
   if (error) return { motifs: [], error: error.message };

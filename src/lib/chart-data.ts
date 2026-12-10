@@ -37,6 +37,10 @@ export type ChartData = {
   pixelsRLE: Array<[number, number]>;
   /** Decorative stitch areas (stitch-types.ts); absent = all tent stitch. */
   stitchLayer?: StitchLayer;
+  /** The last patterned or plain fill used for the background, with the
+   *  Bargello anchor it was laid from, so more stitches can join the same
+   *  background later ("Make background") without breaking the pattern. */
+  backgroundFill?: FillSpec;
 };
 
 /** A positioned grid on the canvas, for hit-testing/dragging. Deliberately
@@ -70,7 +74,11 @@ export type FillSpec =
       stripeWidth: number;
       orientation: "horizontal" | "vertical";
     }
-  | { type: "bargello"; colours: ThreadColor[]; patternId: string; /** 1 = as designed; 2+ = larger */ scale?: number }
+  | {
+      type: "bargello"; colours: ThreadColor[]; patternId: string; /** 1 = as designed; 2+ = larger */ scale?: number;
+      /** Where the pattern is laid from; set by the first fill so later fills line up. */
+      anchor?: { ox: number; oy: number };
+    }
   | { type: "gingham"; colours: ThreadColor[]; blockSize: number };
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -282,6 +290,7 @@ export function applyBackgroundFill(
     return palette.length - 1;
   };
   const colIdxs = cols.map(colorIdx);
+  let recorded: FillSpec = fill;
   // Other fills over a bargello area go back to tent stitch there.
   let stitchLayer = chart.stitchLayer;
   if (fill.type !== "bargello") {
@@ -308,7 +317,8 @@ export function applyBackgroundFill(
     // stitch guide and the PDF show the long stitches.
     const scale = Math.max(1, Math.round(fill.scale ?? 1));
     const pattern = scaleBargello(findBargello(fill.patternId), scale);
-    const { ox, oy } = bargelloAnchor(pattern, mask, width);
+    const { ox, oy } = fill.anchor ?? bargelloAnchor(pattern, mask, width);
+    recorded = { ...fill, anchor: { ox, oy } };
     const n = colIdxs.length;
     for (const idx of mask) {
       const { slot } = bargelloAt(pattern, (idx % width) - ox, Math.floor(idx / width) - oy);
@@ -332,5 +342,5 @@ export function applyBackgroundFill(
     }
   }
 
-  return { ...chart, ...rebuildChart(width, height, palette, pxIdx), stitchLayer };
+  return { ...chart, ...rebuildChart(width, height, palette, pxIdx), stitchLayer, backgroundFill: recorded };
 }

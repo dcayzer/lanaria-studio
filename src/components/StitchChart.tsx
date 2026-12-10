@@ -2021,6 +2021,16 @@ export function StitchChart({
     if (!canEdit) return;
     const entry = chart.palette[idx];
     if (!entry || isBackground(entry) || entry.id === NOT_STITCHABLE) return;
+    // A filled background (Bargello, stripes, gingham, a plain thread):
+    // these stitches join it, continuing the pattern in step with the rest.
+    const bgFill = chart.backgroundFill ?? bgFillRef.current;
+    if (bgFill) {
+      const mask = new Set<number>();
+      for (let i = 0; i < pixels.length; i++) if (pixels[i] === idx) mask.add(i);
+      setHighlightIdx(null);
+      commit(applyBackgroundFill(chart, mask, bgFill));
+      return;
+    }
     const bgIdx = chart.palette.findIndex((p) => isBackground(p));
     if (bgIdx >= 0) {
       mergeColours(bgIdx, idx);
@@ -3041,12 +3051,16 @@ export function StitchChart({
   // on the chart: the same stitches are refilled from how they were before,
   // as one undo step, until the stitcher selects something else or edits.
   const lastFillRef = useRef<{ before: ChartData; cells: Set<number>; after: ChartData } | null>(null);
+  // The background's fill for this session, in case the chart object loses
+  // its backgroundFill on the way through the page's rebuilds.
+  const bgFillRef = useRef<FillSpec | null>(null);
   const applyFill = () => {
     if (!canEdit || selection.size === 0) return;
     const fill = buildFill();
     if (!fill) return;
     const next = applyBackgroundFill(chart, selection, fill);
     commit(next);
+    if (next.backgroundFill) bgFillRef.current = next.backgroundFill;
     lastFillRef.current = { before: chart, cells: new Set(selection), after: next };
     setSelection(new Set());
   };
@@ -3066,6 +3080,7 @@ export function StitchChart({
     const fill = buildFill();
     if (!fill) return;
     const next = applyBackgroundFill(last.before, last.cells, fill);
+    if (next.backgroundFill) bgFillRef.current = next.backgroundFill;
     lastFillRef.current = { ...last, after: next };
     lastEmittedRef.current = next;
     setFuture([]);

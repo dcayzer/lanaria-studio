@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import {
   Dialog,
   DialogContent,
@@ -171,6 +171,19 @@ export function MotifLibraryDialog({
   pickMode?: boolean;
   onPick?: (motif: MotifRecord) => void;
 }) {
+  // Library sections, alphabetical; motifs within each by name.
+  const categories = useMemo(
+    () => [...new Set(preloaded.map((m) => m.category ?? "Other"))].sort((a, b) => a.localeCompare(b)),
+    [preloaded],
+  );
+  const [category, setCategory] = useState("All");
+  const shownPreloaded = useMemo(() => {
+    const list = category === "All" ? preloaded : preloaded.filter((m) => (m.category ?? "Other") === category);
+    return [...list].sort(
+      (a, b) => (a.category ?? "Other").localeCompare(b.category ?? "Other") || a.name.localeCompare(b.name),
+    );
+  }, [preloaded, category]);
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-lg">
@@ -225,8 +238,26 @@ export function MotifLibraryDialog({
               <p className="text-xs uppercase tracking-[0.2em] text-muted-foreground">
                 Preloaded
               </p>
+              {categories.length > 1 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {["All", ...categories].map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      onClick={() => setCategory(c)}
+                      className={`rounded-full border px-3 py-1 text-xs ${
+                        category === c
+                          ? "border-primary bg-primary text-primary-foreground"
+                          : "border-border bg-background text-foreground"
+                      }`}
+                    >
+                      {c}
+                    </button>
+                  ))}
+                </div>
+              )}
               <MotifGrid
-                motifs={preloaded}
+                motifs={shownPreloaded}
                 sentinel={sentinel}
                 palette={palette}
                 onAddToChart={onAddToChart}
