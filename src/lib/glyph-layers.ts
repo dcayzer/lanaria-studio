@@ -27,11 +27,14 @@ import { makeLayer, rotateCells } from "./layer-model";
 import type { ThreadColor } from "../data/threadPalettes";
 import { findHandFont as findHandCharted, type HandFont } from "../data/hand-charted-fonts";
 import { OPEN_FONTS } from "../data/open-fonts";
+import { COMBINED_FONTS } from "../data/combined-fonts";
 
 /** Delaney's hand-charted fonts first, then the replacement alphabets
  *  charted from openly licensed fonts. */
 function findHandFont(id: string): HandFont | undefined {
-  return findHandCharted(id) ?? (OPEN_FONTS.find((f) => f.id === id) as HandFont | undefined);
+  return findHandCharted(id)
+    ?? COMBINED_FONTS.find((f) => f.id === id)
+    ?? (OPEN_FONTS.find((f) => f.id === id) as HandFont | undefined);
 }
 
 export type TextAlign = "left" | "center" | "right";

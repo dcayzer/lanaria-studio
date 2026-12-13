@@ -55,6 +55,7 @@ import { applyLayerEdits } from "@/lib/merge-manual-edit-attributed";
 import { textToLayer, monogramToLayer, previewGrid, measureTextOnCanvas, letterFit, type LetterArea } from "@/lib/glyph-layers";
 import { HAND_FONTS, type HandFont } from "@/data/hand-charted-fonts";
 import { OPEN_FONTS } from "@/data/open-fonts";
+import { COMBINED_FONTS, COMBINED_PART_IDS } from "@/data/combined-fonts";
 
 // Hand-charted fonts replaced by versions charted from openly licensed fonts.
 // They stay loadable so saved designs that use them still open, but are no
@@ -69,10 +70,17 @@ const REPLACED_BY: Record<string, string> = { "shadow-serif": "open-shadow-serif
 // A font with both capitals and lowercase is offered once and follows the
 // case you type, so its separate capitals-only and lowercase-only versions
 // leave the pickers. Saved designs that use them still load and chart.
-const SPLIT_CASE_IDS = new Set(["cursive-upper", "cursive-lower"]);
-const PICKER_HAND_FONTS = HAND_FONTS.filter(
-  (f) => !SPLIT_CASE_IDS.has(f.id) && !(REPLACED_BY[f.id] && PICKER_OPEN_FONTS.some((o) => o.id === REPLACED_BY[f.id])),
-);
+// Cursive (and its capitals-only and lowercase-only versions) is replaced by
+// Script.
+const SPLIT_CASE_IDS = new Set(["cursive", "cursive-upper", "cursive-lower"]);
+const PICKER_HAND_FONTS = [
+  ...HAND_FONTS.filter(
+    (f) =>
+      !SPLIT_CASE_IDS.has(f.id) && !COMBINED_PART_IDS.has(f.id) &&
+      !(REPLACED_BY[f.id] && PICKER_OPEN_FONTS.some((o) => o.id === REPLACED_BY[f.id])),
+  ),
+  ...COMBINED_FONTS,
+];
 
 import { borderToLayer, borderInsets, letterAreaInsideBorder, insideBorderMask } from "@/lib/border-layers";
 import { detectInputType, type InputType, type DetectionResult } from "@/lib/input-type-detect";
