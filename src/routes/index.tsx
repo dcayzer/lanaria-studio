@@ -1919,6 +1919,20 @@ function Index() {
     setActiveTab("canvas");
   }
 
+  /** Move a saved design to another category straight from My Designs. */
+  async function setDesignCategory(id: string, category: string | null): Promise<{ error: string | null }> {
+    const previous = myDesigns.find((d) => d.id === id)?.category ?? null;
+    setMyDesigns((list) => list.map((d) => (d.id === id ? { ...d, category } : d)));
+    if (id === currentDesignId) setCurrentDesignCategory(category);
+    const { error } = await supabase.from("designs").update({ category }).eq("id", id);
+    if (error) {
+      setMyDesigns((list) => list.map((d) => (d.id === id ? { ...d, category: previous } : d)));
+      if (id === currentDesignId) setCurrentDesignCategory(previous);
+      return { error: error.message };
+    }
+    return { error: null };
+  }
+
   async function deleteDesignById(id: string): Promise<{ error: string | null }> {
     const { error } = await supabase.from("designs").delete().eq("id", id);
     if (error) {
@@ -2563,6 +2577,37 @@ function Index() {
   const lastTileFillRef = useRef<{ before: typeof chartBaseRef.current; after: typeof chartBaseRef.current; region: number[] | "all"; motif: MotifRecord; scale: number; shown: typeof chartData } | null>(null);
   // Set to the chart shown before a tile fill, so the chart's Undo can go back to it.
   const undoableChartRef = useRef<typeof chartData | "replace" | null>(null);
+  // The layers behind a chart that a layer change (tile fill, Make background)
+  // produced or replaced. The chart's Undo and Redo hand back only the chart,
+  // so the layers under it -- the base and the placed motifs -- are put back
+  // from here too; otherwise the next redraw brings the undone change back.
+  type LayerState = { base: NonNullable<typeof chartBaseRef.current>; composite: typeof lastCompositeRef.current; layers: Layer[] | null; motifs: PlacedMotif[] };
+  const layerStatesRef = useRef(new WeakMap<object, LayerState>());
+  // Set when a layer change has already drawn the chart for new placed motifs,
+  // so the live redraw below skips that one run. Redrawing again would hand
+  // the editor a chart it did not make, which clears its Undo history.
+  const motifsAlreadyDrawnRef = useRef(false);
+  function rememberLayers(chart: typeof chartData, motifs: PlacedMotif[]) {
+    if (!chart || !chartBaseRef.current) return;
+    layerStatesRef.current.set(chart, {
+      base: chartBaseRef.current,
+      composite: lastCompositeRef.current,
+      layers: lastLayersRef.current,
+      motifs,
+    });
+  }
+  /** Undo/Redo landed on this chart: put its layers back if a layer change made it. */
+  function restoreLayers(chart: typeof chartData) {
+    const state = chart ? layerStatesRef.current.get(chart) : undefined;
+    if (!state) return;
+    chartBaseRef.current = state.base;
+    lastCompositeRef.current = state.composite;
+    lastLayersRef.current = state.layers;
+    if (state.motifs !== placedMotifs) {
+      motifsAlreadyDrawnRef.current = true;
+      setPlacedMotifs(state.motifs);
+    }
+  }
 
   function handleTileFillApply(region: number[] | "all", scale: number, from?: NonNullable<typeof chartBaseRef.current>, motifArg?: MotifRecord) {
     const motif = motifArg ?? tileFillMotif;
@@ -2571,9 +2616,12 @@ function Index() {
     if (region !== "all" && region.length === 0) return;
     const includeBorder = true; // borders are stamped client-side in every mode (single authority)
     let updatedBase = from;
+    if (!from) rememberLayers(chartDataRef.current, placedMotifs);
+    let motifsNow = placedMotifs;
     if (!updatedBase) {
       const folded = foldManualEdits(placedMotifs);
       updatedBase = folded.base;
+      motifsNow = folded.motifs;
       if (folded.motifs !== placedMotifs) setPlacedMotifs(folded.motifs);
     }
     const layer = buildTileFillLayer(
@@ -2593,6 +2641,7 @@ function Index() {
     lastTileFillRef.current = { before: updatedBase, after: bakedBase, region, motif, scale, shown: next };
     // A new fill joins Undo; a rescale replaces the fill in place.
     undoableChartRef.current = from ? "replace" : chartDataRef.current;
+    rememberLayers(next, motifsNow);
     setChartData(next);
   }
 
@@ -2610,6 +2659,7 @@ function Index() {
   function handleMakeBackground(code: string, bgFill: FillSpec | null): boolean {
     if (!chartBaseRef.current || !lastCompositeRef.current || !chartDataRef.current) return false;
     const inMotif = placedMotifs.some((m) => m.cells.some((r) => r.includes(code)));
+    const before = { chart: chartDataRef.current, motifs: placedMotifs, base: chartBaseRef.current, composite: lastCompositeRef.current, layers: lastLayersRef.current };
     const folded = foldManualEdits(placedMotifs);
     let base = folded.base;
     // The fill used this session, or the Bargello the chart already has.
@@ -2628,11 +2678,15 @@ function Index() {
         ? { ...m, cells: m.cells.map((r) => r.map((c) => (c === code ? LAYER_SENTINEL : c))) }
         : m,
     );
+    // Undo returns to the chart, motifs and base exactly as they were.
+    layerStatesRef.current.set(before.chart, { base: before.base, composite: before.composite, layers: before.layers, motifs: before.motifs });
     undoableChartRef.current = chartDataRef.current;
     chartBaseRef.current = base;
     lastCompositeRef.current = chartDataRef.current; // edits are folded in already
     const next = recomposeChart(base, true, motifs);
     lastCompositeRef.current = next;
+    rememberLayers(next, motifs);
+    motifsAlreadyDrawnRef.current = true;
     setPlacedMotifs(motifs);
     setChartData(next);
     return true;
@@ -2686,6 +2740,10 @@ function Index() {
   // run at least once -- before that, the raster preview already handles the
   // live-updating experience, and this effect stays a no-op).
   useEffect(() => {
+    if (motifsAlreadyDrawnRef.current) {
+      motifsAlreadyDrawnRef.current = false;
+      return;
+    }
     if (!chartBaseRef.current || !lastCompositeRef.current || !chartDataRef.current) return;
     const includeBorder = true; // borders are stamped client-side in every mode (single authority)
     const folded = foldManualEdits(placedMotifs);
@@ -4794,6 +4852,7 @@ function Index() {
                   palette={palette}
                   onChange={(c) => {
                     if (chartModeRef.current === "select" || chartModeRef.current === "lasso") pickedSinceFoldRef.current = true;
+                    restoreLayers(c);
                     setChartData(c);
                   }}
                   canvasShape={canvasShape}
@@ -5051,6 +5110,7 @@ function Index() {
         onSaveAsNew={(name, category) => saveDesign(name, true, category)}
         onLoad={loadDesign}
         onDelete={deleteDesignById}
+        onSetCategory={setDesignCategory}
       />
       <MotifLibraryDialog
         open={motifLibraryOpen}

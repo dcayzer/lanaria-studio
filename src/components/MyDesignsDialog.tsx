@@ -38,6 +38,7 @@ export function MyDesignsDialog({
   onSaveAsNew,
   onLoad,
   onDelete,
+  onSetCategory,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -50,6 +51,7 @@ export function MyDesignsDialog({
   onSaveAsNew: (name: string, category: string | null) => Promise<void>;
   onLoad: (id: string) => void;
   onDelete: (id: string) => Promise<{ error: string | null }>;
+  onSetCategory: (id: string, category: string | null) => Promise<{ error: string | null }>;
 }) {
   const [name, setName] = useState(currentDesignName);
   const [category, setCategory] = useState<string>(currentDesignCategory ?? "");
@@ -251,6 +253,22 @@ export function MyDesignsDialog({
                       {new Date(d.updated_at).toLocaleDateString()}
                     </p>
                   </button>
+                  <select
+                    aria-label={`Category for ${d.name}`}
+                    value={d.category ?? ""}
+                    onChange={async (e) => {
+                      const { error } = await onSetCategory(d.id, e.target.value || null);
+                      setDeleteError(error ? `Couldn't change the category: ${error}` : null);
+                    }}
+                    className="mt-1 h-7 w-full rounded border border-input bg-background px-1 text-[11px] text-foreground"
+                  >
+                    <option value="">Other</option>
+                    {DESIGN_CATEGORIES.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
                   <Button
                     type="button"
                     variant="ghost"
