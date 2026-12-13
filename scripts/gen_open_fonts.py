@@ -129,6 +129,17 @@ def flowers(g, step=5):
     return out
 
 
+def inline(g, depth=3.0):
+    """Inline lettering: an open line of canvas down the middle of every
+    thick stroke, kept only where there are at least two stitches of thread
+    on each side, so thin hairlines stay solid."""
+    edt = ndimage.distance_transform_edt(np.pad(g, 1))[1:-1, 1:-1]
+    sk = skeletonize(g.astype(bool))
+    out = g.copy()
+    out[sk & (edt >= depth)] = 0
+    return out
+
+
 def patchwork(g):
     """Patchwork lettering. Upright and slanted strokes are widened to about
     five stitches (one extra stitch either side; thin bars stay plain). Then
@@ -548,6 +559,8 @@ def build(spec):
             g = patchwork(g)
         elif spec.get("effect") == "flowers":
             g = flowers(g)
+        elif spec.get("effect") == "inline":
+            g = inline(g)
         g = trim_cols(g)
         if spec.get("effect") == "shadow":
             g = shadow(g)
@@ -612,6 +625,9 @@ SPECS = [
     dict(id="open-hairline-serif", label="Hairline Serif", file="almendradisplay_AlmendraDisplay-Regular.ttf",
          ref="H", cap=17, top=22, bottom=8, stroke=0.0, thr=0.2, chars=UP + LO,
          coverage="A-Z, a-z", source="Almendra Display by Ana Sanfelippo, SIL Open Font License 1.1 (charted, renamed as the licence requires)"),
+    dict(id="open-inline-didone", label="Inline Didone", file="abrilfatface_AbrilFatface-Regular.ttf",
+         ref="H", cap=24, top=27, bottom=9, stroke=0.0, thr=0.5, chars=UP + LO, effect="inline",
+         coverage="A-Z, a-z", source="Abril Fatface by TypeTogether, SIL Open Font License 1.1"),
     dict(id="open-copperplate", label="Copperplate", file="playfairdisplay_PlayfairDisplay-Italic[wght].ttf",
          weight=800, ref="H", cap=17, top=22, bottom=11, stroke=0.06, thr=0.48, chars=UP + LO + DG,
          coverage="A-Z, a-z, 0-9", source="Playfair Display Italic, SIL Open Font License 1.1"),
