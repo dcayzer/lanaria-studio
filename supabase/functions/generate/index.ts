@@ -12,7 +12,7 @@
 //  3. Neither has a negative prompt. Naming unwanted things tends to draw them,
 //     so negativePrompt is accepted but not sent.
 
-import { artStyleText } from "./art-styles.ts";
+import { ART_STYLE_LEAD, SIMPLIFYING, artStyleText } from "./art-styles.ts";
 import { MESSAGES, release, reserve } from "./limits.ts";
 
 const MAX_PROMPT = 2048;
@@ -91,6 +91,8 @@ function buildPrompt(subject: string, rewritten?: string, artStyle?: unknown): s
   // The app appends modern style words that would override the house or a
   // period look, so they are always dropped.
   text = text.replace(/,\s*(flat painterly style|bold colour|limited harmonious palette)/gi, "");
+  // Heritage is meant to be detailed and shaded: drop the app's "keep it simple" words.
+  if (artStyle === "heritage") text = text.replace(SIMPLIFYING, "");
   if (muted) text = text.replace(/,\s*bold colour/gi, "");
   const extras: string[] = [];
   if (text.includes(", single subject") && !PARTIAL.test(original)) extras.push(WHOLE);
@@ -104,6 +106,8 @@ function buildPrompt(subject: string, rewritten?: string, artStyle?: unknown): s
   let first = cut > 0 ? text.slice(0, cut) : text;
   const rest = cut > 0 ? text.slice(cut + 2) : "";
   if (rewritten) first = rewritten;
+  const lead = chosen && typeof artStyle === "string" ? ART_STYLE_LEAD[artStyle] : undefined;
+  if (lead) first = `${lead} ${first}`;
   return [SIDE_ASKED.test(original) && SIDE, `${first}.`, ...extras, rest && `${rest}.`, period && !chosen ? CHARTABLE : period ? "" : STYLE, NO_TEXT]
     .filter(Boolean).join(" ").slice(0, MAX_PROMPT);
 }
@@ -259,3 +263,4 @@ Deno.serve(async (req) => {
     return reply({ error: "Unexpected error", detail: String(err).slice(0, 500) }, 500);
   }
 });
+export { buildPrompt };
