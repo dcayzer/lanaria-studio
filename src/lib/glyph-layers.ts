@@ -25,7 +25,14 @@
 import type { Layer, Quarter } from "./layer-model";
 import { makeLayer, rotateCells } from "./layer-model";
 import type { ThreadColor } from "../data/threadPalettes";
-import { findHandFont, type HandFont } from "../data/hand-charted-fonts";
+import { findHandFont as findHandCharted, type HandFont } from "../data/hand-charted-fonts";
+import { OPEN_FONTS } from "../data/open-fonts";
+
+/** Delaney's hand-charted fonts first, then the replacement alphabets
+ *  charted from openly licensed fonts. */
+function findHandFont(id: string): HandFont | undefined {
+  return findHandCharted(id) ?? (OPEN_FONTS.find((f) => f.id === id) as HandFont | undefined);
+}
 
 export type TextAlign = "left" | "center" | "right";
 
@@ -45,7 +52,14 @@ export type TextSpec = {
    *  Omit for the original default (1, same as the old hardcoded CHAR_SPACING)
    *  so any TextSpec that predates this field renders byte-identical to before. */
   letterSpacing?: number;
+  /** What to do when the lettering is wider or taller than the space even at
+   *  its smallest size. Omit to leave it as it is (it gets a warning):
+   *  "shrink" redraws it smaller to fit, "wrap" lets a word carry on to the
+   *  next line part-way through. */
+  fit?: TextFit;
 };
+
+export type TextFit = "shrink" | "wrap";
 
 export type MonogramSpec = {
   initials: string[];
@@ -324,9 +338,24 @@ export function previewGrid(
 
 
 
-function wrapWords(str: string, nativeMaxW: number, spacing: number, src: GlyphSource): string[] {
-  const words = str.split(/\s+/).filter(Boolean);
+function wrapWords(str: string, nativeMaxW: number, spacing: number, src: GlyphSource, breakWords = false): string[] {
+  let words = str.split(/\s+/).filter(Boolean);
   if (words.length === 0) return [""];
+  if (breakWords) {
+    // A word wider than the line carries on to the next line, split between
+    // letters, so nothing runs off the canvas.
+    words = words.flatMap((w) => {
+      if (measureWidth(w, 1, spacing, src) <= nativeMaxW) return [w];
+      const parts: string[] = [];
+      let cur = "";
+      for (const ch of [...w]) {
+        if (cur && measureWidth(cur + ch, 1, spacing, src) > nativeMaxW) { parts.push(cur); cur = ch; }
+        else cur += ch;
+      }
+      if (cur) parts.push(cur);
+      return parts;
+    });
+  }
   const lines: string[] = [];
   let current = words[0];
   for (let i = 1; i < words.length; i++) {
@@ -340,19 +369,19 @@ function wrapWords(str: string, nativeMaxW: number, spacing: number, src: GlyphS
 
 function chooseBlockLayout(
   str: string, gridW: number, gridH: number, boxWidthCells: number,
-  preferred: number, spacing: number, src: GlyphSource,
+  preferred: number, spacing: number, src: GlyphSource, breakWords = false,
 ): { lines: string[]; scale: number; nativeRefW: number } {
   const maxCanvasH = Math.floor(gridH * 0.9);
   let scale = preferred;
   while (scale >= 1) {
     const nativeMaxW = Math.max(src.refW, Math.floor(boxWidthCells / scale));
-    const lines = wrapWords(str, nativeMaxW, spacing, src);
+    const lines = wrapWords(str, nativeMaxW, spacing, src, breakWords);
     const blockH = lines.length * src.boxH * scale + Math.max(0, lines.length - 1) * LINE_SPACING * scale;
     if (blockH <= maxCanvasH || scale === 1) return { lines, scale, nativeRefW: nativeMaxW };
     scale--;
   }
   const nativeMaxW = Math.max(src.refW, boxWidthCells);
-  return { lines: wrapWords(str, nativeMaxW, spacing, src), scale: 1, nativeRefW: nativeMaxW };
+  return { lines: wrapWords(str, nativeMaxW, spacing, src, breakWords), scale: 1, nativeRefW: nativeMaxW };
 }
 
 function rasterizeBlock(
@@ -476,19 +505,38 @@ function planTextLayout(
   gridW: number,
   gridH: number,
   preferredScale: number = canvasScaleFor(gridW, gridH),
-): { src: GlyphSource; str: string; lines: string[]; scale: number; nativeRefW: number; spacing: number } {
+): { src: GlyphSource; str: string; lines: string[]; scale: number; nativeRefW: number; spacing: number; shrink: number } {
   const src = sourceFor(text.fontId);
   const str =
     src.forceCase === "upper" ? text.text.toUpperCase()
     : src.forceCase === "lower" ? text.text.toLowerCase()
     : text.text;
   const spacing = text.letterSpacing ?? CHAR_SPACING;
+  const breakWords = text.fit === "wrap";
+  const withShrink = (lines: string[], scale: number, nativeRefW: number) => {
+    // A word longer than the line used to be laid out at the line's width and
+    // silently cut off. Size the block to its longest line instead, so the
+    // fit check sees the real size and warns.
+    nativeRefW = Math.max(nativeRefW, ...lines.map((l) => measureWidth(l, 1, spacing, src)));
+    let shrink = 1;
+    if (text.fit === "shrink" && scale === 1) {
+      const blockW = Math.max(nativeRefW, ...lines.map((l) => measureWidth(l, 1, spacing, src)));
+      const blockH = lines.length * src.boxH + Math.max(0, lines.length - 1) * LINE_SPACING;
+      const rot = text.rotation ?? 0;
+      const [w, h] = rot === 90 || rot === 270 ? [blockH, blockW] : [blockW, blockH];
+      shrink = Math.min(1, Math.floor(gridW * 0.95) / w, Math.floor(gridH * 0.9) / h);
+      // Lay the block out wide enough for its longest line, so a long word
+      // is shrunk whole rather than clipped first.
+      if (shrink < 1) nativeRefW = blockW;
+    }
+    return { src, str, lines, scale, nativeRefW, spacing, shrink };
+  };
 
   if (text.boxWidthCells && text.boxWidthCells > 0) {
     const layout = chooseBlockLayout(
-      str, gridW, gridH, Math.min(text.boxWidthCells, gridW), preferredScale, spacing, src,
+      str, gridW, gridH, Math.min(text.boxWidthCells, gridW), preferredScale, spacing, src, breakWords,
     );
-    return { src, str, lines: layout.lines, scale: layout.scale, nativeRefW: layout.nativeRefW, spacing };
+    return withShrink(layout.lines, layout.scale, layout.nativeRefW);
   }
 
   let scale = chooseScale(str, Math.floor(gridW * 0.9), Math.floor(gridH * 0.4), preferredScale, spacing, src);
@@ -500,13 +548,47 @@ function planTextLayout(
   // during charting -- silent truncation is much worse than a second line.
   if (nativeRefW * scale > Math.floor(gridW * 0.95)) {
     const layout = chooseBlockLayout(
-      str, gridW, gridH, Math.floor(gridW * 0.9), scale, spacing, src,
+      str, gridW, gridH, Math.floor(gridW * 0.9), scale, spacing, src, breakWords,
     );
     lines = layout.lines;
     scale = layout.scale;
     nativeRefW = layout.nativeRefW;
   }
-  return { src, str, lines, scale, nativeRefW, spacing };
+  return withShrink(lines, scale, nativeRefW);
+}
+
+/** Redraw a block of stitches smaller by `f` (0 < f < 1). Each new stitch
+ *  takes the thread most of its patch is stitched in, or stays empty when
+ *  most of the patch is empty. Fine details can drop out, so shrunk lettering
+ *  may want a little tidying by hand. */
+function shrinkCells(cells: string[][], f: number, sentinel: string): string[][] {
+  if (f >= 1) return cells;
+  const H = cells.length, W = cells[0]?.length ?? 0;
+  const h = Math.max(1, Math.round(H * f)), w = Math.max(1, Math.round(W * f));
+  const out: string[][] = [];
+  for (let y = 0; y < h; y++) {
+    const y0 = Math.floor((y * H) / h), y1 = Math.max(y0 + 1, Math.floor(((y + 1) * H) / h));
+    const row: string[] = [];
+    for (let x = 0; x < w; x++) {
+      const x0 = Math.floor((x * W) / w), x1 = Math.max(x0 + 1, Math.floor(((x + 1) * W) / w));
+      const count = new Map<string, number>();
+      let ink = 0, total = 0;
+      for (let yy = y0; yy < y1; yy++)
+        for (let xx = x0; xx < x1; xx++) {
+          total++;
+          const v = cells[yy][xx];
+          if (v === sentinel) continue;
+          ink++;
+          count.set(v, (count.get(v) ?? 0) + 1);
+        }
+      if (ink * 2 < total) { row.push(sentinel); continue; }
+      let best = sentinel, n = -1;
+      for (const [k, c] of count) if (c > n) { best = k; n = c; }
+      row.push(best);
+    }
+    out.push(row);
+  }
+  return out;
 }
 
 /** On-canvas size in stitches of the text as it will actually be charted.
@@ -519,10 +601,10 @@ export function measureTextOnCanvas(
 ): { w: number; h: number; lines: number } | null {
   if (!text || !text.text.trim() || !text.color) return null;
   const a = areaOr(area, gridW, gridH);
-  const { src, lines, scale, nativeRefW } = planTextLayout(text, a.w, a.h, canvasScaleFor(gridW, gridH));
+  const { src, lines, scale, nativeRefW, shrink } = planTextLayout(text, a.w, a.h, canvasScaleFor(gridW, gridH));
   const nativeH = lines.length * src.boxH + Math.max(0, lines.length - 1) * LINE_SPACING;
-  const w = nativeRefW * scale;
-  const h = nativeH * scale;
+  const w = (shrink < 1 ? Math.max(1, Math.round(nativeRefW * shrink)) : nativeRefW) * scale;
+  const h = (shrink < 1 ? Math.max(1, Math.round(nativeH * shrink)) : nativeH) * scale;
   // Rotation is lossless reindexing; for 90/270 the reported footprint swaps
   // so the "will chart at W x H stitches" hint stays truthful.
   const rot = text.rotation ?? 0;
@@ -544,7 +626,7 @@ export function textToLayer(
   if (!hasText || !text || !brandPalette.length) return null;
 
   const a = areaOr(area, gridW, gridH);
-  const { src, lines, scale, nativeRefW, spacing } = planTextLayout(text, a.w, a.h, canvasScaleFor(gridW, gridH));
+  const { src, lines, scale, nativeRefW, spacing, shrink } = planTextLayout(text, a.w, a.h, canvasScaleFor(gridW, gridH));
   const align: TextAlign = text.align ?? "center";
   const thread = nearestThread(text.color!.startsWith("#") ? text.color! : `#${text.color!}`, brandPalette);
   const secondary =
@@ -552,9 +634,11 @@ export function textToLayer(
       ? nearestThread(text.shadowColor.startsWith("#") ? text.shadowColor : `#${text.shadowColor}`, brandPalette).code
       : null;
 
-  const { cells, width: nativeW, height: nativeH } = rasterizeBlock(
+  const block = rasterizeBlock(
     lines, nativeRefW, align, spacing, () => thread.code, sentinel, src, secondary,
   );
+  const cells = shrinkCells(block.cells, shrink, sentinel);
+  const nativeW = cells[0]?.length ?? block.width, nativeH = cells.length || block.height;
   // Quarter-turn rotation is lossless (pure reindex). Derive the on-canvas
   // size from the ROTATED grid so a rotated block still centres on textPos.
   const rot: Quarter = text.rotation ?? 0;

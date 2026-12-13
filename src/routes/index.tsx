@@ -54,6 +54,23 @@ import { syncMotifsToChart } from "@/lib/sync-motifs-to-chart";
 import { applyLayerEdits } from "@/lib/merge-manual-edit-attributed";
 import { textToLayer, monogramToLayer, previewGrid, measureTextOnCanvas, letterFit, type LetterArea } from "@/lib/glyph-layers";
 import { HAND_FONTS, type HandFont } from "@/data/hand-charted-fonts";
+import { OPEN_FONTS } from "@/data/open-fonts";
+
+// Hand-charted fonts replaced by versions charted from openly licensed fonts.
+// They stay loadable so saved designs that use them still open, but are no
+// longer offered in the font pickers.
+// Fonts charted from openly licensed typefaces that are approved for the live
+// app. The rest stay visible only in development until they are approved.
+const LIVE_OPEN_FONT_IDS = new Set([
+  "open-gingham-block", "open-patchwork-flower", "open-script", "open-script-upper", "open-script-lower",
+]);
+const PICKER_OPEN_FONTS = import.meta.env.DEV ? OPEN_FONTS : OPEN_FONTS.filter((f) => LIVE_OPEN_FONT_IDS.has(f.id));
+// An older font leaves the pickers once its replacement is offered. Saved
+// designs that use it still load and chart.
+const REPLACED_BY: Record<string, string> = { "shadow-serif": "open-shadow-serif", copperplate: "open-copperplate" };
+const PICKER_HAND_FONTS = HAND_FONTS.filter(
+  (f) => !(REPLACED_BY[f.id] && PICKER_OPEN_FONTS.some((o) => o.id === REPLACED_BY[f.id])),
+);
 
 import { borderToLayer, borderInsets, letterAreaInsideBorder, insideBorderMask } from "@/lib/border-layers";
 import { detectInputType, type InputType, type DetectionResult } from "@/lib/input-type-detect";
@@ -173,12 +190,16 @@ import {
 // stored id, so designs saved before the hand-charted fonts existed still load.
 const TEXT_FONTS: { id: string; label: string; css: string; hand: HandFont | null }[] = [
   { id: "default", label: "Default (built-in)", css: "Georgia, 'Times New Roman', serif", hand: null },
-  ...HAND_FONTS.map((f) => ({ id: f.id, label: f.label, css: "Georgia, serif", hand: f })),
+  ...PICKER_HAND_FONTS.map((f) => ({ id: f.id, label: f.label, css: "Georgia, serif", hand: f })),
+  // Replacement alphabets charted from openly licensed fonts, listed alongside
+  // the originals for comparison (src/data/open-fonts.ts).
+  ...PICKER_OPEN_FONTS.map((f) => ({ id: f.id, label: f.label, css: "Georgia, serif", hand: f as HandFont })),
 ];
 
 const MONOGRAM_STYLES: { id: string; label: string; note: string; font: string; hand: HandFont | null }[] = [
   { id: "m1", label: "Default (built-in)", note: "", font: "Georgia, serif", hand: null },
-  ...HAND_FONTS.map((f) => ({ id: f.id, label: f.label, note: "", font: "Georgia, serif", hand: f })),
+  ...PICKER_HAND_FONTS.map((f) => ({ id: f.id, label: f.label, note: "", font: "Georgia, serif", hand: f })),
+  ...PICKER_OPEN_FONTS.map((f) => ({ id: f.id, label: f.label, note: "", font: "Georgia, serif", hand: f as HandFont })),
 ];
 
 type MonogramStyleId = string;
@@ -370,6 +391,8 @@ function Index() {
   // charted cells and could not be stitched cleanly.
   const [textRotation, setTextRotation] = useState<Quarter>(0);
   const [textLetterSpacing, setTextLetterSpacing] = useState<number>(1);
+  // What to do when the lettering is too big for the space at its smallest size.
+  const [textFit, setTextFit] = useState<"none" | "shrink" | "wrap">("none");
   const [monogramRotation, setMonogramRotation] = useState<Quarter>(0);
 
 
@@ -968,6 +991,7 @@ function Index() {
           shadowColor: textShadowColor,
           rotation: textRotation,
           letterSpacing: textLetterSpacing,
+          fit: textFit === "none" ? undefined : textFit,
         },
         previewGridW, previewGridH, palette, LAYER_SENTINEL, opts.textPos, previewLetterArea,
       );
@@ -1278,6 +1302,7 @@ function Index() {
       if (d.monogramShadowColor !== undefined) setMonogramShadowColor(d.monogramShadowColor);
       if (d.textRotation !== undefined) setTextRotation(d.textRotation as Quarter);
       if (d.textLetterSpacing !== undefined) setTextLetterSpacing(d.textLetterSpacing as number);
+      setTextFit(d.textFit === "shrink" || d.textFit === "wrap" ? d.textFit : "none");
       if (d.monogramRotation !== undefined) setMonogramRotation(d.monogramRotation as Quarter);
 
       if (d.textPos !== undefined) setTextPos(d.textPos);
@@ -1333,7 +1358,7 @@ function Index() {
         const draft = {
           savedAt: Date.now(),
           openStep, activeTab, threadBrand,
-          textValue, textFontId, textColor, textShadowColor, textRotation, textLetterSpacing,
+          textValue, textFontId, textColor, textShadowColor, textRotation, textLetterSpacing, textFit,
           initials, initialColors, monogramCount, monogramStyle, monogramShadowColor, monogramRotation,
 
           textPos, monogramPos, textAlign, textWrapEnabled, textBoxWidthFrac, lettersOverBorder, placedMotifs, letterPlace, overlayOrder,
@@ -1361,7 +1386,7 @@ function Index() {
     return () => clearTimeout(t);
   }, [
     openStep, activeTab, threadBrand,
-    textValue, textFontId, textColor, textShadowColor, textRotation, textLetterSpacing,
+    textValue, textFontId, textColor, textShadowColor, textRotation, textLetterSpacing, textFit,
     initials, initialColors, monogramCount, monogramStyle, monogramShadowColor, monogramRotation,
 
     textPos, monogramPos, textAlign, textWrapEnabled, textBoxWidthFrac, lettersOverBorder, placedMotifs, letterPlace, overlayOrder,
@@ -1708,7 +1733,7 @@ function Index() {
   function buildDesignSnapshot() {
     return {
       openStep, activeTab, threadBrand,
-      textValue, textFontId, textColor, textShadowColor, textRotation, textLetterSpacing,
+      textValue, textFontId, textColor, textShadowColor, textRotation, textLetterSpacing, textFit,
       initials, initialColors, monogramCount, monogramStyle, monogramShadowColor, monogramRotation,
 
       textPos, monogramPos, textAlign, textWrapEnabled, textBoxWidthFrac, lettersOverBorder, placedMotifs, letterPlace, overlayOrder,
@@ -1737,6 +1762,7 @@ function Index() {
     if (d.monogramShadowColor !== undefined) setMonogramShadowColor(d.monogramShadowColor as string | null);
     if (d.textRotation !== undefined) setTextRotation(d.textRotation as Quarter);
     if (d.textLetterSpacing !== undefined) setTextLetterSpacing(d.textLetterSpacing as number);
+    setTextFit(d.textFit === "shrink" || d.textFit === "wrap" ? d.textFit : "none");
     if (d.monogramRotation !== undefined) setMonogramRotation(d.monogramRotation as Quarter);
 
     if (d.textPos !== undefined) setTextPos(d.textPos as { x: number; y: number });
@@ -2205,6 +2231,7 @@ function Index() {
         shadowColor: textShadowColor,
         rotation: textRotation,
         letterSpacing: textLetterSpacing,
+          fit: textFit === "none" ? undefined : textFit,
 
       },
       gridW, gridH, palette, LAYER_SENTINEL, textPos, letterArea,
@@ -2755,7 +2782,7 @@ function Index() {
     setChartData(next);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
-    textValue, textColor, textShadowColor, textRotation, textLetterSpacing, textPos, textAlign, textWrapEnabled, textBoxWidthFrac, lettersOverBorder,
+    textValue, textColor, textShadowColor, textRotation, textLetterSpacing, textFit, textPos, textAlign, textWrapEnabled, textBoxWidthFrac, lettersOverBorder,
     initials, initialColors, monogramCount, monogramShadowColor, monogramRotation, monogramPos,
     borderStyle, borderColors[borderStyle], placedMotifs, letterPlace, overlayOrder, fillingBackground,
   ]);
@@ -3367,6 +3394,7 @@ function Index() {
                                   shadowColor: textShadowColor,
                                   rotation: textRotation,
                                   letterSpacing: textLetterSpacing,
+          fit: textFit === "none" ? undefined : textFit,
                                 };
                               const footprint = measureTextOnCanvas(textSpec, gw, gh, area);
                               const tooBig = palette.length
@@ -3389,6 +3417,38 @@ function Index() {
                                   )}
                                   {tooBig && (
                                     <LetterWarning fit={tooBig} insideBorder={!!area} what="This text" />
+                                  )}
+                                  {((tooBig && (tooBig.needW > tooBig.haveW || tooBig.needH > tooBig.haveH)) || textFit !== "none") && (
+                                    <div className="space-y-1.5" data-testid="text-fit">
+                                      <p className="text-[12px] font-medium">If the lettering doesn't fit</p>
+                                      <div className="flex flex-wrap gap-1.5">
+                                        {([
+                                          ["none", "Leave as it is"],
+                                          ["shrink", "Shrink to fit"],
+                                          ["wrap", "Carry on to the next line"],
+                                        ] as const).map(([v, label]) => (
+                                          <Button
+                                            key={v}
+                                            type="button"
+                                            size="sm"
+                                            variant={textFit === v ? "default" : "outline"}
+                                            onClick={() => setTextFit(v)}
+                                          >
+                                            {label}
+                                          </Button>
+                                        ))}
+                                      </div>
+                                      {textFit === "shrink" && (
+                                        <p className="text-[11px] italic text-muted-foreground">
+                                          Shrunk lettering is redrawn with fewer stitches, so a few may want tidying by hand.
+                                        </p>
+                                      )}
+                                      {textFit === "wrap" && (
+                                        <p className="text-[11px] italic text-muted-foreground">
+                                          A word too long for one line carries on to the next line between letters.
+                                        </p>
+                                      )}
+                                    </div>
                                   )}
                                   <div className="rounded-md border border-border bg-secondary/40 p-6 text-center">
                                     <GlyphPreview
@@ -5153,8 +5213,8 @@ function LetterWarning({
   return (
     <p role="alert" className="rounded-md border border-destructive/40 bg-destructive/5 p-2 text-[12px] font-medium text-destructive">
       {what} is too big for {where}: it needs {fit.needW} × {fit.needH} stitches and there are {fit.haveW} × {fit.haveH}.
-      Choose a smaller font, use fewer letters, or make the canvas larger
-      {insideBorder ? ", or let the lettering overlap the border" : ""}.
+      Choose a smaller font, use fewer letters, make the canvas larger
+      {insideBorder ? ", let the lettering overlap the border" : ""}, or pick one of the options below.
     </p>
   );
 }
