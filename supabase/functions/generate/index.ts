@@ -1,4 +1,5 @@
-// Generate an image from prompts using Cloudflare Workers AI.
+// Generate an image from prompts using OpenAI's image model when an
+// OPENAI_API_KEY secret is set, otherwise Cloudflare Workers AI.
 // Returns { imageUrl } as a data URL the client can render directly.
 //
 // First choice is FLUX.2 [klein] 4B, which follows descriptions (such as where
@@ -11,6 +12,7 @@
 //  3. Neither has a negative prompt. Naming unwanted things tends to draw them,
 //     so negativePrompt is accepted but not sent.
 
+import { artStyleText } from "./art-styles.ts";
 import { MESSAGES, release, reserve } from "./limits.ts";
 
 const MAX_PROMPT = 2048;
@@ -24,7 +26,13 @@ const corsHeaders = {
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 
-const STYLE = "Flat illustration with solid colour areas and crisp edges, no gradients, no shadows, no fabric or stitch texture.";
+// Lanaria's house style (Delaney, December 2026): every picture is drawn this
+// way unless a style is chosen or the customer's own words ask for an antique
+// or vintage look.
+const STYLE = "Elegant vintage folk-art illustration in a refined, traditional European storybook style. Flat, muted heritage colours, clean rounded outlines, simplified natural proportions and minimal decorative shading. Timeless, sophisticated and slightly whimsical. Suitable for needlepoint, with clearly defined colour areas and no intricate or excessively small details. Plain ivory background, no stitch texture.";
+// Words drawn into a picture cannot be stitched cleanly; the model adds them
+// to scenes (signs, plaques, door lettering) unless told not to.
+const NO_TEXT = "No text, letters, words, numbers or signage anywhere in the picture.";
 const HOUSE = "Symmetrical building with a front door, simple rectangular four-pane windows and one chimney.";
 const DRINK = "Salt rim and citrus pith in cream, not pure white.";
 const SIDE = "Side profile view, seen directly from the side.";
@@ -65,15 +73,24 @@ function userWords(prompt: string): { words: string; appended: string } {
 
 // Style and subject checks read the user's original words; "rewritten" only
 // changes how the objects are described to the image model.
-function buildPrompt(subject: string, rewritten?: string): string {
+function buildPrompt(subject: string, rewritten?: string, artStyle?: unknown): string {
   let text = subject.trim().replace(/["\u201C\u201D]/g, "");
   const original = userWords(text).words;
-  const period = /\b(antique|heritage|victorian|georgian|engraving|engraved)\b/i.test(text)
+  // A style chosen in the picker wins over words in the description, so
+  // "a Georgian townhouse" describes the building, not how it is drawn.
+  const chosen = artStyleText(artStyle);
+  // Without a chosen style, only words that name a drawing style switch it.
+  // "Georgian" and "Victorian" usually describe the subject, so they no longer do.
+  const period = chosen
+    ? chosen
+    : /\b(antique|heritage|engraving|engraved)\b/i.test(text)
     ? ANTIQUE
     : /\bvintage\b/i.test(text) ? VINTAGE : "";
   const muted = /\b(muted|faded|aged)\b/i.test(text);
   // The app appends modern style words that would override a period look.
-  if (period) text = text.replace(/,\s*(flat painterly style|bold colour)/gi, "");
+  // The app appends modern style words that would override the house or a
+  // period look, so they are always dropped.
+  text = text.replace(/,\s*(flat painterly style|bold colour|limited harmonious palette)/gi, "");
   if (muted) text = text.replace(/,\s*bold colour/gi, "");
   const extras: string[] = [];
   if (text.includes(", single subject") && !PARTIAL.test(original)) extras.push(WHOLE);
@@ -87,7 +104,7 @@ function buildPrompt(subject: string, rewritten?: string): string {
   let first = cut > 0 ? text.slice(0, cut) : text;
   const rest = cut > 0 ? text.slice(cut + 2) : "";
   if (rewritten) first = rewritten;
-  return [SIDE_ASKED.test(original) && SIDE, `${first}.`, ...extras, rest && `${rest}.`, period ? CHARTABLE : STYLE]
+  return [SIDE_ASKED.test(original) && SIDE, `${first}.`, ...extras, rest && `${rest}.`, period && !chosen ? CHARTABLE : period ? "" : STYLE, NO_TEXT]
     .filter(Boolean).join(" ").slice(0, MAX_PROMPT);
 }
 
@@ -126,6 +143,32 @@ async function callModel(
   }
 }
 
+async function callOpenAI(
+  key: string,
+  model: string,
+  prompt: string,
+): Promise<{ b64?: string; status?: number; detail?: string }> {
+  try {
+    const res = await fetch("https://api.openai.com/v1/images/generations", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model,
+        prompt,
+        size: "1024x1024",
+        quality: Deno.env.get("OPENAI_IMAGE_QUALITY") || "medium",
+        n: 1,
+      }),
+    });
+    const text = await res.text();
+    if (!res.ok) return { status: res.status, detail: text.slice(0, 500) };
+    const b64 = JSON.parse(text)?.data?.[0]?.b64_json;
+    return b64 ? { b64 } : { status: res.status, detail: text.slice(0, 500) };
+  } catch (err) {
+    return { detail: String(err).slice(0, 500) };
+  }
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
@@ -134,7 +177,7 @@ Deno.serve(async (req) => {
   // Held until an image is delivered; returned to the user if anything fails.
   let held: number | undefined;
   try {
-    const { positivePrompt, width = 1024, height = 1024 } = await req.json();
+    const { positivePrompt, width = 1024, height = 1024, artStyle } = await req.json();
 
     if (!positivePrompt || typeof positivePrompt !== "string") {
       return reply({ error: "positivePrompt is required" }, 400);
@@ -142,7 +185,8 @@ Deno.serve(async (req) => {
 
     const accountId = Deno.env.get("CLOUDFLARE_ACCOUNT_ID");
     const apiToken = Deno.env.get("CLOUDFLARE_API_TOKEN");
-    if (!accountId || !apiToken) {
+    const openaiKey = Deno.env.get("OPENAI_API_KEY");
+    if (!openaiKey && (!accountId || !apiToken)) {
       return reply({ error: "CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_API_TOKEN is not configured" }, 500);
     }
 
@@ -155,7 +199,24 @@ Deno.serve(async (req) => {
     const { words } = userWords(positivePrompt);
     const rewritten = placeObjects(words);
     if (rewritten) console.log("rewritten:", words, "=>", rewritten);
-    const prompt = buildPrompt(positivePrompt, rewritten);
+    const prompt = buildPrompt(positivePrompt, rewritten, artStyle);
+    // OpenAI's image model (the one behind ChatGPT Images) is used whenever an
+    // OPENAI_API_KEY secret is set; Cloudflare stays as the fallback.
+    if (openaiKey) {
+      const oaModel = Deno.env.get("OPENAI_IMAGE_MODEL") || "gpt-image-2.5-flare";
+      const oa = await callOpenAI(openaiKey, oaModel, prompt);
+      if (oa.b64) {
+        console.log("generated with", oaModel);
+        held = undefined;
+        return reply({ imageUrl: `data:image/png;base64,${oa.b64}`, width, height, model: oaModel, remaining: reservation.remaining });
+      }
+      console.error("OpenAI image failed", oa.status, oa.detail);
+      if (!accountId || !apiToken) {
+        await release(held);
+        held = undefined;
+        return reply({ error: "Image generation failed", status: oa.status, detail: oa.detail }, 502);
+      }
+    }
     const run = `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/@cf/black-forest-labs/`;
     const auth = { Authorization: `Bearer ${apiToken}` };
 

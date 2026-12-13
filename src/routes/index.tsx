@@ -85,7 +85,7 @@ import { serializeProgress, deserializeProgress, reconcileProgress } from "@/lib
 import { gridToSnapshot, snapshotToGrid } from "@/lib/progress-bridge";
 import { listStash, type StashRow } from "@/lib/thread-stash-store";
 import { freshLinks, referenceForSave, storeImage, withFreshThumbnails } from "@/lib/stored-images";
-import { ART_STYLES, isArtStyle, type ArtStyleId } from "@/lib/art-styles";
+import { ART_STYLES, SHADED_ART_STYLES, isArtStyle, type ArtStyleId } from "@/lib/art-styles";
 
 import {
   Select,
@@ -2843,7 +2843,7 @@ function Index() {
         ? "generated"
         : imageMode === "upload"
           ? (inputTypeOverride ?? detectedInputType?.inputType ?? "generated")
-          : imageArtStyle === "realistic" ? "photo" : "generated";
+          : imageArtStyle && SHADED_ART_STYLES.has(imageArtStyle) ? "photo" : "generated";
       const chartPayload: Record<string, unknown> = {
         imageUrl: chartImageUrl,
         brand: threadBrand,
@@ -4113,7 +4113,7 @@ function Index() {
                               {ART_STYLES.length > 1 && (
                               <div className="space-y-2">
                                 <Label>Art style</Label>
-                                <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label="Art style">
+                                <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Art style">
                                   {ART_STYLES.map((a) => (
                                     <button
                                       key={a.id}
@@ -4121,19 +4121,17 @@ function Index() {
                                       role="radio"
                                       aria-checked={artStyle === a.id}
                                       onClick={() => setArtStyle(a.id)}
-                                      className={`rounded-md border px-2 py-2 text-sm transition-colors ${
+                                      className={`rounded-md border px-3 py-2 text-left transition-colors ${
                                         artStyle === a.id
                                           ? "border-primary bg-primary/10 text-foreground"
                                           : "border-border bg-card text-muted-foreground hover:bg-secondary"
                                       }`}
                                     >
-                                      {a.label}
+                                      <span className="block font-serif text-sm font-medium text-foreground">{a.label}</span>
+                                      <span className="mt-0.5 block text-[11px] leading-snug">{a.hint}</span>
                                     </button>
                                   ))}
                                 </div>
-                                <p className="text-xs text-muted-foreground">
-                                  {ART_STYLES.find((a) => a.id === artStyle)?.hint}
-                                </p>
                               </div>
                               )}
                               {canvasShape !== "brick" && (
