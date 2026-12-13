@@ -20,13 +20,18 @@ export const ART_STYLES: Record<string, string> = {
     "Ornate heritage design: rich decorative detail, scrolling leaves and flourishes, symmetrical arrangement, jewel tones with gold accents, in the manner of Arts and Crafts and Baroque textiles.",
   popart:
     "Pop art style: bold black outlines, flat areas of bright primary colour, high contrast, graphic and punchy, like a 1960s pop art screen print.",
+  // "Graphic" in the app (id kept as classic so saved designs still match).
+  classic:
+    "Modern flat graphic illustration, like a clean vector drawing or a crisp sticker design: bold simplified shapes, smooth even outlines of one weight, flat solid colour fills with no shading, no texture and no highlights, very little fine detail, friendly and easy to read at a glance, in a pleasing harmonious palette. Plain white background.",
   heritage:
-    "Traditional European folk painting, like an antique hand-painted naive oil painting: lifelike proportions and natural form, soft modelled shading in several tones, rich muted heritage colours such as deep red, ochre, sage, navy and warm brown, careful detail in fur, feathers and foliage, warm and timeless. Plain ivory background, no stitch texture.",
+    "Traditional European folk painting, like an antique hand-painted gouache plate from an old storybook or a piece of painted folk art: visible painterly brushwork, forms gently modelled with soft shading in several tones, fine hand-painted detail in leaves, fur, feathers and ornament, delicate fine outlines, natural proportions, timeless and sophisticated, in a harmonious traditional palette. Plain ivory background.",
   realistic:
     "Realistic painterly rendering: lifelike proportions, natural colours and convincing light and form, painted with a limited palette so each area reads as a few clear tones.",
 };
 
 export function artStyleText(id: unknown): string | null {
   if (typeof id !== "string" || !(id in ART_STYLES)) return null;
-  return `${ART_STYLES[id]} ${CHARTABLE}`;
+  // Graphic and Heritage carry their own outline and shading wording.
+  const suffix = id === "classic" || id === "heritage" ? "Distinct colour areas, no fabric or stitch texture." : CHARTABLE;
+  return `${ART_STYLES[id]} ${suffix}`;
 }
