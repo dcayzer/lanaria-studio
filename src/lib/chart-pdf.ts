@@ -16,6 +16,9 @@ export interface ChartPdfOptions {
   brandLabel: string;
   /** The thread and stitch chosen in the shopping list; omit for no quantities. */
   thread?: { key: KnownThreadKey; stitchType: StitchType };
+  /** A seller's own details, printed on the cover and at the foot of every
+   *  page in place of the Lanaria name. */
+  shop?: { name?: string; contact?: string };
 }
 
 const PAGE_W = 595.28; // A4 portrait, points
@@ -52,21 +55,23 @@ function textWidth(s: string, size: number): number {
 }
 
 /** Page drawing surface with a top-left origin. */
-class Page {
+export class Page {
   ops: string[] = [];
+  /** Page size in points; A4 portrait unless given. */
+  constructor(public w: number = PAGE_W, public h: number = PAGE_H) {}
   rect(x: number, y: number, w: number, h: number, fill: Rgb) {
-    this.ops.push(`${fill.map(n).join(" ")} rg ${n(x)} ${n(PAGE_H - y - h)} ${n(w)} ${n(h)} re f`);
+    this.ops.push(`${fill.map(n).join(" ")} rg ${n(x)} ${n(this.h - y - h)} ${n(w)} ${n(h)} re f`);
   }
   /** A filled polygon through the given points. */
   poly(points: Array<[number, number]>, fill: Rgb) {
     const path = points
-      .map(([x, y], i) => `${n(x)} ${n(PAGE_H - y)} ${i === 0 ? "m" : "l"}`)
+      .map(([x, y], i) => `${n(x)} ${n(this.h - y)} ${i === 0 ? "m" : "l"}`)
       .join(" ");
     this.ops.push(`${fill.map(n).join(" ")} rg ${path} h f`);
   }
   line(x1: number, y1: number, x2: number, y2: number, width = 0.5, colour: Rgb = BLACK) {
     this.ops.push(
-      `${colour.map(n).join(" ")} RG ${n(width)} w ${n(x1)} ${n(PAGE_H - y1)} m ${n(x2)} ${n(PAGE_H - y2)} l S`,
+      `${colour.map(n).join(" ")} RG ${n(width)} w ${n(x1)} ${n(this.h - y1)} m ${n(x2)} ${n(this.h - y2)} l S`,
     );
   }
   text(
@@ -81,7 +86,7 @@ class Page {
     const left = opts.align === "centre" ? x - w / 2 : opts.align === "right" ? x - w : x;
     const esc = t.replace(/[\\()]/g, "\\$&");
     this.ops.push(
-      `${(opts.colour ?? BLACK).map(n).join(" ")} rg BT /${opts.bold ? "F2" : "F1"} ${n(size)} Tf ${n(left)} ${n(PAGE_H - y)} Td (${esc}) Tj ET`,
+      `${(opts.colour ?? BLACK).map(n).join(" ")} rg BT /${opts.bold ? "F2" : "F1"} ${n(size)} Tf ${n(left)} ${n(this.h - y)} Td (${esc}) Tj ET`,
     );
   }
 }
@@ -100,7 +105,7 @@ async function deflate(data: Uint8Array): Promise<Uint8Array | null> {
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
-async function writePdf(pages: Page[]): Promise<Uint8Array> {
+export async function writePdf(pages: Page[]): Promise<Uint8Array> {
   const chunks: Uint8Array[] = [];
   const offsets: number[] = [];
   let length = 0;
@@ -130,7 +135,7 @@ async function writePdf(pages: Page[]): Promise<Uint8Array> {
     const pageId = 5 + i * 2;
     obj(
       pageId,
-      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PAGE_W} ${PAGE_H}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${pageId + 1} 0 R >>`,
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${n(pages[i].w)} ${n(pages[i].h)}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${pageId + 1} 0 R >>`,
     );
     const raw = latin1(pages[i].ops.join("\n"));
     const packed = await deflate(raw);
@@ -255,7 +260,7 @@ function separateSymbols(
 
 // ---------------------------------------------------------------- chart model
 
-interface Colour {
+export interface Colour {
   code: string;
   /** Background (B) entry: kept apart from the design's threads. */
   background?: boolean;
@@ -267,7 +272,7 @@ interface Colour {
   decorative?: number;
 }
 
-interface Model {
+export interface Model {
   width: number;
   height: number;
   /** Index into colours per stitch, -1 where nothing is stitched. */
@@ -502,7 +507,8 @@ function coverPage(m: Model, o: ChartPdfOptions, contents: string[]): Page {
   const p = new Page();
   const w = m.width / o.meshCount;
   const h = m.height / o.meshCount;
-  p.text(M, 54, "LANARIA STUDIO", 10, { colour: GREY });
+  p.text(M, 54, clean((o.shop?.name?.trim() || "Lanaria Studio").toUpperCase()), 10, { colour: GREY });
+  if (o.shop?.contact?.trim()) p.text(PAGE_W - M, 54, clean(o.shop.contact.trim()), 10, { colour: GREY, align: "right" });
   p.text(M, 80, o.title, 22, { bold: true });
   const facts = [
     `Stitches: ${m.width} wide x ${m.height} high`,
@@ -1094,5 +1100,13 @@ export async function buildChartPdf(chart: ChartData, o: ChartPdfOptions): Promi
     ...(shades.length ? [`Close-shade guides: ${count(shades.length)}`] : []),
     ...(guide.length ? [`Stitch guide: ${count(guide.length)}`] : []),
   ]);
-  return writePdf([cover, ...template, ...symbols, ...key, ...shades, ...guide]);
+  const all = [cover, ...template, ...symbols, ...key, ...shades, ...guide];
+  const shopName = o.shop?.name?.trim();
+  if (shopName) {
+    const line = clean(
+      `(c) ${new Date().getFullYear()} ${shopName}${o.shop?.contact?.trim() ? ` - ${o.shop.contact.trim()}` : ""}. For personal use; please do not copy or share.`,
+    );
+    all.forEach((pg) => pg.text(PAGE_W / 2, PAGE_H - 18, line, 7, { colour: GREY, align: "centre" }));
+  }
+  return writePdf(all);
 }

@@ -110,6 +110,7 @@ import { liftPicture } from "@/lib/lift-picture";
 import { bakeEditedLettering, editsUnderLettering, letteringCopiedElsewhere } from "@/lib/bake-lettering";
 import { useAuth } from "@/lib/auth-context";
 import { buildChartPdf } from "@/lib/chart-pdf";
+import { buildAlignmentTest, buildPrintFile, defaultCalibration, driftWithoutCorrection, type PrintCalibration } from "@/lib/print-file";
 import { AuthModal } from "@/components/AuthModal";
 import { MyDesignsDialog, type DesignSummary } from "@/components/MyDesignsDialog";
 import { MotifLibraryDialog } from "@/components/MotifLibraryDialog";
@@ -3088,6 +3089,60 @@ function Index() {
   const [isBuildingPdf, setIsBuildingPdf] = useState(false);
   const [pdfError, setPdfError] = useState<string | null>(null);
   const [threadChoice, setThreadChoice] = useState<ThreadChoice | null>(null);
+  // A seller's shop details for their chart PDFs, kept on this device.
+  const [pdfShopName, setPdfShopName] = useState(() => {
+    try { return localStorage.getItem("lanaria.pdfShopName") ?? ""; } catch { return ""; }
+  });
+  const [pdfShopContact, setPdfShopContact] = useState(() => {
+    try { return localStorage.getItem("lanaria.pdfShopContact") ?? ""; } catch { return ""; }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem("lanaria.pdfShopName", pdfShopName);
+      localStorage.setItem("lanaria.pdfShopContact", pdfShopContact);
+    } catch { /* storage unavailable */ }
+  }, [pdfShopName, pdfShopContact]);
+
+  // Printing straight onto canvas: calibration per mesh, kept on this device.
+  const [printCal, setPrintCal] = useState<PrintCalibration | null>(null);
+  const [printSkipBackground, setPrintSkipBackground] = useState(false);
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(`lanaria.printCal.${meshCount}`);
+      setPrintCal(saved ? { ...defaultCalibration(meshCount), ...JSON.parse(saved), mesh: meshCount } : defaultCalibration(meshCount));
+    } catch {
+      setPrintCal(defaultCalibration(meshCount));
+    }
+  }, [meshCount]);
+  function updatePrintCal(patch: Partial<PrintCalibration>) {
+    setPrintCal((c) => {
+      const next = { ...(c ?? defaultCalibration(meshCount)), ...patch };
+      try { localStorage.setItem(`lanaria.printCal.${meshCount}`, JSON.stringify(next)); } catch { /* storage unavailable */ }
+      return next;
+    });
+  }
+  function downloadBytes(bytes: Uint8Array, name: string) {
+    const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: "application/pdf" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = name;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  }
+  async function handleAlignmentTest() {
+    if (!printCal) return;
+    downloadBytes(await buildAlignmentTest(printCal), `Alignment test ${meshCount} mesh.pdf`);
+  }
+  async function handlePrintFile() {
+    if (!chartData || !printCal) return;
+    const title = currentDesignName || "Needlepoint design";
+    downloadBytes(
+      await buildPrintFile(chartData, printCal, { title, skipBackground: printSkipBackground }),
+      `${title.replace(/[^\p{L}\p{N} _-]+/gu, "").trim() || "design"} print file.pdf`,
+    );
+  }
 
   async function handleDownloadPdf() {
     if (!chartData) return;
@@ -3102,6 +3157,7 @@ function Index() {
           .filter(Boolean)
           .join(" "),
         thread: threadChoice ?? undefined,
+        shop: { name: pdfShopName, contact: pdfShopContact },
       });
       const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: "application/pdf" }));
       const link = document.createElement("a");
@@ -5115,6 +5171,7 @@ function Index() {
                   undoableChartRef={undoableChartRef}
                   onSaveAsMotif={handleSaveAsMotif}
                   onAddText={() => setAddTextOpen(true)}
+                  traceSourceUrl={previewUrl}
                   placedMotifs={placedMotifs.map((m): PlacedMotifView => {
                     const rot = (m.rotation ?? 0) as Quarter;
                     const cells = rotateCells(placedMotifCells(m), rot);
@@ -5180,6 +5237,84 @@ function Index() {
                   <p className="mt-2 text-xs italic text-muted-foreground">
                     Actual-size painting template, symbol chart and thread quantities, on A4.
                   </p>
+                  <details className="mt-3 rounded-md border border-border bg-card p-3">
+                    <summary className="cursor-pointer text-sm">Selling this chart? Add your shop details</summary>
+                    <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                      <div className="space-y-1">
+                        <Label htmlFor="pdf-shop-name" className="text-xs">Shop name</Label>
+                        <Input id="pdf-shop-name" value={pdfShopName} onChange={(e) => setPdfShopName(e.target.value)} placeholder="Your shop" />
+                      </div>
+                      <div className="space-y-1">
+                        <Label htmlFor="pdf-shop-contact" className="text-xs">Website or Instagram</Label>
+                        <Input id="pdf-shop-contact" value={pdfShopContact} onChange={(e) => setPdfShopContact(e.target.value)} placeholder="@yourshop" />
+                      </div>
+                    </div>
+                    <p className="mt-2 text-[11px] italic text-muted-foreground">
+                      Printed on the cover and at the foot of every page with a copyright line. Choose a thread in the
+                      shopping list below to add skeins per colour.
+                    </p>
+                  </details>
+                  {printCal && (
+                    <details className="mt-3 rounded-md border border-border bg-card p-3">
+                      <summary className="cursor-pointer text-sm">Print on canvas with your own printer</summary>
+                      <div className="mt-3 space-y-3 text-xs">
+                        <ol className="list-decimal space-y-1 pl-4 text-muted-foreground">
+                          <li>Download the alignment test and print it at Actual size on a scrap of the same canvas.</li>
+                          <li>Check the lines sit on the threads edge to edge. If they drift, count the threads across and down 4 inches of canvas and enter them.</li>
+                          <li>Measure the two printed 100 mm rulers and enter what you get.</li>
+                          <li>Print the test again until it lines up, then download the print file.</li>
+                        </ol>
+                        <div className="grid grid-cols-2 gap-3">
+                          {([
+                            ["threadsAcross4in", "Threads across 4 in", 1],
+                            ["threadsDown4in", "Threads down 4 in", 1],
+                            ["ruler100X", "100 mm ruler across printed as (mm)", 0.1],
+                            ["ruler100Y", "100 mm ruler down printed as (mm)", 0.1],
+                            ["offsetXmm", "Nudge right (mm)", 0.1],
+                            ["offsetYmm", "Nudge down (mm)", 0.1],
+                          ] as const).map(([k, label, step]) => (
+                            <div key={k} className="space-y-1">
+                              <Label htmlFor={`cal-${k}`} className="text-xs">{label}</Label>
+                              <Input
+                                id={`cal-${k}`}
+                                type="number"
+                                step={step}
+                                value={printCal[k]}
+                                onChange={(e) => updatePrintCal({ [k]: Number(e.target.value) } as Partial<PrintCalibration>)}
+                              />
+                            </div>
+                          ))}
+                        </div>
+                        {chartData && (() => {
+                          const d = driftWithoutCorrection(printCal, chartData.width, chartData.height);
+                          const worst = Math.max(d.x, d.y);
+                          return worst >= 0.25 ? (
+                            <p className="italic text-muted-foreground">
+                              Without these corrections the far edge of this design would land about {worst.toFixed(1)} stitches out.
+                            </p>
+                          ) : null;
+                        })()}
+                        <label className="flex items-center gap-2">
+                          <Checkbox checked={printSkipBackground} onCheckedChange={(v) => setPrintSkipBackground(!!v)} />
+                          Leave the background unprinted (bare canvas)
+                        </label>
+                        <div className="flex flex-wrap gap-2">
+                          <Button type="button" size="sm" variant="outline" onClick={handleAlignmentTest}>
+                            Download alignment test
+                          </Button>
+                          <Button type="button" size="sm" onClick={handlePrintFile} disabled={!chartData}>
+                            Download print file
+                          </Button>
+                          <Button type="button" size="sm" variant="ghost" onClick={() => updatePrintCal(defaultCalibration(meshCount))}>
+                            Reset
+                          </Button>
+                        </div>
+                        <p className="italic text-muted-foreground">
+                          Settings are saved for {meshCount} mesh on this device. Each stitch's colour is centred on its thread crossing.
+                        </p>
+                      </div>
+                    </details>
+                  )}
                   {pdfError && <p className="mt-1 text-xs text-destructive">{pdfError}</p>}
                 </div>
               )}

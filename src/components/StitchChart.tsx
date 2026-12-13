@@ -218,6 +218,7 @@ export function StitchChart({
   onMotifToggleBackground,
   onAddMotifFromLibrary,
   onAddText,
+  traceSourceUrl,
   progressOnly,
   progressSaveState,
   insideBorder,
@@ -288,6 +289,8 @@ export function StitchChart({
   onAddMotifFromLibrary?: () => void;
   /** Opens the box for typing words to place on the chart as a motif. */
   onAddText?: () => void;
+  /** The design's own picture, offered as a tracing guide in View. */
+  traceSourceUrl?: string | null;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   // The scrollable window onto the chart. The canvas sits over it, the size
@@ -487,6 +490,12 @@ export function StitchChart({
     zoomBy: (f: number) => void;
     fit: () => void;
     esc: () => void;
+    copy: () => void;
+    cut: () => void;
+    paste: () => void;
+    selectAll: () => void;
+    del: () => boolean;
+    apply: () => boolean;
   } | null>(null);
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
@@ -509,6 +518,21 @@ export function StitchChart({
       } else if (mod && ev.key.toLowerCase() === "y") {
         ev.preventDefault();
         k.redo();
+      } else if (mod && ev.key.toLowerCase() === "c") {
+        k.copy();
+      } else if (mod && ev.key.toLowerCase() === "x") {
+        ev.preventDefault();
+        k.cut();
+      } else if (mod && ev.key.toLowerCase() === "v") {
+        ev.preventDefault();
+        k.paste();
+      } else if (mod && ev.key.toLowerCase() === "a") {
+        ev.preventDefault();
+        k.selectAll();
+      } else if (!mod && (ev.key === "Delete" || ev.key === "Backspace")) {
+        if (k.del()) ev.preventDefault();
+      } else if (!mod && ev.key === "Enter") {
+        if (k.apply()) ev.preventDefault();
       } else if (!mod && (ev.key === "+" || ev.key === "=")) k.zoomBy(1.4);
       else if (!mod && ev.key === "-") k.zoomBy(1 / 1.4);
       else if (!mod && ev.key === "0") k.fit();
@@ -577,6 +601,20 @@ export function StitchChart({
   });
   const [clipboard, setClipboard] = useState<Clipboard | null>(null);
   const [floating, setFloating] = useState<Floating | null>(null);
+  // Tracing guide: a picture shown faintly over the stitches so they can be
+  // painted to match it. Display only; it is never saved into the chart.
+  const [traceUrl, setTraceUrl] = useState<string | null>(null);
+  const [traceOpacity, setTraceOpacity] = useState(0.4);
+  const [traceTick, setTraceTick] = useState(0);
+  const traceImgRef = useRef<HTMLImageElement | null>(null);
+  const traceInputRef = useRef<HTMLInputElement | null>(null);
+  useEffect(() => {
+    if (!traceUrl) { traceImgRef.current = null; setTraceTick((t) => t + 1); return; }
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => { traceImgRef.current = img; setTraceTick((t) => t + 1); };
+    img.src = traceUrl;
+  }, [traceUrl]);
   const floatDragRef = useRef<{
     kind: FloatHandle;
     startCellX: number;
@@ -1272,6 +1310,19 @@ export function StitchChart({
       (_x1 - _x0) * cellSize,
       (_y1 - _y0) * cellSize,
     );
+
+    // Tracing guide, fitted inside the chart and centred, kept in proportion.
+    const _trace = traceImgRef.current;
+    if (_trace && traceOpacity > 0 && _trace.naturalWidth) {
+      const k = Math.min(w / _trace.naturalWidth, h / _trace.naturalHeight);
+      const tw = _trace.naturalWidth * k, th = _trace.naturalHeight * k;
+      ctx.save();
+      ctx.globalAlpha = traceOpacity;
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(_trace, (w - tw) / 2, (h - th) / 2, tw, th);
+      ctx.restore();
+      ctx.imageSmoothingEnabled = false;
+    }
 
     // Symbols, once stitches are big enough to read them (so only a screen's
     // worth are ever drawn).
@@ -1992,6 +2043,8 @@ export function StitchChart({
     areaBrushTick,
     stitching,
     keeperRow,
+    traceTick,
+    traceOpacity,
   ]);
 
   const canEdit = !!palette && !!onChange && palette.length > 0;
@@ -3575,10 +3628,81 @@ export function StitchChart({
     setFloating({ ...floating, w: floating.srcW, h: floating.srcH });
   };
 
+  // Cut: copy, then clear the area to the colour around it.
+  const clearSelectionArea = () => {
+    if (!selSize || !canEdit) return;
+    const { s } = selSize;
+    const bg = dominantNeighbourColor(s);
+    if (!bg) return;
+    const pal = chart.palette.slice();
+    let bgIdx = pal.findIndex((p) => p.id === bg.id);
+    if (bgIdx < 0) { pal.push(bg); bgIdx = pal.length - 1; }
+    const px = new Uint16Array(pixels);
+    for (let r = s.r0; r <= s.r1; r++)
+      for (let c = s.c0; c <= s.c1; c++) {
+        const i = r * chart.width + c;
+        if (chart.palette[px[i]]?.id === NOT_STITCHABLE) continue;
+        px[i] = bgIdx;
+      }
+    commit({ ...chart, ...rebuildChart(chart.width, chart.height, pal, px) });
+  };
+  const cutSelection = () => {
+    if (!selSize || !canEdit) return;
+    copySelection();
+    clearSelectionArea();
+  };
+  const selectAll = () => {
+    setFloating(null);
+    setSelRect({ r0: 0, c0: 0, r1: chart.height - 1, c1: chart.width - 1 });
+  };
+  // Quarter turn of a floating (moved or pasted) piece, any shape.
+  const rotateFloating = () => {
+    if (!floating) return;
+    const f = floating;
+    const cells: (ChartPaletteEntry | null)[] = [];
+    // New grid is srcH wide and srcW tall; clockwise.
+    for (let r = 0; r < f.srcW; r++)
+      for (let c = 0; c < f.srcH; c++) cells.push(f.cells[(f.srcH - 1 - c) * f.srcW + r] ?? null);
+    const cx = f.col + f.w / 2, cy = f.row + f.h / 2;
+    setFloating({
+      ...f,
+      cells,
+      srcW: f.srcH,
+      srcH: f.srcW,
+      w: f.h,
+      h: f.w,
+      col: Math.round(cx - f.h / 2),
+      row: Math.round(cy - f.w / 2),
+    });
+  };
+
   const transformSelection = (kind: "mirrorH" | "mirrorV" | "rot180" | "rot90") => {
     if (!selSize || !canEdit) return;
     const { s, w, h } = selSize;
-    if (kind === "rot90" && w !== h) return;
+    if (kind === "rot90" && w !== h) {
+      // A non-square area turns into a new shape, so it is lifted and turned
+      // as a floating piece: check where it lands, then Apply.
+      const cells: ChartPaletteEntry[] = [];
+      for (let r = s.r0; r <= s.r1; r++)
+        for (let c = s.c0; c <= s.c1; c++) cells.push(chart.palette[pixels[r * chart.width + c]]);
+      const rot: ChartPaletteEntry[] = [];
+      for (let r = 0; r < w; r++) for (let c = 0; c < h; c++) rot.push(cells[(h - 1 - c) * w + r]);
+      const cx = s.c0 + w / 2, cy = s.r0 + h / 2;
+      setFloating({
+        row: Math.round(cy - w / 2),
+        col: Math.round(cx - h / 2),
+        w: h,
+        h: w,
+        srcW: h,
+        srcH: w,
+        cells: rot,
+        origin: { row: s.r0, col: s.c0, w, h },
+        bgEntry: dominantNeighbourColor(s),
+        lockAspect: true,
+      });
+      setSelRect(null);
+      return;
+    }
     const reg: number[] = [];
     for (let r = 0; r < h; r++) {
       for (let c = 0; c < w; c++) {
@@ -3808,6 +3932,21 @@ export function StitchChart({
     },
     zoomBy: (f) => zoomAt(zoom * f),
     fit: fitToWindow,
+    // Selection shortcuts work in the Select tool, as on a computer.
+    copy: () => { if (mode === "select") copySelection(); },
+    cut: () => { if (mode === "select") cutSelection(); },
+    paste: () => { if (mode === "select") pasteClipboard(); },
+    selectAll: () => { if (mode === "select" && canEdit) selectAll(); },
+    del: () => {
+      if (mode !== "select" || !selRect || floating) return false;
+      clearSelectionArea();
+      return true;
+    },
+    apply: () => {
+      if (!floating) return false;
+      applyFloating();
+      return true;
+    },
     esc: () => {
       if (stitching) {
         endStitching();
@@ -4076,6 +4215,72 @@ export function StitchChart({
               >
                 ⚠ some symbols overflowed the glyph pool
               </span>
+            )}
+          </div>
+          {/* Tracing guide: a picture laid faintly over the stitches. */}
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs text-muted-foreground">Tracing picture:</span>
+              {traceSourceUrl && (
+                <button
+                  type="button"
+                  onClick={() => setTraceUrl(traceUrl === traceSourceUrl ? null : traceSourceUrl)}
+                  className={`rounded border px-3 py-1 text-xs ${
+                    traceUrl === traceSourceUrl
+                      ? "border-primary bg-primary text-primary-foreground"
+                      : "border-border bg-card text-foreground"
+                  }`}
+                >
+                  Design picture
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => traceInputRef.current?.click()}
+                className="rounded border border-border bg-card px-3 py-1 text-xs"
+              >
+                Choose a photo
+              </button>
+              {traceUrl && (
+                <button
+                  type="button"
+                  onClick={() => setTraceUrl(null)}
+                  className="rounded border border-border bg-card px-3 py-1 text-xs"
+                >
+                  Hide
+                </button>
+              )}
+              <input
+                ref={traceInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) setTraceUrl(URL.createObjectURL(f));
+                  e.target.value = "";
+                }}
+              />
+            </div>
+            {traceUrl && (
+              <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                Strength
+                <input
+                  type="range"
+                  min={0.1}
+                  max={0.9}
+                  step={0.05}
+                  value={traceOpacity}
+                  onChange={(e) => setTraceOpacity(Number(e.target.value))}
+                  aria-label="Tracing picture strength"
+                />
+                <span className="w-8 tabular-nums">{Math.round(traceOpacity * 100)}%</span>
+              </label>
+            )}
+            {traceUrl && (
+              <p className="text-[11px] italic text-muted-foreground">
+                The picture sits over the stitches as a guide while you paint. It is never stitched or saved.
+              </p>
             )}
           </div>
           {/* Guides: rulers, geographic centre mark, centre lines (chart-guides.ts) --
@@ -4698,6 +4903,31 @@ export function StitchChart({
             >
               Copy
             </button>
+            <button
+              type="button"
+              onClick={cutSelection}
+              disabled={!selSize}
+              className="rounded border border-border bg-background px-3 py-1 text-xs disabled:opacity-50"
+              title="Copy, then clear the area to the colour around it"
+            >
+              Cut
+            </button>
+            <button
+              type="button"
+              onClick={clearSelectionArea}
+              disabled={!selSize}
+              className="rounded border border-border bg-background px-3 py-1 text-xs disabled:opacity-50"
+              title="Clear the area to the colour around it"
+            >
+              Delete
+            </button>
+            <button
+              type="button"
+              onClick={selectAll}
+              className="rounded border border-border bg-background px-3 py-1 text-xs"
+            >
+              Select all
+            </button>
             {onSaveAsMotif && (
               <button
                 type="button"
@@ -4759,15 +4989,14 @@ export function StitchChart({
             >
               Rotate 180°
             </button>
-            {selSize && selSize.w === selSize.h && (
-              <button
-                type="button"
-                onClick={() => transformSelection("rot90")}
-                className="rounded border border-border bg-background px-3 py-1 text-xs"
-              >
-                Rotate 90°
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => transformSelection("rot90")}
+              disabled={!selSize}
+              className="rounded border border-border bg-background px-3 py-1 text-xs disabled:opacity-50"
+            >
+              Rotate 90°
+            </button>
             <button
               type="button"
               onClick={fillSelectionWithPaint}
@@ -4817,6 +5046,13 @@ export function StitchChart({
                 className="rounded border border-border bg-background px-2 py-1 text-xs"
               >
                 Original size
+              </button>
+              <button
+                type="button"
+                onClick={rotateFloating}
+                className="rounded border border-border bg-background px-2 py-1 text-xs"
+              >
+                Rotate 90°
               </button>
               <button
                 type="button"
