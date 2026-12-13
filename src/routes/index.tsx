@@ -61,15 +61,17 @@ import { OPEN_FONTS } from "@/data/open-fonts";
 // longer offered in the font pickers.
 // Fonts charted from openly licensed typefaces that are approved for the live
 // app. The rest stay visible only in development until they are approved.
-const LIVE_OPEN_FONT_IDS = new Set([
-  "open-gingham-block", "open-patchwork-flower", "open-script", "open-script-upper", "open-script-lower",
-]);
+const LIVE_OPEN_FONT_IDS = new Set(["open-gingham-block", "open-patchwork-flower", "open-script"]);
 const PICKER_OPEN_FONTS = import.meta.env.DEV ? OPEN_FONTS : OPEN_FONTS.filter((f) => LIVE_OPEN_FONT_IDS.has(f.id));
 // An older font leaves the pickers once its replacement is offered. Saved
 // designs that use it still load and chart.
 const REPLACED_BY: Record<string, string> = { "shadow-serif": "open-shadow-serif", copperplate: "open-copperplate" };
+// A font with both capitals and lowercase is offered once and follows the
+// case you type, so its separate capitals-only and lowercase-only versions
+// leave the pickers. Saved designs that use them still load and chart.
+const SPLIT_CASE_IDS = new Set(["cursive-upper", "cursive-lower"]);
 const PICKER_HAND_FONTS = HAND_FONTS.filter(
-  (f) => !(REPLACED_BY[f.id] && PICKER_OPEN_FONTS.some((o) => o.id === REPLACED_BY[f.id])),
+  (f) => !SPLIT_CASE_IDS.has(f.id) && !(REPLACED_BY[f.id] && PICKER_OPEN_FONTS.some((o) => o.id === REPLACED_BY[f.id])),
 );
 
 import { borderToLayer, borderInsets, letterAreaInsideBorder, insideBorderMask } from "@/lib/border-layers";
