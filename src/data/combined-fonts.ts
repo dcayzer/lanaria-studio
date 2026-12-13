@@ -4,6 +4,27 @@
 // rows above and below so both halves share one baseline.
 import { HAND_FONTS, type HandFont } from "./hand-charted-fonts";
 
+// Letters corrected at Delaney's request when the fonts were combined.
+// Mini Serif Lowercase "p": its bowl started a row lower than the other
+// lowercase letters, so it looked short. The bowl now starts on the same row;
+// the descender is unchanged.
+const LOWER_FIXES: Record<string, Record<string, string[]>> = {
+  "mini-serif-lower": {
+    p: [
+      "00000000", "00000000", "00000000", "00000000", "00000000",
+      "01110000",
+      "11001000",
+      "01001000",
+      "01001000",
+      "01110000",
+      "01000000",
+      "01000000",
+      "11100000",
+      "00000000",
+    ],
+  },
+};
+
 function combine(id: string, label: string, upperId: string, lowerId: string): HandFont | null {
   const up = HAND_FONTS.find((f) => f.id === upperId);
   const lo = HAND_FONTS.find((f) => f.id === lowerId);
@@ -21,7 +42,7 @@ function combine(id: string, label: string, upperId: string, lowerId: string): H
   const glyphs: Record<string, string[]> = {};
   // Lowercase first, then capitals and digits from the capitals font, so the
   // figures match the capitals.
-  for (const [k, rows] of Object.entries(lo.glyphs)) if (!(k >= "0" && k <= "9")) glyphs[k] = pad(lo, rows);
+  for (const [k, rows] of Object.entries(lo.glyphs)) if (!(k >= "0" && k <= "9")) glyphs[k] = pad(lo, LOWER_FIXES[lowerId]?.[k] ?? rows);
   for (const [k, rows] of Object.entries(up.glyphs)) glyphs[k] = pad(up, rows);
   return {
     ...up,
