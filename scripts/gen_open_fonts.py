@@ -154,8 +154,8 @@ def patchwork(g):
 # the stitch rows (# = stitch) and which of those rows sits on the baseline.
 SCRIPT_FIXES = {
     "n": ([
-        ".#...##...",
-        ".#..#..#..",
+        ".#..###...",
+        ".#.#...#..",
         ".##....#..",
         "#......#.#",
         "#.......#.",
