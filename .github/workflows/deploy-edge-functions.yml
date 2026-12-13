@@ -14,4 +14,8 @@ jobs:
           version: latest
       - env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
-        run: supabase functions deploy chart --project-ref xursfpypryhdfuyshpve --yes
+        # Functions are listed by name so each deploy is deliberate.
+        run: |
+          for fn in chart storage-cleanup; do
+            supabase functions deploy "$fn" --project-ref xursfpypryhdfuyshpve --yes
+          done

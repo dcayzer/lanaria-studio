@@ -6,6 +6,9 @@ verify_jwt = false
 [functions.chart]
 verify_jwt = false
 
+[functions.storage-cleanup]
+verify_jwt = false
+
 [functions.chart-debug-fetch]
 verify_jwt = false
 
