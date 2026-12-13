@@ -62,11 +62,18 @@ import { COMBINED_FONTS, COMBINED_PART_IDS } from "@/data/combined-fonts";
 // longer offered in the font pickers.
 // Fonts charted from openly licensed typefaces that are approved for the live
 // app. The rest stay visible only in development until they are approved.
-const LIVE_OPEN_FONT_IDS = new Set(["open-gingham-block", "open-patchwork-flower", "open-script"]);
+const LIVE_OPEN_FONT_IDS = new Set([
+  "open-gingham-block", "open-patchwork-flower", "open-script", "open-dainty-script", "open-posy-script",
+  "open-copperplate", "open-shadow-serif",
+]);
 const PICKER_OPEN_FONTS = import.meta.env.DEV ? OPEN_FONTS : OPEN_FONTS.filter((f) => LIVE_OPEN_FONT_IDS.has(f.id));
 // An older font leaves the pickers once its replacement is offered. Saved
 // designs that use it still load and chart.
-const REPLACED_BY: Record<string, string> = { "shadow-serif": "open-shadow-serif", copperplate: "open-copperplate" };
+const REPLACED_BY: Record<string, string> = {
+  "shadow-serif": "open-shadow-serif",
+  copperplate: "open-copperplate",
+  "patchwork-large": "open-gingham-block",
+};
 // A font with both capitals and lowercase is offered once and follows the
 // case you type, so its separate capitals-only and lowercase-only versions
 // leave the pickers. Saved designs that use them still load and chart.
