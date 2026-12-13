@@ -217,6 +217,7 @@ export function StitchChart({
   onMotifResize,
   onMotifToggleBackground,
   onAddMotifFromLibrary,
+  onAddText,
   progressOnly,
   progressSaveState,
   insideBorder,
@@ -285,6 +286,8 @@ export function StitchChart({
   /** Called when the user wants to browse the library to add a new motif.
    *  The parent owns motif-selection UI (the Motif Library dialog). */
   onAddMotifFromLibrary?: () => void;
+  /** Opens the box for typing words to place on the chart as a motif. */
+  onAddText?: () => void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   // The scrollable window onto the chart. The canvas sits over it, the size
@@ -4424,19 +4427,30 @@ export function StitchChart({
       {/* Motifs controls */}
       {mode === "motifs" && canEdit && (
         <div className="space-y-3 rounded-md border border-border bg-card p-3">
-          {onAddMotifFromLibrary && (
-            <button
-              type="button"
-              onClick={onAddMotifFromLibrary}
-              className="rounded bg-primary px-3 py-1.5 text-xs text-primary-foreground"
-            >
-              Add from Motif Library
-            </button>
-          )}
+          <div className="flex flex-wrap gap-2">
+            {onAddMotifFromLibrary && (
+              <button
+                type="button"
+                onClick={onAddMotifFromLibrary}
+                className="rounded bg-primary px-3 py-1.5 text-xs text-primary-foreground"
+              >
+                Add from Motif Library
+              </button>
+            )}
+            {onAddText && (
+              <button
+                type="button"
+                onClick={onAddText}
+                className="rounded bg-primary px-3 py-1.5 text-xs text-primary-foreground"
+              >
+                Add text
+              </button>
+            )}
+          </div>
           {!placedMotifs || placedMotifs.length === 0 ? (
             <p className="text-xs italic text-muted-foreground">
-              No placed motifs yet. Add one from the Motif Library and it'll stay movable here until
-              you flatten it.
+              No placed motifs yet. Add one from the Motif Library, or add text, and it'll stay movable
+              here until you flatten it.
             </p>
           ) : (
             <>

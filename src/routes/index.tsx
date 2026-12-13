@@ -65,6 +65,8 @@ import { COMBINED_FONTS, COMBINED_PART_IDS } from "@/data/combined-fonts";
 const LIVE_OPEN_FONT_IDS = new Set([
   "open-gingham-block", "open-patchwork-flower", "open-script", "open-dainty-script", "open-posy-script",
   "open-copperplate", "open-shadow-serif",
+  "open-quick-pen", "open-caveat-bold", "open-felt-tip", "open-satisfy",
+  "open-sancreek", "open-sweetie", "open-syne-tactile", "open-inline-serif", "open-blackletter", "open-hairline-serif",
 ]);
 const PICKER_OPEN_FONTS = import.meta.env.DEV ? OPEN_FONTS : OPEN_FONTS.filter((f) => LIVE_OPEN_FONT_IDS.has(f.id));
 // An older font leaves the pickers once its replacement is offered. Saved
@@ -2392,6 +2394,69 @@ function Index() {
     setTileFillMotif(motif);
     setMotifLibraryOpen(false);
     setMotifPickMode(false);
+  }
+
+  // Words typed on the chart screen, placed as a motif: drawn once in the
+  // chosen font and thread, then moved, sized, stacked and removed like any
+  // other placed motif.
+  const [addTextOpen, setAddTextOpen] = useState(false);
+  const addTextPanelRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (addTextOpen) addTextPanelRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [addTextOpen]);
+  const [addTextValue, setAddTextValue] = useState("");
+  const [addTextFont, setAddTextFont] = useState("default");
+  const [addTextColor, setAddTextColor] = useState<string | null>(null);
+  const [addTextShadow, setAddTextShadow] = useState<string | null>(null);
+  const [addTextFit, setAddTextFit] = useState<"none" | "shrink" | "wrap">("none");
+  function addTextLayer(w: number, h: number): Layer | null {
+    if (!addTextValue.trim() || !addTextColor || !palette.length) return null;
+    return textToLayer(
+      "add-text",
+      {
+        text: addTextValue,
+        fontCss: "",
+        color: addTextColor,
+        align: "center",
+        fontId: addTextFont === "default" ? null : addTextFont,
+        shadowColor: addTextShadow,
+        fit: addTextFit === "none" ? undefined : addTextFit,
+      },
+      w, h, palette, LAYER_SENTINEL,
+    );
+  }
+  function handleAddTextToChart() {
+    if (!chartBaseRef.current || !lastCompositeRef.current || !chartDataRef.current) return;
+    const folded = foldManualEdits(placedMotifs);
+    const updatedBase = folded.base;
+    const layer = addTextLayer(updatedBase.width, updatedBase.height);
+    if (!layer) return;
+    const cells = layer.cells as string[][];
+    const w = cells[0]?.length ?? 0, h = cells.length;
+    const newMotif: PlacedMotif = {
+      instanceId: `text-${Date.now()}`,
+      name: `Text: ${addTextValue.trim().slice(0, 24)}`,
+      cells,
+      width: w,
+      height: h,
+      offset: {
+        x: Math.floor((updatedBase.width - w * layer.scale) / 2),
+        y: Math.floor((updatedBase.height - h * layer.scale) / 2),
+      },
+      scale: layer.scale,
+      rotation: 0,
+      // Empty stitches are already see-through; keeping the "background"
+      // stops pale threads (white, ecru) being dropped from the letters.
+      keepBackground: true,
+    };
+    const nextMotifs = [...folded.motifs, newMotif];
+    setPlacedMotifs(nextMotifs);
+    const next = recomposeChart(updatedBase, true, nextMotifs);
+    chartBaseRef.current = updatedBase;
+    lastCompositeRef.current = next;
+    setChartData(next);
+    setAddTextOpen(false);
+    setAddTextValue("");
   }
 
   function handleAddMotifToChart(motif: MotifRecord) {
@@ -4923,6 +4988,109 @@ function Index() {
                   <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
                 </div>
               )}
+              {addTextOpen && (
+                      <div ref={addTextPanelRef} role="region" aria-label="Add text" className="mb-4 space-y-4 rounded-md border border-border bg-card p-4">
+                        <div>
+                          <p className="font-serif text-lg">Add text</p>
+                          <p className="text-sm text-muted-foreground">
+                            The words go on the chart as a motif you can move, resize and remove.
+                          </p>
+                        </div>
+                        {(() => {
+                          const gw = chartData?.width ?? 0, gh = chartData?.height ?? 0;
+                          const layer = gw && gh ? addTextLayer(gw, gh) : null;
+                          const fit = layer ? letterFit(layer, gw, gh) : null;
+                          const tooBig = !!fit && (fit.needW > fit.haveW || fit.needH > fit.haveH);
+                          const font = TEXT_FONTS.find((f) => f.id === addTextFont);
+                          return (
+                            <div className="space-y-4">
+                              <div className="space-y-1.5">
+                                <Label htmlFor="add-text-input">Text</Label>
+                                <Input
+                                  id="add-text-input"
+                                  value={addTextValue}
+                                  onChange={(e) => setAddTextValue(e.target.value)}
+                                  placeholder="Type your words"
+                                />
+                              </div>
+                              <div className="space-y-1.5">
+                                <Label htmlFor="add-text-font">Font</Label>
+                                <select
+                                  id="add-text-font"
+                                  value={addTextFont}
+                                  onChange={(e) => setAddTextFont(e.target.value)}
+                                  className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+                                >
+                                  {TEXT_FONTS.map((f) => (
+                                    <option key={f.id} value={f.id}>{f.label}</option>
+                                  ))}
+                                </select>
+                              </div>
+                              <div className="flex flex-wrap gap-4">
+                                <ColorPicker label="Thread Colour" palette={palette} selectedHex={addTextColor} onSelect={setAddTextColor} />
+                                {font?.hand?.colours === 2 && (
+                                  <ColorPicker label="Shadow Colour" palette={palette} selectedHex={addTextShadow} onSelect={setAddTextShadow} />
+                                )}
+                              </div>
+                              {addTextValue.trim() && (
+                                <div className="rounded-md border border-border bg-secondary/40 p-4 text-center">
+                                  <GlyphPreview
+                                    fontId={addTextFont === "default" ? null : addTextFont}
+                                    sample={addTextValue}
+                                    hex={addTextColor ?? "#2E3A59"}
+                                    shadowHex={addTextShadow}
+                                    maxPx={260}
+                                    rotation={0}
+                                  />
+                                </div>
+                              )}
+                              {layer && (
+                                <p className="text-[11px] italic text-muted-foreground">
+                                  Will chart at {(layer.cells[0]?.length ?? 0) * layer.scale} × {layer.cells.length * layer.scale} stitches
+                                  on a {gw} × {gh} chart.
+                                </p>
+                              )}
+                              {fit && <LetterWarning fit={fit} insideBorder={false} what="This text" />}
+                              {(tooBig || addTextFit !== "none") && (
+                                <div className="space-y-1.5">
+                                  <p className="text-[12px] font-medium">If the lettering doesn't fit</p>
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {([
+                                      ["none", "Leave as it is"],
+                                      ["shrink", "Shrink to fit"],
+                                      ["wrap", "Carry on to the next line"],
+                                    ] as const).map(([v, label]) => (
+                                      <Button
+                                        key={v}
+                                        type="button"
+                                        size="sm"
+                                        variant={addTextFit === v ? "default" : "outline"}
+                                        onClick={() => setAddTextFit(v)}
+                                      >
+                                        {label}
+                                      </Button>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+                              {!addTextColor && addTextValue.trim() && (
+                                <p className="text-[11px] italic text-muted-foreground">Choose a thread colour to place the text.</p>
+                              )}
+                            </div>
+                          );
+                        })()}
+                        <div className="flex justify-end gap-2">
+                          <Button type="button" variant="outline" onClick={() => setAddTextOpen(false)}>Cancel</Button>
+                          <Button
+                            type="button"
+                            onClick={handleAddTextToChart}
+                            disabled={!addTextValue.trim() || !addTextColor || !chartData}
+                          >
+                            Place on chart
+                          </Button>
+                        </div>
+                      </div>
+                    )}
               {chartData && !isCharting && (
                 <StitchChart
                   chart={chartData}
@@ -4946,6 +5114,7 @@ function Index() {
                   onMakeBackground={handleMakeBackground}
                   undoableChartRef={undoableChartRef}
                   onSaveAsMotif={handleSaveAsMotif}
+                  onAddText={() => setAddTextOpen(true)}
                   placedMotifs={placedMotifs.map((m): PlacedMotifView => {
                     const rot = (m.rotation ?? 0) as Quarter;
                     const cells = rotateCells(placedMotifCells(m), rot);
