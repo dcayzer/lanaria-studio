@@ -50,6 +50,7 @@ import { makeLayer, rotateCells, type Layer, type Quarter } from "@/lib/layer-mo
 import { applyLayersToChart } from "@/lib/chart-layer-compositor";
 import { mergeManualEdit } from "@/lib/merge-manual-edit";
 import { mergeManualEditAttributed } from "@/lib/merge-manual-edit-attributed";
+import { syncMotifsToChart } from "@/lib/sync-motifs-to-chart";
 import { applyLayerEdits } from "@/lib/merge-manual-edit-attributed";
 import { textToLayer, monogramToLayer, previewGrid, measureTextOnCanvas, letterFit, type LetterArea } from "@/lib/glyph-layers";
 import { HAND_FONTS, type HandFont } from "@/data/hand-charted-fonts";
@@ -332,6 +333,7 @@ function Index() {
   const [tileFillMotif, setTileFillMotif] = useState<MotifRecord | null>(null);
   const [currentDesignId, setCurrentDesignId] = useState<string | null>(null);
   const [currentDesignName, setCurrentDesignName] = useState<string>("");
+  const [currentDesignCategory, setCurrentDesignCategory] = useState<string | null>(null);
   const [placingOrder, setPlacingOrder] = useState(false);
   const [orderError, setOrderError] = useState<string | null>(null);
   const [orderPlaced, setOrderPlaced] = useState(false);
@@ -439,6 +441,18 @@ function Index() {
     const r = n >> 16, g = (n >> 8) & 255, b = n & 255;
     return Math.min(r, g, b) >= 210;
   }
+  function syncMotifs(chart: ChartData, motifs: PlacedMotif[], order: string[]): PlacedMotif[] {
+    // Stack bottom-to-top the way the chart draws them (see orderOverlay).
+    const rank = new Map(order.map((k, i) => [k, i]));
+    const stacked = [
+      ...motifs.filter((m) => rank.has(m.instanceId)).sort((a, b) => rank.get(a.instanceId)! - rank.get(b.instanceId)!),
+      ...motifs.filter((m) => !rank.has(m.instanceId)),
+    ];
+    const synced = syncMotifsToChart(chart, stacked, placedMotifCells, LAYER_SENTINEL, new Set([NOT_STITCHABLE]));
+    const byId = new Map(synced.map((m) => [m.instanceId, m]));
+    return motifs.map((m) => byId.get(m.instanceId) ?? m);
+  }
+
   function placedMotifCells(m: PlacedMotif): string[][] {
     const own = m.keepBackground ? m.cells : motifWithoutBackground(m.cells, LAYER_SENTINEL, isPaleThread);
     return shrinkMotif(own, m.shrink ?? 1, LAYER_SENTINEL);
@@ -1127,6 +1141,7 @@ function Index() {
     lastCompositeRef.current = null;
     setCurrentDesignId(null);
     setCurrentDesignName("");
+    setCurrentDesignCategory(null);
     setOrderPlaced(false);
     setOrderError(null);
     setProgressGrid(null);
@@ -1764,7 +1779,7 @@ function Index() {
     setMyDesignsLoading(true);
     const { data } = await supabase
       .from("designs")
-      .select("id, name, thumbnail_url, updated_at")
+      .select("id, name, thumbnail_url, updated_at, category")
       .order("updated_at", { ascending: false });
     setMyDesigns(await withFreshThumbnails((data as DesignSummary[]) ?? []));
     setMyDesignsLoading(false);
@@ -1779,7 +1794,7 @@ function Index() {
     refreshMyDesigns();
   }
 
-  async function saveDesign(name: string, forceNew: boolean = false) {
+  async function saveDesign(name: string, forceNew: boolean = false, category: string | null = currentDesignCategory) {
     if (!user) return;
     // Saving under a different name over the loaded design would replace it
     // (Delaney lost a finished fox this way): ask first, and offer a new
@@ -1805,9 +1820,14 @@ function Index() {
     } catch (e) {
       console.warn("Could not build design thumbnail", e);
     }
+    // The chart as it stands is what gets saved: write any colour changes
+    // made on the chart back into the placed motifs first, so reopening the
+    // design cannot draw old colours back over it.
+    const syncedMotifs = chartData ? syncMotifs(chartData, placedMotifs, overlayOrder) : placedMotifs;
+    if (syncedMotifs.some((m, i) => m !== placedMotifs[i])) setPlacedMotifs(syncedMotifs);
     let designMeta: ReturnType<typeof buildDesignSnapshot>;
     try {
-      designMeta = await snapshotForSave(buildDesignSnapshot(), user.id);
+      designMeta = await snapshotForSave({ ...buildDesignSnapshot(), placedMotifs: syncedMotifs }, user.id);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       window.alert(`Could not save the design's picture: ${msg}`);
@@ -1816,6 +1836,7 @@ function Index() {
     const row = {
       user_id: user.id,
       name,
+      category,
       chart_data: chartData as unknown as Json,
       design_meta: designMeta as unknown as Json,
       thumbnail_url,
@@ -1851,19 +1872,27 @@ function Index() {
       throw e;
     }
     setCurrentDesignName(name);
+    setCurrentDesignCategory(category);
     refreshMyDesigns();
   }
 
   async function loadDesign(id: string) {
     const { data, error } = await supabase.from("designs").select("*").eq("id", id).single();
     if (error || !data) return;
-    applyDesignSnapshot(await snapshotWithFreshLinks((data.design_meta as Record<string, unknown>) ?? {}));
     const loadedChart = data.chart_data as unknown as ChartData | null;
+    const meta = { ...((data.design_meta as Record<string, unknown>) ?? {}) };
+    // Reopen exactly the chart that was saved: designs saved before motifs
+    // were kept in step can hold motifs in their old colours.
+    if (loadedChart && Array.isArray(meta.placedMotifs)) {
+      meta.placedMotifs = syncMotifs(loadedChart, meta.placedMotifs as PlacedMotif[], (meta.overlayOrder as string[] | undefined) ?? []);
+    }
+    applyDesignSnapshot(await snapshotWithFreshLinks(meta));
     setChartData(loadedChart);
     chartBaseRef.current = loadedChart;
     lastCompositeRef.current = loadedChart;
     setCurrentDesignId(data.id);
     setCurrentDesignName(data.name);
+    setCurrentDesignCategory(data.category ?? null);
     // Load + reconcile stitch progress against the loaded chart's actual
     // dimensions -- a resize between save and load can't be auto-mapped
     // (positional progress, see progress-persistence.ts), so that case falls
@@ -1903,6 +1932,7 @@ function Index() {
     if (id === currentDesignId) {
       setCurrentDesignId(null);
       setCurrentDesignName("");
+    setCurrentDesignCategory(null);
     }
     refreshMyDesigns();
     return { error: null };
@@ -5018,8 +5048,9 @@ function Index() {
         loading={myDesignsLoading}
         currentDesignId={currentDesignId}
         currentDesignName={currentDesignName}
-        onSave={(name) => saveDesign(name, false)}
-        onSaveAsNew={(name) => saveDesign(name, true)}
+        currentDesignCategory={currentDesignCategory}
+        onSave={(name, category) => saveDesign(name, false, category)}
+        onSaveAsNew={(name, category) => saveDesign(name, true, category)}
         onLoad={loadDesign}
         onDelete={deleteDesignById}
       />

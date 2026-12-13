@@ -127,6 +127,7 @@ export type Database = {
       }
       designs: {
         Row: {
+          category: string | null
           chart_data: Json | null
           created_at: string
           design_meta: Json
@@ -138,6 +139,7 @@ export type Database = {
           user_id: string
         }
         Insert: {
+          category?: string | null
           chart_data?: Json | null
           created_at?: string
           design_meta?: Json
@@ -149,6 +151,7 @@ export type Database = {
           user_id: string
         }
         Update: {
+          category?: string | null
           chart_data?: Json | null
           created_at?: string
           design_meta?: Json

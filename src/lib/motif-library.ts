@@ -318,3 +318,18 @@ export function shrinkMotif(cells: string[][], n: number, sentinel: string): str
   }
   return out;
 }
+
+/** Categories shared by the motif library and My Designs. */
+export const DESIGN_CATEGORIES = [
+  "Animals & Birds",
+  "Baby & Nursery",
+  "Christmas & Celebrations",
+  "Country & Sporting",
+  "Drinks",
+  "Food",
+  "Garden & Flowers",
+  "Home & Leisure",
+  "Nautical",
+  "Patterns & Repeats",
+  "Symbols & Charms",
+] as const;

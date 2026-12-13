@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { DESIGN_CATEGORIES } from "@/lib/motif-library";
 import {
   Dialog,
   DialogContent,
@@ -16,6 +17,13 @@ export interface DesignSummary {
   name: string;
   thumbnail_url: string | null;
   updated_at: string;
+  category?: string | null;
+}
+
+/** Saved designs still being worked on, by the name the designer gave them. */
+const NEEDS_WORK = "Needs work";
+function needsWork(name: string): boolean {
+  return /\bwork on\b|-\s*fix\b/i.test(name);
 }
 
 export function MyDesignsDialog({
@@ -25,6 +33,7 @@ export function MyDesignsDialog({
   loading,
   currentDesignId,
   currentDesignName,
+  currentDesignCategory,
   onSave,
   onSaveAsNew,
   onLoad,
@@ -36,12 +45,42 @@ export function MyDesignsDialog({
   loading: boolean;
   currentDesignId: string | null;
   currentDesignName: string;
-  onSave: (name: string) => Promise<void>;
-  onSaveAsNew: (name: string) => Promise<void>;
+  currentDesignCategory: string | null;
+  onSave: (name: string, category: string | null) => Promise<void>;
+  onSaveAsNew: (name: string, category: string | null) => Promise<void>;
   onLoad: (id: string) => void;
   onDelete: (id: string) => Promise<{ error: string | null }>;
 }) {
   const [name, setName] = useState(currentDesignName);
+  const [category, setCategory] = useState<string>(currentDesignCategory ?? "");
+  const [filter, setFilter] = useState("All");
+  // Each time the dialog opens, start from the design that is loaded now.
+  useEffect(() => {
+    if (!open) return;
+    setName(currentDesignName);
+    setCategory(currentDesignCategory ?? "");
+  }, [open, currentDesignName, currentDesignCategory]);
+  const chips = useMemo(() => {
+    const present = new Set(designs.map((d) => d.category ?? "Other"));
+    const list = [...present].sort((a, b) => (a === "Other" ? 1 : b === "Other" ? -1 : a.localeCompare(b)));
+    if (designs.some((d) => needsWork(d.name))) list.push(NEEDS_WORK);
+    return list;
+  }, [designs]);
+  const shown = useMemo(() => {
+    const list =
+      filter === "All"
+        ? designs
+        : filter === NEEDS_WORK
+          ? designs.filter((d) => needsWork(d.name))
+          : designs.filter((d) => (d.category ?? "Other") === filter);
+    if (filter !== "All") return list;
+    // Grouped by category, newest first within each, like the motif library.
+    return [...list].sort(
+      (a, b) =>
+        (a.category ?? "\uffff").localeCompare(b.category ?? "\uffff") ||
+        b.updated_at.localeCompare(a.updated_at),
+    );
+  }, [designs, filter]);
   const [saving, setSaving] = useState(false);
   const [savingNew, setSavingNew] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -51,7 +90,7 @@ export function MyDesignsDialog({
     if (!name.trim()) return;
     setSaving(true);
     try {
-      await onSave(name.trim());
+      await onSave(name.trim(), category || null);
     } catch {
       /* error already surfaced by saveDesign */
     } finally {
@@ -63,7 +102,7 @@ export function MyDesignsDialog({
     if (!name.trim()) return;
     setSavingNew(true);
     try {
-      await onSaveAsNew(name.trim());
+      await onSaveAsNew(name.trim(), category || null);
     } catch {
       /* error already surfaced by saveDesign */
     } finally {
@@ -102,6 +141,22 @@ export function MyDesignsDialog({
             placeholder="e.g. Whippet circle for Mum"
             maxLength={80}
           />
+          <Label htmlFor="design-category" className="font-serif text-sm">
+            Category
+          </Label>
+          <select
+            id="design-category"
+            value={category}
+            onChange={(e) => setCategory(e.target.value)}
+            className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+          >
+            <option value="">Other</option>
+            {DESIGN_CATEGORIES.map((c) => (
+              <option key={c} value={c}>
+                {c}
+              </option>
+            ))}
+          </select>
           <div className="flex flex-wrap gap-2">
             <Button onClick={handleSave} disabled={busy || !name.trim()}>
               {saving ? (
@@ -147,8 +202,28 @@ export function MyDesignsDialog({
               No saved designs yet.
             </p>
           ) : (
+            <>
+            {chips.length > 1 && (
+              <div className="flex flex-wrap gap-1.5">
+                {["All", ...chips].map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    aria-pressed={filter === c}
+                    onClick={() => setFilter(c)}
+                    className={`rounded-full border px-3 py-1 text-xs ${
+                      filter === c
+                        ? "border-primary bg-primary text-primary-foreground"
+                        : "border-border bg-background text-foreground"
+                    }`}
+                  >
+                    {c}
+                  </button>
+                ))}
+              </div>
+            )}
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-              {designs.map((d) => (
+              {shown.map((d) => (
                 <div
                   key={d.id}
                   className={`rounded-md border p-2 ${
@@ -196,6 +271,7 @@ export function MyDesignsDialog({
                 </div>
               ))}
             </div>
+            </>
           )}
         </div>
       </DialogContent>
