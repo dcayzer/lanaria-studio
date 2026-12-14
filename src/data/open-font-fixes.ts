@@ -6,9 +6,6 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
    "A": [
     "00000000000",
     "00000000000",
-    "00000000000",
-    "00000000000",
-    "00000000000",
     "00000000110",
     "00000001111",
     "00000001111",
@@ -34,9 +31,6 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
     "00000000000"
    ],
    "B": [
-    "00000000000",
-    "00000000000",
-    "00000000000",
     "00000000000",
     "00000011000",
     "00001111110",
@@ -65,9 +59,6 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
    ],
    "C": [
     "00000000000",
-    "00000000000",
-    "00000000000",
-    "00000000000",
     "00000011110",
     "00000111111",
     "00001110011",
@@ -94,9 +85,6 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
     "00000000000"
    ],
    "D": [
-    "00000000000000",
-    "00000000000000",
-    "00000000000000",
     "00000000000000",
     "00011111110000",
     "00001111111100",
@@ -127,9 +115,6 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
     "000000000000",
     "000000000000",
     "000000000000",
-    "000000000000",
-    "000000000000",
-    "000000000000",
     "000001111111",
     "000011111110",
     "000111000000",
@@ -154,9 +139,6 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
     "000000000000"
    ],
    "F": [
-    "000000000000",
-    "000000000000",
-    "000000000000",
     "000000000000",
     "000000000000",
     "000001000000",
@@ -185,9 +167,6 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
    ],
    "G": [
     "00000000000",
-    "00000000000",
-    "00000000000",
-    "00000000000",
     "00000011100",
     "00000111111",
     "00001110011",
@@ -214,9 +193,6 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
     "00000000000"
    ],
    "H": [
-    "00000000000000",
-    "00000000000000",
-    "00000000000000",
     "00000000000000",
     "00000000000000",
     "00000110000000",
@@ -247,9 +223,6 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
     "000000000000",
     "000000000000",
     "000000000000",
-    "000000000000",
-    "000000000000",
-    "000000000000",
     "000011111111",
     "000111111111",
     "000000110000",
@@ -275,19 +248,16 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
    ],
    "J": [
     "00000000000",
+    "00000000000",
     "00000011111",
     "00000011111",
-    "00000000111",
     "00000000111",
     "00000000110",
     "00000001110",
     "00000001100",
-    "00000001100",
     "00000011100",
     "00000011000",
-    "00000011000",
     "00000111000",
-    "00000110000",
     "00000110000",
     "00001110000",
     "00001100000",
@@ -304,9 +274,6 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
     "00000000000"
    ],
    "K": [
-    "0000000000000",
-    "0000000000000",
-    "0000000000000",
     "0000000000000",
     "0000000000000",
     "0000000000000",
@@ -334,9 +301,6 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
     "0000000000000"
    ],
    "L": [
-    "00000000",
-    "00000000",
-    "00000000",
     "00000000",
     "00000110",
     "00001110",
@@ -366,9 +330,6 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
    "M": [
     "00000000000000000",
     "00000000000000000",
-    "00000000000000000",
-    "00000000000000000",
-    "00000000000000000",
     "00000000000000010",
     "00000001100000111",
     "00000011100000111",
@@ -394,9 +355,6 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
     "00000000000000000"
    ],
    "N": [
-    "000000000000000",
-    "000000000000000",
-    "000000000000000",
     "000000000000010",
     "000000000000111",
     "000001100000110",
@@ -426,9 +384,6 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
    "O": [
     "000000000000",
     "000000000000",
-    "000000000000",
-    "000000000000",
-    "000000000000",
     "000000011000",
     "000000111100",
     "000011111110",
@@ -454,9 +409,6 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
     "000000000000"
    ],
    "P": [
-    "00000000000",
-    "00000000000",
-    "00000000000",
     "00000000000",
     "00000000000",
     "00001111000",
@@ -485,9 +437,6 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
    ],
    "Q": [
     "00000000000",
-    "00000000000",
-    "00000000000",
-    "00000000000",
     "00000001100",
     "00000111110",
     "00001110111",
@@ -515,9 +464,6 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
    ],
    "R": [
     "000000000000",
-    "000000000000",
-    "000000000000",
-    "000000000000",
     "000000111000",
     "000011111110",
     "000001100111",
@@ -544,9 +490,6 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
     "000000000000"
    ],
    "S": [
-    "000000000000",
-    "000000000000",
-    "000000000000",
     "000000000000",
     "000000000000",
     "000000011110",
@@ -577,9 +520,6 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
     "0000000000",
     "0000000000",
     "0000000000",
-    "0000000000",
-    "0000000000",
-    "0000000000",
     "0011111110",
     "1111111111",
     "1001110000",
@@ -604,9 +544,6 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
     "0000000000"
    ],
    "U": [
-    "0000000000000",
-    "0000000000000",
-    "0000000000000",
     "0000000000000",
     "0000000000000",
     "0000110000000",
@@ -634,9 +571,6 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
     "0000000000000"
    ],
    "V": [
-    "00000000000",
-    "00000000000",
-    "00000000000",
     "00000000000",
     "00000000000",
     "01100000011",
@@ -667,9 +601,6 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
     "00000000000000000",
     "00000000000000000",
     "00000000000000000",
-    "00000000000000000",
-    "00000000000000000",
-    "00000000000000000",
     "00110000010000010",
     "00110000111000111",
     "00110000110000110",
@@ -694,9 +625,6 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
     "00000000000000000"
    ],
    "X": [
-    "0000000000000",
-    "0000000000000",
-    "0000000000000",
     "0000000000000",
     "0000000000000",
     "0000000000000",
@@ -725,9 +653,6 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
    ],
    "Y": [
     "00000000000",
-    "00000000000",
-    "00000000000",
-    "00000000000",
     "01000000000",
     "01100000011",
     "01100000111",
@@ -754,9 +679,6 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
     "00000000000"
    ],
    "Z": [
-    "00000000000000",
-    "00000000000000",
-    "00000000000000",
     "00000000000000",
     "00000000000000",
     "00000111111000",
@@ -793,9 +715,6 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
     "000000000",
     "000000000",
     "000000000",
-    "000000000",
-    "000000000",
-    "000000000",
     "000011000",
     "000111100",
     "001111110",
@@ -814,9 +733,6 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
     "000000000"
    ],
    "b": [
-    "00000000",
-    "00000000",
-    "00000000",
     "00000000",
     "00000000",
     "00000000",
@@ -853,9 +769,6 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
     "0000000",
     "0000000",
     "0000000",
-    "0000000",
-    "0000000",
-    "0000000",
     "0000100",
     "0011110",
     "0111111",
@@ -874,9 +787,6 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
     "0000000"
    ],
    "d": [
-    "0000000000",
-    "0000000000",
-    "0000000000",
     "0000000000",
     "0000000000",
     "0000000000",
@@ -913,9 +823,6 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
     "0000000",
     "0000000",
     "0000000",
-    "0000000",
-    "0000000",
-    "0000000",
     "0000110",
     "0011111",
     "0111011",
@@ -934,9 +841,6 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
     "0000000"
    ],
    "f": [
-    "000000000",
-    "000000000",
-    "000000000",
     "000000000",
     "000000010",
     "000001111",
@@ -974,9 +878,6 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
     "00000000",
     "00000000",
     "00000000",
-    "00000000",
-    "00000000",
-    "00000000",
     "00001100",
     "00011110",
     "00111111",
@@ -994,9 +895,6 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
     "00000000"
    ],
    "h": [
-    "000000000",
-    "000000000",
-    "000000000",
     "000000000",
     "000000000",
     "000000000",
@@ -1024,9 +922,6 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
     "000000000"
    ],
    "i": [
-    "00000",
-    "00000",
-    "00000",
     "00000",
     "00000",
     "00000",
@@ -1061,9 +956,6 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
     "000000000",
     "000000000",
     "000000000",
-    "000000000",
-    "000000000",
-    "000000000",
     "000000010",
     "000000111",
     "000000110",
@@ -1084,9 +976,6 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
     "011000000"
    ],
    "k": [
-    "00000000",
-    "00000000",
-    "00000000",
     "00000000",
     "00000000",
     "00000000",
@@ -1118,9 +1007,6 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
     "000000",
     "000000",
     "000000",
-    "000000",
-    "000000",
-    "000000",
     "000011",
     "000111",
     "000110",
@@ -1144,9 +1030,6 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
     "000000"
    ],
    "m": [
-    "000000000000",
-    "000000000000",
-    "000000000000",
     "000000000000",
     "000000000000",
     "000000000000",
@@ -1184,9 +1067,6 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
     "00000000",
     "00000000",
     "00000000",
-    "00000000",
-    "00000000",
-    "00000000",
     "00110000",
     "00110011",
     "01101111",
@@ -1214,9 +1094,6 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
     "0000000",
     "0000000",
     "0000000",
-    "0000000",
-    "0000000",
-    "0000000",
     "0001111",
     "0011111",
     "0111011",
@@ -1234,9 +1111,6 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
     "0000000"
    ],
    "p": [
-    "000000000",
-    "000000000",
-    "000000000",
     "000000000",
     "000000000",
     "000000000",
@@ -1275,9 +1149,6 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
     "0000000",
     "0000000",
     "0000000",
-    "0000000",
-    "0000000",
-    "0000000",
     "0000110",
     "0001111",
     "0011111",
@@ -1294,9 +1165,6 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
     "0001110"
    ],
    "r": [
-    "00000000",
-    "00000000",
-    "00000000",
     "00000000",
     "00000000",
     "00000000",
@@ -1332,9 +1200,6 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
     "0000000",
     "0000000",
     "0000000",
-    "0000000",
-    "0000000",
-    "0000000",
     "0001110",
     "0011111",
     "0111011",
@@ -1354,9 +1219,6 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
     "0000000"
    ],
    "t": [
-    "0000000",
-    "0000000",
-    "0000000",
     "0000000",
     "0000000",
     "0000000",
@@ -1394,9 +1256,6 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
     "0000000",
     "0000000",
     "0000000",
-    "0000000",
-    "0000000",
-    "0000000",
     "0011001",
     "0111011",
     "0110011",
@@ -1414,9 +1273,6 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
     "0000000"
    ],
    "v": [
-    "0000000",
-    "0000000",
-    "0000000",
     "0000000",
     "0000000",
     "0000000",
@@ -1454,9 +1310,6 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
     "00000000000",
     "00000000000",
     "00000000000",
-    "00000000000",
-    "00000000000",
-    "00000000000",
     "01100110011",
     "01100110011",
     "11101110011",
@@ -1474,9 +1327,6 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
     "00000000000"
    ],
    "x": [
-    "00000000",
-    "00000000",
-    "00000000",
     "00000000",
     "00000000",
     "00000000",
@@ -1515,9 +1365,6 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
     "00000000000",
     "00000000000",
     "00000000000",
-    "00000000000",
-    "00000000000",
-    "00000000000",
     "00010000000",
     "00011100011",
     "00001100111",
@@ -1534,9 +1381,6 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
     "01110000000"
    ],
    "z": [
-    "00000000",
-    "00000000",
-    "00000000",
     "00000000",
     "00000000",
     "00000000",
@@ -1564,8 +1408,8 @@ export const OPEN_FONT_FIXES: Record<string, { baseline?: number; boxH?: number;
     "00000000"
    ]
   },
-  "boxH": 28,
-  "baseline": 20
+  "boxH": 25,
+  "baseline": 17
  },
  "open-dainty-script": {
   "glyphs": {
