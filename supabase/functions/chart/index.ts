@@ -12,6 +12,7 @@ import { decode, Image } from "https://deno.land/x/imagescript@1.2.17/mod.ts";
 import { runStructuralPass, identifyOutermostRegion } from "./structural-model.ts";
 import { regularizeSymmetricShapes } from "./subject-symmetry.ts";
 import { tidyStrayStitches } from "./stray-tidy.ts";
+import { tidyShading } from "./shade-tidy.ts";
 import { redrawSmallLettering } from "./lettering.ts";
 import { foldRareShades } from "./rare-shades.ts";
 import { holeFill, gapBridge } from "./cleanup-passes.ts";
@@ -2392,6 +2393,10 @@ Deno.serve(async (req) => {
     if (confettiMin > 0) {
       const tidied = tidyStrayStitches(remapped, gridW, gridH, outPalette, outUsage, structuralProtected);
       console.log("near-shade strays tidied:", tidied);
+      // Small islands, diagonal chains and ragged edges of close shades
+      // (shade-tidy.ts), so shading reads as bands rather than confetti.
+      const shading = tidyShading(remapped, gridW, gridH, outPalette, outUsage, structuralProtected);
+      console.log("shading tidied:", JSON.stringify(shading));
     }
 
     if (confettiMin > 0) {
