@@ -199,7 +199,9 @@ const STYLE_PRESETS = [
 ] as const;
 
 import {
+  THREAD_BRANDS,
   THREAD_PALETTES,
+  brandLabel,
   type ThreadBrand,
   type ThreadColor,
 } from "@/data/threadPalettes";
@@ -3161,7 +3163,7 @@ function Index() {
       const bytes = await buildChartPdf(chartData, {
         title,
         meshCount,
-        brandLabel: [threadBrand === "appletons" ? "Appletons Wool" : "DMC Perle Cotton", threadChoice?.label]
+        brandLabel: [brandLabel(threadBrand), threadChoice && threadChoice.label !== "Skein" ? threadChoice.label : undefined]
           .filter(Boolean)
           .join(" "),
         thread: threadChoice ?? undefined,
@@ -3331,39 +3333,23 @@ function Index() {
                             Select the thread brand you would like to use for your canvas.
                           </p>
                           <div className="grid grid-cols-2 gap-4">
-                            <button
-                              type="button"
-                              onClick={() => setThreadBrand("appletons")}
-                              className={`rounded-lg border px-5 py-6 text-left transition-colors ${
-                                threadBrand === "appletons"
-                                  ? "border-primary bg-primary/10"
-                                  : "border-border bg-secondary/40 hover:bg-secondary/60"
-                              }`}
-                            >
-                              <span className="block font-serif text-base font-semibold">
-                                Appletons Wool
-                              </span>
-                              <span className="mt-1 block text-xs text-muted-foreground">
-                                Traditional British wool, rich colour range.
-                              </span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setThreadBrand("dmc")}
-                              className={`rounded-lg border px-5 py-6 text-left transition-colors ${
-                                threadBrand === "dmc"
-                                  ? "border-primary bg-primary/10"
-                                  : "border-border bg-secondary/40 hover:bg-secondary/60"
-                              }`}
-                            >
-                              <span className="block font-serif text-base font-semibold">
-                                DMC Perle Cotton
-                              </span>
-                              <span className="mt-1 block text-xs text-muted-foreground">
-                                Lustrous twisted cotton, wide colour range. 
-                              </span>
-                            </button>
+                            {THREAD_BRANDS.map((b) => (
+                              <button
+                                key={b.id}
+                                type="button"
+                                onClick={() => setThreadBrand(b.id)}
+                                className={`rounded-lg border px-5 py-6 text-left transition-colors ${
+                                  threadBrand === b.id
+                                    ? "border-primary bg-primary/10"
+                                    : "border-border bg-secondary/40 hover:bg-secondary/60"
+                                }`}
+                              >
+                                <span className="block font-serif text-base font-semibold">{b.label}</span>
+                                <span className="mt-1 block text-xs text-muted-foreground">{b.blurb}</span>
+                              </button>
+                            ))}
                           </div>
+
                           {threadBrand && (() => {
                             const families: Array<{ family: string; colors: ThreadColor[] }> = [];
                             const idx = new Map<string, number>();
@@ -3380,7 +3366,7 @@ function Index() {
                             return (
                               <div className="space-y-3">
                                 <p className="text-sm italic text-muted-foreground">
-                                  Selected: {threadBrand === "appletons" ? "Appletons Wool" : "DMC Perle Cotton"} ({families.length} families · {palette.length} colours)
+                                  Selected: {brandLabel(threadBrand)} ({families.length} families · {palette.length} colours)
                                 </p>
                                 <div
                                   className="rounded-md border p-3"
@@ -5404,7 +5390,7 @@ function Index() {
                   </p>
                   <p>
                     <span className="text-muted-foreground">Thread brand:</span>{" "}
-                    {threadBrand === "appletons" ? "Appletons Wool" : threadBrand === "dmc" ? "DMC Perle Cotton" : "—"}
+                    {brandLabel(threadBrand) || "—"}
                   </p>
                   <p>
                     <span className="text-muted-foreground">Shape:</span> {canvasShape}

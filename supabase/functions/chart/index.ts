@@ -5,7 +5,7 @@ import { exactRepeats } from "./geometric-repeat.ts";
 // real thread palette. Returns palette, symbol map, usage counts, sections
 // and a run-length encoded pixel grid.
 //
-// Body: { imageUrl, brand: "appletons"|"dmc", mesh, finishedWidthInches,
+// Body: { imageUrl, brand: "appletons"|"dmc"|"silk-ivory"|"pepper-pot"|"planet-earth-silk", mesh, finishedWidthInches,
 //   finishedHeightInches, maxColours, shading: "none"|"light"|"medium"|"heavy" }
 
 import { decode, Image } from "https://deno.land/x/imagescript@1.2.17/mod.ts";
@@ -50,7 +50,7 @@ const corsHeaders = {
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 
-import { DMC_PALETTE, APPLETONS_PALETTE } from "./palettes.ts";
+import { DMC_PALETTE, APPLETONS_PALETTE, SILK_IVORY_PALETTE, PEPPER_POT_PALETTE, PLANET_EARTH_SILK_PALETTE } from "./palettes.ts";
 import { detectThinLinePixels, detectLineSegments } from "./line-segments.ts";
 import { stampBorderOnGrid, type BorderInput } from "./stamp-border.ts";
 import {
@@ -496,7 +496,14 @@ Deno.serve(async (req) => {
     const effectiveMaxColours = maxColours;
 
 
-    const palette: Raw[] = brand === "dmc" ? DMC_PALETTE : APPLETONS_PALETTE;
+    const PALETTES: Record<string, Raw[]> = {
+      dmc: DMC_PALETTE,
+      appletons: APPLETONS_PALETTE,
+      "silk-ivory": SILK_IVORY_PALETTE,
+      "pepper-pot": PEPPER_POT_PALETTE,
+      "planet-earth-silk": PLANET_EARTH_SILK_PALETTE,
+    };
+    const palette: Raw[] = PALETTES[brand] ?? APPLETONS_PALETTE;
     const palRgb = palette.map((p) => hexToRgb(p.hex));
 
     const gridW = Math.max(1, Math.round(finishedWidthInches * mesh));

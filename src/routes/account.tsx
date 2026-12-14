@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { THREAD_PALETTES, type ThreadBrand, type ThreadColor } from "@/data/threadPalettes";
+import { THREAD_BRANDS, THREAD_PALETTES, type ThreadBrand, type ThreadColor } from "@/data/threadPalettes";
 import { withFreshThumbnails } from "@/lib/stored-images";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/lib/auth-context";
@@ -63,10 +63,7 @@ interface DesignRow {
   updated_at: string;
 }
 
-const BRANDS: { id: ThreadBrand; label: string }[] = [
-  { id: "appletons", label: "Appletons Tapestry Wool" },
-  { id: "dmc", label: "DMC Perle Cotton (Size 5)" },
-];
+const BRANDS: { id: ThreadBrand; label: string }[] = THREAD_BRANDS.map((b) => ({ id: b.id, label: b.fullLabel }));
 
 const selectClass =
   "h-9 rounded-md border border-border bg-background px-2 text-sm text-foreground";

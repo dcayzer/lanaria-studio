@@ -69,6 +69,9 @@ const BRAND_VARIANTS: Record<string, ThreadVariant[]> = {
     },
     { key: "dmc-perle-5", label: "No. 5", note: "The finer perle, for 16-18 mesh." },
   ],
+  "silk-ivory": [{ key: "silk-and-ivory", label: "Skein", note: "28.8 yd skein, single strand." }],
+  "pepper-pot": [{ key: "pepper-pot", label: "Skein", note: "30 yd skein, single strand." }],
+  "planet-earth-silk": [{ key: "planet-earth-silk", label: "Skein", note: "30 yd skein, single strand." }],
 };
 
 /**
@@ -79,6 +82,9 @@ const BRAND_VARIANTS: Record<string, ThreadVariant[]> = {
 function defaultVariantFor(brand: ThreadBrand | null, mesh: number): KnownThreadKey | null {
   if (brand === "appletons") return mesh <= 12 ? "appletons-tapestry" : "appletons-crewel";
   if (brand === "dmc") return mesh >= 16 ? "dmc-perle-5" : "dmc-perle-3";
+  if (brand === "silk-ivory") return "silk-and-ivory";
+  if (brand === "pepper-pot") return "pepper-pot";
+  if (brand === "planet-earth-silk") return "planet-earth-silk";
   return null;
 }
 

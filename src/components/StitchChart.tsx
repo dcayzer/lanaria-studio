@@ -158,27 +158,43 @@ const RULER_TOP = 16;
 /** Rail/panel ids: every editing Mode plus the display-only "view" panel. */
 type PanelId = Exclude<Mode, "none"> | "view";
 
-/** Rail grouping -- purely presentational; the tools themselves are unchanged. */
-const TOOL_GROUPS: {
-  caption: string;
-  tools: { id: PanelId; label: string; Icon: LucideIcon }[];
-}[] = [
+/** Rail: each button is a tool, or a family of related tools that share one
+ *  button and switch with tabs at the top of the panel. Purely presentational;
+ *  every tool is unchanged. A family reopens on the tool last used in it. */
+type RailTool = {
+  id: PanelId;
+  label: string;
+  Icon: LucideIcon;
+  /** The tools in this family, with their tab labels (first is the default). */
+  members?: { id: Mode; label: string }[];
+};
+const TOOL_GROUPS: { caption: string; tools: RailTool[] }[] = [
   {
-    caption: "Paint",
+    caption: "Design",
     tools: [
-      { id: "paint", label: "Paint", Icon: Brush },
-      { id: "shapes", label: "Shapes", Icon: ShapesIcon },
-      { id: "background", label: "Background", Icon: PaintBucket },
-      { id: "tileFill", label: "Tile Fill", Icon: Grid3x3 },
-      { id: "stitches", label: "Stitches", Icon: Waves },
-      { id: "lines", label: "Outlines", Icon: PenLine },
-    ],
-  },
-  {
-    caption: "Arrange",
-    tools: [
-      { id: "select", label: "Select", Icon: SquareDashed },
-      { id: "lasso", label: "Lasso", Icon: LassoIcon },
+      {
+        id: "paint", label: "Paint", Icon: Brush,
+        members: [
+          { id: "paint", label: "Brush & fill" },
+          { id: "shapes", label: "Shapes" },
+          { id: "background", label: "Background" },
+          { id: "tileFill", label: "Tile fill" },
+        ],
+      },
+      {
+        id: "stitches", label: "Stitches", Icon: Waves,
+        members: [
+          { id: "stitches", label: "Decorative" },
+          { id: "lines", label: "Outlines" },
+        ],
+      },
+      {
+        id: "select", label: "Select", Icon: SquareDashed,
+        members: [
+          { id: "select", label: "Rectangle" },
+          { id: "lasso", label: "Lasso" },
+        ],
+      },
       { id: "motifs", label: "Motifs", Icon: Stamp },
     ],
   },
@@ -191,6 +207,9 @@ const TOOL_GROUPS: {
   },
   { caption: "View", tools: [{ id: "view", label: "View", Icon: Eye }] },
 ];
+/** The rail button a tool belongs to. */
+const railOwner = (id: PanelId): RailTool | undefined =>
+  TOOL_GROUPS.flatMap((g) => g.tools).find((t) => t.id === id || t.members?.some((m) => m.id === id));
 
 type Mode =
   | "none"
@@ -642,6 +661,13 @@ export function StitchChart({
   // Paint colour (shared with select-mode "Fill")
   const [paintColor, setPaintColor] = useState<ThreadColor | null>(null);
   // Outlines (backstitch) worked over the stitches: tap hole to hole.
+  // Last tool used in each rail family (Paint, Stitches, Select).
+  const lastToolRef = useRef<Record<string, Mode>>({});
+  useEffect(() => {
+    if (mode === "none") return;
+    const fam = railOwner(mode);
+    if (fam) lastToolRef.current[fam.id] = mode;
+  }, [mode]);
   const [lineColor, setLineColor] = useState<ThreadColor | null>(null);
   const [lineTool, setLineTool] = useState<"draw" | "erase">("draw");
   const [lineDraft, setLineDraft] = useState<number[] | null>(null);
@@ -4236,15 +4262,12 @@ export function StitchChart({
     </div>
   );
   const activePanel: PanelId | null = viewOpen ? "view" : mode === "none" ? null : mode;
+  const activeFamily = activePanel ? railOwner(activePanel) : undefined;
   const panelTitle =
-    activePanel === "view"
-      ? "View"
-      : activePanel
-        ? (TOOL_GROUPS.flatMap((g) => g.tools).find((t) => t.id === activePanel)?.label ?? "")
-        : "";
+    activePanel === "view" ? "View" : activePanel ? (activeFamily?.label ?? "") : "";
 
-  const railButton = (t: { id: PanelId; label: string; Icon: LucideIcon }) => {
-    const active = activePanel === t.id;
+  const railButton = (t: RailTool) => {
+    const active = activeFamily?.id === t.id;
     return (
       <button
         key={t.id}
@@ -4255,9 +4278,15 @@ export function StitchChart({
             return;
           }
           setViewOpen(false);
-          setMode((cur) => (cur === t.id ? "none" : (t.id as Mode)));
+          if (active) {
+            setMode("none");
+            return;
+          }
+          const ids = t.members?.map((m) => m.id) ?? [t.id as Mode];
+          const last = lastToolRef.current[t.id];
+          setMode(last && ids.includes(last) ? last : ids[0]);
         }}
-        className={`flex ${isWide ? "w-full" : "w-auto"} min-w-[68px] shrink-0 flex-none flex-col items-center gap-1 rounded-md border px-2 py-2 text-center transition-colors ${
+        className={`flex ${isWide ? "w-full min-w-[68px] shrink-0 flex-none" : "min-w-[52px] flex-1"} flex-col items-center gap-1 rounded-md border px-2 py-2 text-center transition-colors ${
           active
             ? "border-primary bg-primary text-primary-foreground"
             : "border-border bg-card text-foreground hover:border-primary/50"
@@ -4275,7 +4304,7 @@ export function StitchChart({
       className={
         isWide
           ? "w-[92px] shrink-0 space-y-3 rounded-md border border-border bg-card/40 p-2"
-          : "flex w-full max-w-full flex-nowrap items-stretch gap-3 overflow-x-auto overflow-y-hidden border-t border-border bg-card px-3 py-2"
+          : "flex w-full max-w-full flex-nowrap items-stretch gap-1.5 overflow-x-auto overflow-y-hidden border-t border-border bg-card px-2 py-2"
       }
     >
       {TOOL_GROUPS.map((g, gi) => {
@@ -4295,9 +4324,7 @@ export function StitchChart({
                 ? gi > 0
                   ? "space-y-1 border-t border-border pt-3"
                   : "space-y-1"
-                : gi > 0
-                  ? "flex shrink-0 flex-none flex-nowrap items-stretch gap-1.5 border-l border-border pl-3"
-                  : "flex shrink-0 flex-none flex-nowrap items-stretch gap-1.5"
+                : "contents"
             }
           >
             {isWide && (
@@ -4338,6 +4365,26 @@ export function StitchChart({
           ✕
         </button>
       </div>
+      {activeFamily?.members && (
+        <div className="flex w-full gap-1" role="tablist" aria-label={`${activeFamily.label} tools`}>
+          {activeFamily.members.map((m) => (
+            <button
+              key={m.id}
+              type="button"
+              role="tab"
+              aria-selected={mode === m.id}
+              onClick={() => setMode(m.id)}
+              className={`flex-1 rounded-full border px-2 py-1 text-xs ${
+                mode === m.id
+                  ? "border-primary bg-primary/10 font-medium text-foreground"
+                  : "border-border bg-card text-muted-foreground"
+              }`}
+            >
+              {m.label}
+            </button>
+          ))}
+        </div>
+      )}
 
       {activePanel === "view" && (
         <div className="space-y-3 rounded-md border border-border bg-card p-3">

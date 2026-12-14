@@ -24,7 +24,11 @@ export const Route = createFileRoute("/faqs")({
 const FAQS = [
   {
     q: "Which thread brands do you support?",
-    a: "Currently Appletons Tapestry Wool and DMC Perle Cotton (Size 5). Each palette is grouped by colour family inside the designer.",
+    a: "Appletons Tapestry Wool, DMC Perle Cotton (Size 5), Silk & Ivory, Pepper Pot Silk and Planet Earth Silk. Each palette is grouped by colour family inside the designer.",
+  },
+  {
+    q: "How accurate are the thread colours on screen?",
+    a: "Close, but not perfect. Some colours are matched from photographs of the thread, and every screen shows colour slightly differently, so a shade can look a little lighter, darker or warmer than the real skein. Before buying thread for a whole project, check your colours against real skeins or the manufacturer's shade card.",
   },
   {
     q: "How do I choose the canvas size?",
