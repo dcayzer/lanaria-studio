@@ -1,3 +1,4 @@
+import { alignBox, type Box as AlignBox, type Guide as AlignGuide } from "@/lib/align-guides";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { NumberInput } from "@/components/NumberInput";
 import { bargelloAt, bargelloRepeat, type BargelloPattern } from "@/lib/bargello";
@@ -2037,33 +2038,29 @@ export function StitchChart({
       ctx.stroke();
       ctx.setLineDash([]);
 
-      if (floating) {
-        const floatCX = (floating.col + floating.w / 2) * cellSize;
-        const floatCY = (floating.row + floating.h / 2) * cellSize;
-        const threshold = cellSize * 0.5;
-        const snapH = Math.abs(floatCX - cx) < threshold;
-        const snapV = Math.abs(floatCY - cy) < threshold;
+    }
 
-        if (snapH || snapV) {
-          const sx = snapH ? cx : floatCX;
-          const sy = snapV ? cy : floatCY;
-          ctx.fillStyle = "rgba(245, 158, 11, 0.35)";
-          ctx.beginPath();
-          ctx.arc(sx, sy, 10, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.fillStyle = "rgba(245, 158, 11, 0.95)";
-          ctx.beginPath();
-          ctx.arc(sx, sy, 5, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.strokeStyle = "rgba(255, 255, 255, 0.95)";
-          ctx.lineWidth = 1.5;
-          ctx.beginPath();
-          ctx.moveTo(sx - 8, sy);
-          ctx.lineTo(sx + 8, sy);
-          ctx.moveTo(sx, sy - 8);
-          ctx.lineTo(sx, sy + 8);
-          ctx.stroke();
+    // Smart guides while dragging a motif or a pasted piece: snapped to the
+    // canvas centre (a line through it each way) and to other motifs' edges
+    // and middles (a line spanning both), as in PowerPoint.
+    {
+      let box: AlignBox | null = null;
+      let exceptId: string | undefined;
+      if (mode === "motifs" && motifDrag) {
+        const pm = placedMotifs?.find((m) => m.id === motifDrag.id);
+        if (pm) {
+          box = { x: motifDrag.offset.x, y: motifDrag.offset.y, w: pm.width * pm.scale, h: pm.height * pm.scale };
+          exceptId = pm.id;
         }
+      } else if (mode === "select" && floating && floatDragRef.current?.kind === "move") {
+        box = { x: floating.col, y: floating.row, w: floating.w, h: floating.h };
+      }
+      if (box) {
+        const others = (placedMotifs ?? [])
+          .filter((pm) => pm.id !== exceptId)
+          .map((pm) => ({ x: pm.offset.x, y: pm.offset.y, w: pm.width * pm.scale, h: pm.height * pm.scale }));
+        const { guides } = alignBox(box, others, chart.width, chart.height, 0);
+        drawAlignGuides(ctx, guides, cellSize);
       }
     }
 
@@ -2420,6 +2417,12 @@ export function StitchChart({
   // array back-to-front because later entries render on top (same order
   // buildOverlayLayers pushes them in). Uses cellAtPoint from layer-model so
   // hit-testing and rendering are provably driven by the same math.
+  // Boxes of the placed motifs (in stitches) for alignment guides.
+  const motifBoxes = (exceptId?: string): AlignBox[] =>
+    (placedMotifs ?? [])
+      .filter((pm) => pm.id !== exceptId)
+      .map((pm) => ({ x: pm.offset.x, y: pm.offset.y, w: pm.width * pm.scale, h: pm.height * pm.scale }));
+
   const motifAtCell = (x: number, y: number): PlacedMotifView | null => {
     if (!placedMotifs) return null;
     for (let i = placedMotifs.length - 1; i >= 0; i--) {
@@ -3049,17 +3052,20 @@ export function StitchChart({
       return;
     }
     if (mode === "motifs" && motifDrag) {
-      setMotifDrag((d) =>
-        d
-          ? {
-              ...d,
-              offset: {
-                x: d.origOffset.x + (cell.x - d.startCellX),
-                y: d.origOffset.y + (cell.y - d.startCellY),
-              },
-            }
-          : d,
-      );
+      const pm = placedMotifs?.find((m) => m.id === motifDrag.id);
+      let x = motifDrag.origOffset.x + (cell.x - motifDrag.startCellX);
+      let y = motifDrag.origOffset.y + (cell.y - motifDrag.startCellY);
+      if (pm) {
+        const snapped = alignBox(
+          { x, y, w: pm.width * pm.scale, h: pm.height * pm.scale },
+          motifBoxes(pm.id),
+          chart.width,
+          chart.height,
+        ).box;
+        x = snapped.x;
+        y = snapped.y;
+      }
+      setMotifDrag((d) => (d ? { ...d, offset: { x, y } } : d));
       return;
     }
     if (mode === "select" && floatDragRef.current) {
@@ -3067,7 +3073,13 @@ export function StitchChart({
       if (d.kind === "move") {
         const dr = cell.y - d.startCellY;
         const dc = cell.x - d.startCellX;
-        setFloating({ ...d.orig, row: d.orig.row + dr, col: d.orig.col + dc });
+        const snapped = alignBox(
+          { x: d.orig.col + dc, y: d.orig.row + dr, w: d.orig.w, h: d.orig.h },
+          motifBoxes(),
+          chart.width,
+          chart.height,
+        ).box;
+        setFloating({ ...d.orig, row: snapped.y, col: snapped.x });
       } else {
         // Corner resize. Anchor = opposite corner of the dragged one.
         const o = d.orig;
@@ -3245,6 +3257,8 @@ export function StitchChart({
     } else if (mode === "select") {
       selectRef.current.active = false;
       floatDragRef.current = null;
+      // Redraw so the alignment guides clear when the drag ends.
+      setFloating((f) => (f ? { ...f } : f));
     } else if (mode === "motifs") {
       // Commit ONLY on pointer-up, and only if the offset actually changed --
       // a plain tap-to-select must not trigger a recomposeChart pass.
@@ -6671,4 +6685,24 @@ function BargelloSwatch({ pattern, colours }: { pattern: BargelloPattern; colour
       {lines}
     </svg>
   );
+}
+
+function drawAlignGuides(ctx: CanvasRenderingContext2D, guides: AlignGuide[], cellSize: number) {
+  ctx.save();
+  for (const g of guides) {
+    ctx.strokeStyle = g.kind === "canvas" ? "rgba(225, 29, 72, 0.95)" : "rgba(236, 72, 153, 0.9)";
+    ctx.lineWidth = g.kind === "canvas" ? 2 : 1.5;
+    ctx.setLineDash(g.kind === "canvas" ? [] : [5, 3]);
+    ctx.beginPath();
+    const p = Math.round(g.pos * cellSize) + 0.5;
+    if (g.axis === "v") {
+      ctx.moveTo(p, g.from * cellSize);
+      ctx.lineTo(p, g.to * cellSize);
+    } else {
+      ctx.moveTo(g.from * cellSize, p);
+      ctx.lineTo(g.to * cellSize, p);
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
 }
