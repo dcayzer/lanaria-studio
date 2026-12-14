@@ -26,7 +26,7 @@ import type { Layer, Quarter } from "./layer-model";
 import { makeLayer, rotateCells } from "./layer-model";
 import type { ThreadColor } from "../data/threadPalettes";
 import { findHandFont as findHandCharted, type HandFont } from "../data/hand-charted-fonts";
-import { OPEN_FONTS } from "../data/open-fonts";
+import { OPEN_FONTS } from "../data/open-fonts-fixed";
 import { COMBINED_FONTS } from "../data/combined-fonts";
 
 /** Delaney's hand-charted fonts first, then the replacement alphabets

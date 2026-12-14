@@ -54,7 +54,7 @@ import { syncMotifsToChart } from "@/lib/sync-motifs-to-chart";
 import { applyLayerEdits } from "@/lib/merge-manual-edit-attributed";
 import { textToLayer, monogramToLayer, previewGrid, measureTextOnCanvas, letterFit, type LetterArea } from "@/lib/glyph-layers";
 import { HAND_FONTS, type HandFont } from "@/data/hand-charted-fonts";
-import { OPEN_FONTS } from "@/data/open-fonts";
+import { OPEN_FONTS } from "@/data/open-fonts-fixed";
 import { COMBINED_FONTS, COMBINED_PART_IDS } from "@/data/combined-fonts";
 
 // Hand-charted fonts replaced by versions charted from openly licensed fonts.
