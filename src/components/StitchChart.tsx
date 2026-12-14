@@ -50,6 +50,7 @@ import {
   ZoomIn,
   ZoomOut,
   Waves,
+  PenLine,
   Merge,
   X as XIcon,
   ChevronUp,
@@ -81,6 +82,7 @@ import {
   threadToEntry,
   usageFor,
   type ChartData,
+  type ChartLine,
   type ChartPaletteEntry,
   type ChartSection,
   type FillSpec,
@@ -156,6 +158,7 @@ const TOOL_GROUPS: {
       { id: "background", label: "Background", Icon: PaintBucket },
       { id: "tileFill", label: "Tile Fill", Icon: Grid3x3 },
       { id: "stitches", label: "Stitches", Icon: Waves },
+      { id: "lines", label: "Outlines", Icon: PenLine },
     ],
   },
   {
@@ -187,7 +190,8 @@ type Mode =
   | "cleanup"
   | "shapes"
   | "motifs"
-  | "stitches";
+  | "stitches"
+  | "lines";
 
 export function StitchChart({
   chart,
@@ -624,6 +628,11 @@ export function StitchChart({
 
   // Paint colour (shared with select-mode "Fill")
   const [paintColor, setPaintColor] = useState<ThreadColor | null>(null);
+  // Outlines (backstitch) worked over the stitches: tap hole to hole.
+  const [lineColor, setLineColor] = useState<ThreadColor | null>(null);
+  const [lineTool, setLineTool] = useState<"draw" | "erase">("draw");
+  const [lineDraft, setLineDraft] = useState<number[] | null>(null);
+  const lineDownRef = useRef<[number, number] | null>(null);
   // Paint mode: "count only" toggle -- when on, dragging traces and counts
   // distinct stitches crossed WITHOUT painting them (a measuring tool). When
   // off (default), the live count still shows during a normal paint stroke,
@@ -1074,8 +1083,8 @@ export function StitchChart({
     [drawPalette],
   );
   const existingSymArray: string[] = useMemo(
-    () => drawPalette.map((e, i) => symbolFor(chart.symMap, i, e.id)),
-    [drawPalette, chart.symMap],
+    () => drawPalette.map((e, i) => chart.symbolChoices?.[e.id] ?? symbolFor(chart.symMap, i, e.id)),
+    [drawPalette, chart.symMap, chart.symbolChoices],
   );
   const resolvedSymbols = useMemo(
     () =>
@@ -1084,6 +1093,47 @@ export function StitchChart({
       }),
     [paletteLike, existingSymArray, notStitchableIdx],
   );
+
+  // Choosing symbols: printable characters only, so the PDF can print them.
+  // A choice is remembered per thread code on this device and can be applied
+  // to any chart with "Use my saved symbols".
+  const [symbolsOpen, setSymbolsOpen] = useState(false);
+  const symbolChoice = useMemo(
+    () => [..."ACDEFGHJKLMNPQRSTUVWXYZacdefghjkmnpqrstuvwxyz23456789+*#%&@=?!$<>^~/|"],
+    [],
+  );
+  const readSymbolPrefs = (): Record<string, string> => {
+    try { return JSON.parse(localStorage.getItem("lanaria.symbolPrefs") ?? "{}"); } catch { return {}; }
+  };
+  const writeSymbolsToChart = (next: string[]) => {
+    const rec: Record<string, string> = { ...(chart.symbolChoices ?? {}) };
+    chart.palette.forEach((e, i) => { if (next[i] && !isBackground(e) && e.id !== NOT_STITCHABLE) rec[e.id] = next[i]; });
+    commit({ ...chart, symbolChoices: rec });
+  };
+  const setColourSymbol = (idx: number, sym: string) => {
+    if (!canEdit) return;
+    const next = resolvedSymbols.byIndex.slice();
+    const clash = next.findIndex((v, i) => v === sym && i !== idx);
+    if (clash >= 0) next[clash] = next[idx]; // swap, so every colour keeps a unique symbol
+    next[idx] = sym;
+    writeSymbolsToChart(next);
+    const prefs = readSymbolPrefs();
+    prefs[chart.palette[idx].id] = sym;
+    try { localStorage.setItem("lanaria.symbolPrefs", JSON.stringify(prefs)); } catch { /* storage unavailable */ }
+  };
+  const applySavedSymbols = () => {
+    if (!canEdit) return;
+    const prefs = readSymbolPrefs();
+    const next = resolvedSymbols.byIndex.slice();
+    chart.palette.forEach((e, i) => {
+      const want = prefs[e.id];
+      if (!want || next[i] === want || isBackground(e)) return;
+      const clash = next.findIndex((v, j) => v === want && j !== i);
+      if (clash >= 0) next[clash] = next[i];
+      next[i] = want;
+    });
+    writeSymbolsToChart(next);
+  };
 
   // Colours offered by every tool: the chart's own colours with their chart
   // symbols (background first, then most used), plus recently used threads.
@@ -1402,6 +1452,43 @@ export function StitchChart({
             if (stitchLayer.cells[y * chart.width + x])
               ctx.fillRect(x * cellSize, y * cellSize, cellSize, cellSize);
       }
+    }
+
+    // Outlines over the stitches, then the one being drawn.
+    const _lines = chart.lines ?? [];
+    if (_lines.length || lineDraft) {
+      ctx.save();
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      const lw = Math.max(1.5, cellSize * 0.2);
+      const drawPath = (pts: number[]) => {
+        ctx.beginPath();
+        ctx.moveTo(pts[0] * cellSize, pts[1] * cellSize);
+        for (let k = 2; k + 1 < pts.length; k += 2) ctx.lineTo(pts[k] * cellSize, pts[k + 1] * cellSize);
+        ctx.stroke();
+      };
+      for (const ln of _lines) {
+        if (ln.pts.length < 4) continue;
+        ctx.strokeStyle = "rgba(255,255,255,0.55)";
+        ctx.lineWidth = lw + 2;
+        drawPath(ln.pts);
+        ctx.strokeStyle = ln.hex;
+        ctx.lineWidth = lw;
+        drawPath(ln.pts);
+      }
+      if (lineDraft) {
+        ctx.strokeStyle = lineColor?.hex ?? "#111";
+        ctx.lineWidth = lw;
+        ctx.setLineDash([lw * 2, lw * 1.5]);
+        if (lineDraft.length >= 4) drawPath(lineDraft);
+        ctx.setLineDash([]);
+        ctx.fillStyle = "#e11d48";
+        const r = Math.max(2.5, cellSize * 0.18);
+        ctx.beginPath();
+        ctx.arc(lineDraft[lineDraft.length - 2] * cellSize, lineDraft[lineDraft.length - 1] * cellSize, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
     }
 
     // Area brush preview (Stitches brush, Tidy brush).
@@ -2045,6 +2132,8 @@ export function StitchChart({
     keeperRow,
     traceTick,
     traceOpacity,
+    lineDraft,
+    lineColor,
   ]);
 
   const canEdit = !!palette && !!onChange && palette.length > 0;
@@ -2343,6 +2432,34 @@ export function StitchChart({
     }
   };
 
+  /** Nearest canvas hole to the pointer, or null off the chart. */
+  const holeFromEvent = (e: { clientX: number; clientY: number }): [number, number] | null => {
+    const pt = chartPoint(e);
+    const hx = Math.round(pt.x / cellSize), hy = Math.round(pt.y / cellSize);
+    if (hx < 0 || hy < 0 || hx > chart.width || hy > chart.height) return null;
+    return [hx, hy];
+  };
+  const finishLine = (pts: number[] | null = lineDraft) => {
+    setLineDraft(null);
+    if (!pts || pts.length < 4 || !lineColor || !canEdit) return;
+    const line: ChartLine = { id: lineColor.code, name: lineColor.name, hex: lineColor.hex, pts };
+    commit({ ...chart, lines: [...(chart.lines ?? []), line] });
+  };
+  const eraseLineAt = (hx: number, hy: number) => {
+    const lines = chart.lines ?? [];
+    let best = -1, bestD = 0.75;
+    lines.forEach((ln, li) => {
+      for (let k = 0; k + 3 < ln.pts.length; k += 2) {
+        const [x1, y1, x2, y2] = ln.pts.slice(k, k + 4);
+        const dx = x2 - x1, dy = y2 - y1;
+        const t = Math.max(0, Math.min(1, ((hx - x1) * dx + (hy - y1) * dy) / (dx * dx + dy * dy || 1)));
+        const d = Math.hypot(hx - (x1 + t * dx), hy - (y1 + t * dy));
+        if (d < bestD) { bestD = d; best = li; }
+      }
+    });
+    if (best >= 0) commit({ ...chart, lines: lines.filter((_, i) => i !== best) });
+  };
+
   const onPointerDown = (e: React.PointerEvent<HTMLElement>) => {
     // Pinch-zoom tracking happens BEFORE any mode-specific logic, and for
     // EVERY pointer (even when mode === "none", so pinch-zoom works while
@@ -2601,6 +2718,26 @@ export function StitchChart({
       paintRef.current.active = true;
       paintRef.current.lastIdx = cell.idx;
       paintRef.current.startChart = chart;
+      return;
+    }
+    if (mode === "lines") {
+      if (!canEdit) return;
+      const h = holeFromEvent(e);
+      if (!h) return;
+      if (lineTool === "erase") {
+        eraseLineAt(h[0], h[1]);
+        return;
+      }
+      if (!lineColor) return;
+      if (!lineDraft) {
+        setLineDraft([h[0], h[1]]);
+        lineDownRef.current = h;
+        return;
+      }
+      const lx = lineDraft[lineDraft.length - 2], ly = lineDraft[lineDraft.length - 1];
+      // Tapping the last hole again finishes the line.
+      if (lx === h[0] && ly === h[1]) finishLine();
+      else setLineDraft([...lineDraft, h[0], h[1]]);
       return;
     }
     if (mode === "stitches") {
@@ -2999,6 +3136,15 @@ export function StitchChart({
       const pr = panRef.current;
       panRef.current = null;
       if (performance.now() - pr.t < 80) startInertia(pr.vx, pr.vy);
+      return;
+    }
+    if (mode === "lines" && lineDownRef.current) {
+      // Press on one hole and lift on another: a single straight stitch line.
+      const down = lineDownRef.current;
+      lineDownRef.current = null;
+      const h = holeFromEvent(e);
+      if (h && lineDraft && lineDraft.length === 2 && (h[0] !== down[0] || h[1] !== down[1]))
+        setLineDraft([down[0], down[1], h[0], h[1]]);
       return;
     }
     if (mode === "none") {
@@ -4217,6 +4363,64 @@ export function StitchChart({
               </span>
             )}
           </div>
+          {/* Symbols: choose the symbol each colour prints with. */}
+          {canEdit && (
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSymbolsOpen((v) => !v)}
+                  aria-expanded={symbolsOpen}
+                  className="rounded border border-border bg-card px-3 py-1 text-xs"
+                >
+                  {symbolsOpen ? "Hide symbols" : "Choose symbols"}
+                </button>
+                <button
+                  type="button"
+                  onClick={applySavedSymbols}
+                  className="rounded border border-border bg-card px-3 py-1 text-xs"
+                >
+                  Use my saved symbols
+                </button>
+              </div>
+              {symbolsOpen && (
+                <div className="space-y-1" data-testid="symbol-chooser">
+                  <p className="text-[11px] italic text-muted-foreground">
+                    Each choice is remembered for that thread on this device. Picking a symbol another colour
+                    uses swaps the two.
+                  </p>
+                  <ul className="grid grid-cols-1 gap-1 sm:grid-cols-2">
+                    {chart.palette.map((e, i) => {
+                      if (e.id === NOT_STITCHABLE || isBackground(e)) return null;
+                      if (!usageFor(chart.usage, i, e.id)) return null;
+                      const cur = resolvedSymbols.byIndex[i];
+                      return (
+                        <li key={e.id} className="flex items-center gap-2 text-xs">
+                          <span
+                            className="flex h-6 w-6 shrink-0 items-center justify-center rounded border border-border font-mono text-sm"
+                            style={{ backgroundColor: e.hex, color: "#000" }}
+                          >
+                            {cur}
+                          </span>
+                          <span className="min-w-0 flex-1 truncate">{e.id} {e.name}</span>
+                          <select
+                            aria-label={`Symbol for ${e.id}`}
+                            value={cur}
+                            onChange={(ev) => setColourSymbol(i, ev.target.value)}
+                            className="rounded border border-input bg-background px-1 py-0.5 font-mono text-sm"
+                          >
+                            {[...new Set([cur, ...symbolChoice])].map((g) => (
+                              <option key={g} value={g}>{g}</option>
+                            ))}
+                          </select>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              )}
+            </div>
+          )}
           {/* Tracing guide: a picture laid faintly over the stitches. */}
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2">
@@ -5155,6 +5359,68 @@ export function StitchChart({
         </div>
       )}
       {/* Stitches controls */}
+      {mode === "lines" && canEdit && palette && (
+        <div className="space-y-3 rounded-md border border-border bg-card p-3">
+          <p className="text-xs text-muted-foreground">
+            Outlines are stitched over the top, hole to hole (backstitch), for faces, lettering and fine
+            detail. Tap a hole to start, tap each corner in turn, then tap the last hole again or press
+            Finish. Press and drag draws a single straight line.
+          </p>
+          <div className="flex w-full gap-1" role="group" aria-label="Outline tool">
+            {([["draw", "Draw"], ["erase", "Erase a line"]] as const).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => { setLineTool(id); setLineDraft(null); }}
+                aria-pressed={lineTool === id}
+                className={`flex-1 rounded border px-2 py-1.5 text-xs ${
+                  lineTool === id
+                    ? "border-primary bg-primary text-primary-foreground"
+                    : "border-border bg-background text-foreground"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {lineTool === "draw" && (
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="text-sm font-medium">Outline thread:</span>
+              <QuickColours
+                chips={colourChips}
+                recent={recentColours}
+                value={lineColor}
+                onChange={(c: ThreadColor) => { setLineColor(c); noteRecent(c); }}
+                palette={palette}
+              />
+            </div>
+          )}
+          {lineTool === "draw" && !lineColor && (
+            <p className="text-xs italic text-muted-foreground">Choose an outline thread to start.</p>
+          )}
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => finishLine()}
+              disabled={!lineDraft || lineDraft.length < 4}
+              className="rounded border border-primary bg-primary px-3 py-1 text-xs text-primary-foreground disabled:opacity-50"
+            >
+              Finish line
+            </button>
+            <button
+              type="button"
+              onClick={() => setLineDraft(null)}
+              disabled={!lineDraft}
+              className="rounded border border-border bg-background px-3 py-1 text-xs disabled:opacity-50"
+            >
+              Cancel
+            </button>
+            <span className="text-xs text-muted-foreground">
+              {(chart.lines?.length ?? 0) === 1 ? "1 outline" : `${chart.lines?.length ?? 0} outlines`} on the chart
+            </span>
+          </div>
+        </div>
+      )}
       {mode === "stitches" && canEdit && (
         <div className="space-y-3 rounded-md border border-border bg-card p-3">
           <p className="text-xs text-muted-foreground">
@@ -5163,7 +5429,7 @@ export function StitchChart({
             follow what you set here.
           </p>
           <div className="grid grid-cols-4 gap-1.5 sm:grid-cols-8">
-            {[{ id: "tent", name: "Tent (clear)" }, ...DECORATIVE_STITCHES].map((st) => (
+            {[{ id: "tent", name: "Tent (standard)" }, ...DECORATIVE_STITCHES].map((st) => (
               <button
                 key={st.id}
                 type="button"
@@ -6038,7 +6304,7 @@ export function StitchChart({
                     const entry = chart.palette[idx];
                     if (!entry) return null;
                     if (entry.id === NOT_STITCHABLE) return null;
-                    const sym = symbolFor(chart.symMap, idx, entry.id);
+                    const sym = chart.symbolChoices?.[entry.id] ?? symbolFor(chart.symMap, idx, entry.id);
                     const count = usageFor(chart.usage, idx, entry.id);
                     const bg = isBackground(entry);
                     const bgCode = bg ? threadCodeOf(entry) : null;

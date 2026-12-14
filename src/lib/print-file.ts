@@ -195,6 +195,18 @@ export async function buildPrintFile(
       x += run;
     }
   }
+  // Outlines: a hole sits half a thread spacing before its stitch's crossing.
+  for (const ln of m.lines) {
+    const v = parseInt(ln.hex.replace("#", ""), 16);
+    const rgb: [number, number, number] = [((v >> 16) & 255) / 255, ((v >> 8) & 255) / 255, (v & 255) / 255];
+    for (let k = 0; k + 3 < ln.pts.length; k += 2) {
+      pg.line(
+        ox + (ln.pts[k] - 0.5) * p.x, oy + (ln.pts[k + 1] - 0.5) * p.y,
+        ox + (ln.pts[k + 2] - 0.5) * p.x, oy + (ln.pts[k + 3] - 0.5) * p.y,
+        Math.max(0.6, p.x * 0.22), rgb,
+      );
+    }
+  }
   const g = 8;
   crossMark(pg, ox - g, oy - g);
   crossMark(pg, ox + w + g, oy - g);

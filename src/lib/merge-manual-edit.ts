@@ -64,6 +64,8 @@ export function mergeManualEdit(
   const keep = {
     stitchLayer: editedByUser.stitchLayer ?? chartBase.stitchLayer,
     backgroundFill: editedByUser.backgroundFill ?? chartBase.backgroundFill,
+    lines: editedByUser.lines ?? chartBase.lines,
+    symbolChoices: editedByUser.symbolChoices ?? chartBase.symbolChoices,
   };
   if (touched === 0) return { ...chartBase, ...keep }; // no colour changed (stitch kinds may have)
 

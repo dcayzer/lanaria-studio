@@ -2364,7 +2364,7 @@ function Index() {
     const masked = applyCanvasShapeMask(composited, canvasShape, canvasDims.width, canvasDims.height);
     // Which stitches are Bargello (or other decorative stitches) and the
     // background's fill belong to the chart, not its colours: keep them.
-    return { ...masked, stitchLayer: base.stitchLayer, backgroundFill: base.backgroundFill };
+    return { ...masked, stitchLayer: base.stitchLayer, backgroundFill: base.backgroundFill, lines: base.lines, symbolChoices: base.symbolChoices };
   }
 
 
@@ -3090,6 +3090,14 @@ function Index() {
   const [pdfError, setPdfError] = useState<string | null>(null);
   const [threadChoice, setThreadChoice] = useState<ThreadChoice | null>(null);
   // A seller's shop details for their chart PDFs, kept on this device.
+  // Chart PDF style choices, kept on this device.
+  const [pdfStyle, setPdfStyle] = useState<{ large: boolean; boldGrid: boolean; blackAndWhite: boolean; outlinesOnly: boolean }>(() => {
+    const d = { large: false, boldGrid: false, blackAndWhite: false, outlinesOnly: false };
+    try { return { ...d, ...JSON.parse(localStorage.getItem("lanaria.pdfStyle") ?? "{}") }; } catch { return d; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem("lanaria.pdfStyle", JSON.stringify(pdfStyle)); } catch { /* storage unavailable */ }
+  }, [pdfStyle]);
   const [pdfShopName, setPdfShopName] = useState(() => {
     try { return localStorage.getItem("lanaria.pdfShopName") ?? ""; } catch { return ""; }
   });
@@ -3158,6 +3166,8 @@ function Index() {
           .join(" "),
         thread: threadChoice ?? undefined,
         shop: { name: pdfShopName, contact: pdfShopContact },
+        chartStyle: { large: pdfStyle.large, boldGrid: pdfStyle.boldGrid, blackAndWhite: pdfStyle.blackAndWhite },
+        outlinesOnlyPages: pdfStyle.outlinesOnly,
       });
       const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: "application/pdf" }));
       const link = document.createElement("a");
@@ -5237,6 +5247,30 @@ function Index() {
                   <p className="mt-2 text-xs italic text-muted-foreground">
                     Actual-size painting template, symbol chart and thread quantities, on A4.
                   </p>
+                  <details className="mt-3 rounded-md border border-border bg-card p-3">
+                    <summary className="cursor-pointer text-sm">Chart style</summary>
+                    <div className="mt-3 grid gap-2 text-sm sm:grid-cols-2">
+                      {([
+                        ["large", "Large print (bigger squares and symbols)"],
+                        ["boldGrid", "Bold grid lines"],
+                        ["blackAndWhite", "Black and white symbols (saves ink)"],
+                        ["outlinesOnly", "Add outline-only pages"],
+                      ] as const).map(([k, label]) => (
+                        <label key={k} className="flex items-center gap-2">
+                          <Checkbox
+                            checked={pdfStyle[k]}
+                            onCheckedChange={(v) => setPdfStyle((s) => ({ ...s, [k]: !!v }))}
+                            aria-label={label}
+                          />
+                          {label}
+                        </label>
+                      ))}
+                    </div>
+                    <p className="mt-2 text-[11px] italic text-muted-foreground">
+                      Choose each colour's symbol in the chart's View panel. Outlines print on every chart page, with
+                      their own key.
+                    </p>
+                  </details>
                   <details className="mt-3 rounded-md border border-border bg-card p-3">
                     <summary className="cursor-pointer text-sm">Selling this chart? Add your shop details</summary>
                     <div className="mt-3 grid gap-3 sm:grid-cols-2">

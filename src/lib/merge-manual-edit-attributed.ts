@@ -234,6 +234,8 @@ export function mergeManualEditAttributed(
   const keep = {
     stitchLayer: editedByUser.stitchLayer ?? chartBase.stitchLayer,
     backgroundFill: editedByUser.backgroundFill ?? chartBase.backgroundFill,
+    lines: editedByUser.lines ?? chartBase.lines,
+    symbolChoices: editedByUser.symbolChoices ?? chartBase.symbolChoices,
   };
   if (touched === 0) {
     return {
@@ -265,6 +267,8 @@ function rebuild(grid: string[][], chartBase: ChartData, edited: ChartData): Cha
     ...codeGridToChart(grid, (code) => entryByCode.get(code)),
     stitchLayer: edited.stitchLayer ?? chartBase.stitchLayer,
     backgroundFill: edited.backgroundFill ?? chartBase.backgroundFill,
+    lines: edited.lines ?? chartBase.lines,
+    symbolChoices: edited.symbolChoices ?? chartBase.symbolChoices,
   };
 }
 

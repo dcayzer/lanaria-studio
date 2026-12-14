@@ -41,7 +41,20 @@ export type ChartData = {
    *  Bargello anchor it was laid from, so more stitches can join the same
    *  background later ("Make background") without breaking the pattern. */
   backgroundFill?: FillSpec;
+  /** Lines stitched over the top (backstitch / outlines), for faces,
+   *  lettering and fine detail. Absent = none. */
+  lines?: ChartLine[];
+  /** Symbols chosen by hand, by thread code. They win over the generated
+   *  symMap, and survive edits that rebuild the palette. */
+  symbolChoices?: Record<string, string>;
 };
+
+/** One outline worked over the stitches: a run of straight stitches from
+ *  hole to hole. Points are canvas holes, [x0, y0, x1, y1, ...], where hole
+ *  (0, 0) is the top-left corner of stitch (0, 0). The thread is stored on
+ *  the line, apart from the chart's palette, so outlines never change the
+ *  colours of the stitches underneath. */
+export type ChartLine = { id: string; name: string; hex: string; pts: number[] };
 
 /** A positioned grid on the canvas, for hit-testing/dragging. Deliberately
  *  generic -- StitchChart still doesn't know what a "motif" IS (no library,

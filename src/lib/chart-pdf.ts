@@ -3,6 +3,7 @@
 // rectangles and the built-in Helvetica fonts.
 
 import type { ChartData } from "@/components/StitchChart";
+import type { ChartLine } from "./chart-data";
 import { NOT_STITCHABLE } from "./canvas-shape-mask";
 import { resolveSymbols } from "./symbol-mode";
 import { BACKGROUND_SYMBOL, backgroundLabel, isBackground, threadCodeOf } from "./background";
@@ -19,6 +20,17 @@ export interface ChartPdfOptions {
   /** A seller's own details, printed on the cover and at the foot of every
    *  page in place of the Lanaria name. */
   shop?: { name?: string; contact?: string };
+  /** How the symbol chart is drawn. */
+  chartStyle?: {
+    /** Bigger squares and symbols, for easier reading. */
+    large?: boolean;
+    /** Heavier grid lines, for printers that print fine lines faintly. */
+    boldGrid?: boolean;
+    /** Black symbols on white instead of on each colour. */
+    blackAndWhite?: boolean;
+  };
+  /** Add pages showing only the outlines on the grid (when there are any). */
+  outlinesOnlyPages?: boolean;
 }
 
 const PAGE_W = 595.28; // A4 portrait, points
@@ -282,6 +294,8 @@ export interface Model {
   pairs: Array<[number, number]>;
   /** Decorative stitch areas: kinds[v - 1] per stitch, 0 = tent. */
   stitches?: { kinds: string[]; cells: Uint8Array } | null;
+  /** Outlines stitched over the top, in hole coordinates. */
+  lines: ChartLine[];
 }
 
 const hexRgb = (hex: string): Rgb => {
@@ -294,9 +308,9 @@ export function buildPdfModel(chart: ChartData): Model {
   const { width, height, palette } = chart;
   const sentinel = palette.findIndex((p) => p.id === NOT_STITCHABLE);
   const existing = palette.map((p, i) => {
-    const s = Array.isArray(chart.symMap)
-      ? chart.symMap[i]
-      : (chart.symMap[p.id] ?? chart.symMap[String(i)]);
+    const s =
+      chart.symbolChoices?.[p.id] ??
+      (Array.isArray(chart.symMap) ? chart.symMap[i] : (chart.symMap[p.id] ?? chart.symMap[String(i)]));
     // Shapes such as circles and stars cannot be printed in these fonts:
     // leave them empty so a unique printable symbol is assigned instead.
     return s && /^[\x21-\x7E]$/.test(s) ? s : "";
@@ -344,7 +358,7 @@ export function buildPdfModel(chart: ChartData): Model {
     for (let i = 0; i < cells.length; i++)
       if (stitches.cells[i] && cells[i] >= 0)
         colours[cells[i]].decorative = (colours[cells[i]].decorative ?? 0) + 1;
-  return { width, height, cells, colours, pairs, stitches };
+  return { width, height, cells, colours, pairs, stitches, lines: (chart.lines ?? []).filter((l) => l.pts.length >= 4) };
 }
 
 /** Steps from each stitch to the nearest edge of its patch of colour. */
@@ -658,6 +672,8 @@ function templatePages(m: Model, o: ChartPdfOptions): Page[] {
         );
       }
 
+      if (m.lines.length) drawOutlines(p, m.lines, px, py, x0, y0, x1, y1, Math.max(0.8, cell * 0.18));
+
       // Corner marks and scale check.
       for (const [cx, cy] of [
         [px(x0), py(y0)],
@@ -682,8 +698,43 @@ function templatePages(m: Model, o: ChartPdfOptions): Page[] {
 /** Stitches repeated from the previous page, so pages line up when joined. */
 const CHART_OVERLAP = 3;
 
-function chartPages(m: Model, o: ChartPdfOptions): Page[] {
-  const cell = 8;
+/** Part of segment (x1,y1)-(x2,y2) inside the box, or null (Liang-Barsky). */
+function clipSegment(
+  x1: number, y1: number, x2: number, y2: number,
+  bx0: number, by0: number, bx1: number, by1: number,
+): [number, number, number, number] | null {
+  let t0 = 0, t1 = 1;
+  const dx = x2 - x1, dy = y2 - y1;
+  const checks: Array<[number, number]> = [[-dx, x1 - bx0], [dx, bx1 - x1], [-dy, y1 - by0], [dy, by1 - y1]];
+  for (const [pp, q] of checks) {
+    if (pp === 0) { if (q < 0) return null; continue; }
+    const r = q / pp;
+    if (pp < 0) { if (r > t1) return null; if (r > t0) t0 = r; }
+    else { if (r < t0) return null; if (r < t1) t1 = r; }
+  }
+  return [x1 + t0 * dx, y1 + t0 * dy, x1 + t1 * dx, y1 + t1 * dy];
+}
+
+/** Outlines within a window of holes, drawn with a thin white edge so they
+ *  read over any colour. */
+function drawOutlines(
+  p: Page, lines: ChartLine[], px: (x: number) => number, py: (y: number) => number,
+  x0: number, y0: number, x1: number, y1: number, width: number,
+) {
+  for (const pass of [0, 1]) {
+    for (const ln of lines) {
+      const rgb = hexRgb(ln.hex);
+      for (let k = 0; k + 3 < ln.pts.length; k += 2) {
+        const c = clipSegment(ln.pts[k], ln.pts[k + 1], ln.pts[k + 2], ln.pts[k + 3], x0, y0, x1, y1);
+        if (!c) continue;
+        p.line(px(c[0]), py(c[1]), px(c[2]), py(c[3]), pass ? width : width + 1.2, pass ? rgb : [1, 1, 1]);
+      }
+    }
+  }
+}
+
+function chartPages(m: Model, o: ChartPdfOptions, outlinesOnly = false): Page[] {
+  const cell = o.chartStyle?.large ? 11 : 8;
   const gutter = 18;
   const perX = Math.floor((PAGE_W - 2 * M - gutter) / cell / 10) * 10;
   const perY = Math.floor((PAGE_H - TOP - BOTTOM) / cell / 10) * 10;
@@ -708,7 +759,7 @@ function chartPages(m: Model, o: ChartPdfOptions): Page[] {
         total > 1 ? `Page ${pages.length + 1} of ${total}: column ${col + 1}, row ${row + 1}.` : "",
         `Stitches ${x0 + 1}-${x1} across, ${y0 + 1}-${y1} down.`,
       ];
-      heading(p, o, "symbol chart", notes.filter(Boolean).join(" "));
+      heading(p, o, outlinesOnly ? "outlines" : "symbol chart", notes.filter(Boolean).join(" "));
       if (total > 1) {
         // Where this page sits among the others.
         const bw = Math.min(10, 70 / xs.length),
@@ -721,29 +772,35 @@ function chartPages(m: Model, o: ChartPdfOptions): Page[] {
           }),
         );
       }
+      const bw = !!o.chartStyle?.blackAndWhite;
+      const symSize = o.chartStyle?.large ? 8 : 6;
       for (let y = y0; y < y1; y++) {
         for (let x = x0; x < x1; x++) {
+          if (outlinesOnly) break;
           const c = m.cells[y * m.width + x];
           if (c < 0) continue;
           const col_ = m.colours[c];
-          p.rect(px(x), py(y), cell, cell, col_.rgb);
-          p.text(px(x) + cell / 2, py(y) + cell / 2 + 2.1, col_.symbol, 6, {
+          if (!bw) p.rect(px(x), py(y), cell, cell, col_.rgb);
+          p.text(px(x) + cell / 2, py(y) + cell / 2 + symSize * 0.35, col_.symbol, symSize, {
             bold: true,
             align: "centre",
-            colour: luminance(col_.rgb) > 0.5 ? BLACK : [1, 1, 1],
+            colour: bw || luminance(col_.rgb) > 0.5 ? BLACK : [1, 1, 1],
           });
         }
       }
+      const gridHeavy = o.chartStyle?.boldGrid ? 1.4 : 1;
+      const gridThin = o.chartStyle?.boldGrid ? 0.5 : 0.25;
       for (let x = x0; x <= x1; x++) {
         const heavy = x % 10 === 0 || x === m.width;
-        p.line(px(x), py(y0), px(x), py(y1), heavy ? 1 : 0.25, heavy ? BLACK : thin);
+        p.line(px(x), py(y0), px(x), py(y1), heavy ? gridHeavy : gridThin, heavy ? BLACK : thin);
         if (x > x0 && x % 10 === 0) p.text(px(x), TOP - 4, String(x), 7, { align: "centre" });
       }
       for (let y = y0; y <= y1; y++) {
         const heavy = y % 10 === 0 || y === m.height;
-        p.line(px(x0), py(y), px(x1), py(y), heavy ? 1 : 0.25, heavy ? BLACK : thin);
+        p.line(px(x0), py(y), px(x1), py(y), heavy ? gridHeavy : gridThin, heavy ? BLACK : thin);
         if (y > y0 && y % 10 === 0) p.text(left - 4, py(y) + 2.5, String(y), 7, { align: "right" });
       }
+      if (m.lines.length) drawOutlines(p, m.lines, px, py, x0, y0, x1, y1, cell * 0.22);
       // Repeated stitches: a grey bar beside the columns and rows that also
       // appear on the neighbouring page.
       if (col > 0 && ovX) p.rect(px(x0), py(y1) + 3, ovX * cell, 3, band);
@@ -909,6 +966,42 @@ function keyPages(m: Model, o: ChartPdfOptions): Page[] {
     pages.push(p);
   }
   return pages;
+}
+
+/** Outline threads: each colour, its stitched length, and how much to buy. */
+function outlineKeyPages(m: Model, o: ChartPdfOptions): Page[] {
+  if (!m.lines.length) return [];
+  const byId = new Map<string, { name: string; hex: string; holes: number; lines: number }>();
+  for (const ln of m.lines) {
+    let len = 0;
+    for (let k = 0; k + 3 < ln.pts.length; k += 2)
+      len += Math.hypot(ln.pts[k + 2] - ln.pts[k], ln.pts[k + 3] - ln.pts[k + 1]);
+    const cur = byId.get(ln.id) ?? { name: ln.name, hex: ln.hex, holes: 0, lines: 0 };
+    cur.holes += len;
+    cur.lines += 1;
+    byId.set(ln.id, cur);
+  }
+  const p = new Page();
+  heading(p, o, "outline key", "Outlines are worked last, over the finished stitches, hole to hole (backstitch).");
+  p.text(M, TOP - 6, "Colour", 8, { bold: true });
+  p.text(M + 50, TOP - 6, "Code", 8, { bold: true });
+  p.text(M + 100, TOP - 6, "Name", 8, { bold: true });
+  p.text(M + 330, TOP - 6, "Stitched length", 8, { bold: true, align: "right" });
+  p.text(PAGE_W - M, TOP - 6, "Thread to allow", 8, { bold: true, align: "right" });
+  [...byId.entries()].forEach(([code, v], i) => {
+    const y = TOP + 2 + i * 21;
+    p.rect(M, y + 3, 38, 13, hexRgb(v.hex));
+    p.text(M + 50, y + 13, code, 10);
+    p.text(M + 100, y + 13, v.name.length > 30 ? `${v.name.slice(0, 28)}...` : v.name, 9);
+    const inches = v.holes / o.meshCount;
+    p.text(M + 330, y + 13, `${(inches * 2.54).toFixed(0)} cm (${inches.toFixed(0)} in)`, 10, { align: "right" });
+    // Backstitch uses about three times its length, plus ends to finish.
+    const allow = inches * 3 + v.lines * 4;
+    p.text(PAGE_W - M, y + 13, `${Math.ceil((allow * 2.54) / 10) * 10} cm (${Math.ceil(allow / 36 * 10) / 10} yd)`, 10, { align: "right" });
+    p.line(M, y + 21, PAGE_W - M, y + 21, 0.25, GREY);
+  });
+  p.text(M, PAGE_H - 44, "Use a single strand or a finer thread than the stitches, so outlines stay crisp.", 8);
+  return [p];
 }
 
 /** The whole design on one page, showing where each of two close shades goes. */
@@ -1089,6 +1182,8 @@ export async function buildChartPdf(chart: ChartData, o: ChartPdfOptions): Promi
   const m = buildPdfModel(chart);
   const template = templatePages(m, o);
   const symbols = chartPages(m, o);
+  const outlineOnly = o.outlinesOnlyPages && m.lines.length ? chartPages(m, o, true) : [];
+  const outlineKey = outlineKeyPages(m, o);
   const key = keyPages(m, o);
   const shades = pairPages(m, o);
   const guide = stitchGuidePages(m, o);
@@ -1096,11 +1191,13 @@ export async function buildChartPdf(chart: ChartData, o: ChartPdfOptions): Promi
   const cover = coverPage(m, o, [
     `Painting template, actual size: ${count(template.length)}`,
     `Symbol chart: ${count(symbols.length)}`,
+    ...(outlineOnly.length ? [`Outlines only: ${count(outlineOnly.length)}`] : []),
     `Thread key: ${count(key.length)}`,
+    ...(outlineKey.length ? [`Outline key: ${count(outlineKey.length)}`] : []),
     ...(shades.length ? [`Close-shade guides: ${count(shades.length)}`] : []),
     ...(guide.length ? [`Stitch guide: ${count(guide.length)}`] : []),
   ]);
-  const all = [cover, ...template, ...symbols, ...key, ...shades, ...guide];
+  const all = [cover, ...template, ...symbols, ...outlineOnly, ...key, ...outlineKey, ...shades, ...guide];
   const shopName = o.shop?.name?.trim();
   if (shopName) {
     const line = clean(
