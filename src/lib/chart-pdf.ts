@@ -4,6 +4,10 @@
 
 import type { ChartData } from "@/components/StitchChart";
 import type { ChartLine } from "./chart-data";
+import { SHAPE_SYMBOLS, isShapeSymbol } from "./shape-symbols";
+
+/** A symbol written in a sentence: shapes by name, since the fonts lack them. */
+const symText = (s: string) => SHAPE_SYMBOLS[s]?.name ?? s;
 import { NOT_STITCHABLE } from "./canvas-shape-mask";
 import { resolveSymbols } from "./symbol-mode";
 import { BACKGROUND_SYMBOL, backgroundLabel, isBackground, threadCodeOf } from "./background";
@@ -69,6 +73,27 @@ function textWidth(s: string, size: number): number {
 /** Page drawing surface with a top-left origin. */
 export class Page {
   ops: string[] = [];
+  /** A chart symbol centred at (cx, cy): letters as text, shapes (hearts,
+   *  stars...) drawn, since the PDF's standard fonts have no such glyphs. */
+  symbol(cx: number, cy: number, s: string, size: number, opts: { bold?: boolean; colour?: Rgb } = {}) {
+    const def = SHAPE_SYMBOLS[s];
+    if (!def) {
+      this.text(cx, cy + size * 0.35, s, size, { bold: opts.bold, align: "centre", colour: opts.colour });
+      return;
+    }
+    const box = size * 0.95;
+    const x0 = cx - box / 2, y0 = cy - box / 2;
+    const map = (pts: Array<[number, number]>) => pts.map(([x, y]) => [x0 + x * box, y0 + y * box] as [number, number]);
+    const colour = opts.colour ?? BLACK;
+    for (const f of def.fill ?? []) this.poly(map(f), colour);
+    for (const st of def.stroke ?? []) {
+      const pts = map(st);
+      for (let i = 0; i < pts.length; i++) {
+        const [a, b] = pts[i], [c, d] = pts[(i + 1) % pts.length];
+        this.line(a, b, c, d, Math.max(0.4, size * 0.09), colour);
+      }
+    }
+  }
   /** Page size in points; A4 portrait unless given. */
   constructor(public w: number = PAGE_W, public h: number = PAGE_H) {}
   rect(x: number, y: number, w: number, h: number, fill: Rgb) {
@@ -313,7 +338,7 @@ export function buildPdfModel(chart: ChartData): Model {
       (Array.isArray(chart.symMap) ? chart.symMap[i] : (chart.symMap[p.id] ?? chart.symMap[String(i)]));
     // Shapes such as circles and stars cannot be printed in these fonts:
     // leave them empty so a unique printable symbol is assigned instead.
-    return s && /^[\x21-\x7E]$/.test(s) ? s : "";
+    return s && (/^[\x21-\x7E]$/.test(s) || isShapeSymbol(s)) ? s : "";
   });
   const { byIndex } = resolveSymbols(
     palette.map((p) => ({ code: p.id, name: p.name, hex: p.hex })),
@@ -663,13 +688,7 @@ function templatePages(m: Model, o: ChartPdfOptions): Page[] {
       }
       for (const l of labels) {
         if (l.x < x0 || l.x >= x1 || l.y < y0 || l.y >= y1) continue;
-        p.text(
-          px(l.x) + cell / 2,
-          py(l.y) + cell / 2 + font * 0.35,
-          m.colours[l.colour].symbol,
-          font,
-          { align: "centre" },
-        );
+        p.symbol(px(l.x) + cell / 2, py(l.y) + cell / 2, m.colours[l.colour].symbol, font);
       }
 
       if (m.lines.length) drawOutlines(p, m.lines, px, py, x0, y0, x1, y1, Math.max(0.8, cell * 0.18));
@@ -781,9 +800,8 @@ function chartPages(m: Model, o: ChartPdfOptions, outlinesOnly = false): Page[] 
           if (c < 0) continue;
           const col_ = m.colours[c];
           if (!bw) p.rect(px(x), py(y), cell, cell, col_.rgb);
-          p.text(px(x) + cell / 2, py(y) + cell / 2 + symSize * 0.35, col_.symbol, symSize, {
+          p.symbol(px(x) + cell / 2, py(y) + cell / 2, col_.symbol, symSize, {
             bold: true,
-            align: "centre",
             colour: bw || luminance(col_.rgb) > 0.5 ? BLACK : [1, 1, 1],
           });
         }
@@ -938,7 +956,7 @@ function keyPages(m: Model, o: ChartPdfOptions): Page[] {
       );
     rows.slice(start, start + perPage).forEach((c, i) => {
       const y = TOP + 2 + i * rowH;
-      p.text(M + 16, y + 13, c.symbol, 11, { bold: true, align: "centre" });
+      p.symbol(M + 16, y + 9, c.symbol, 11, { bold: true });
       if (c.background) {
         // Boxed, to set the background apart from the design's colours.
         p.line(M + 9, y + 3, M + 23, y + 3, 0.8);
@@ -951,7 +969,8 @@ function keyPages(m: Model, o: ChartPdfOptions): Page[] {
       const me = m.colours.indexOf(c);
       const alike = m.pairs
         .filter((q) => q.includes(me))
-        .map(([a, b]) => m.colours[a === me ? b : a].symbol);
+        .map(([a, b]) => m.colours[a === me ? b : a].symbol)
+        .map((sy) => SHAPE_SYMBOLS[sy]?.name ?? sy);
       const name = c.name.length > 32 ? `${c.name.slice(0, 30)}...` : c.name;
       p.text(M + 140, y + (alike.length ? 10 : 13), name, 9);
       if (alike.length)
@@ -1022,7 +1041,7 @@ function pairPages(m: Model, o: ChartPdfOptions): Page[] {
     heading(
       p,
       o,
-      `close shades ${A.symbol} and ${B.symbol}`,
+      `close shades ${symText(A.symbol)} and ${symText(B.symbol)}`,
       "Not actual size. Use this to see where each shade goes.",
     );
     [
@@ -1035,7 +1054,7 @@ function pairPages(m: Model, o: ChartPdfOptions): Page[] {
       p.text(
         M + 28,
         y + 10,
-        `${word}:  ${colour.code}  ${colour.name},  symbol  ${colour.symbol}${i === 0 ? "   (paint first)" : ""}`,
+        `${word}:  ${colour.code}  ${colour.name},  symbol  ${symText(colour.symbol)}${i === 0 ? "   (paint first)" : ""}`,
         10,
       );
       p.rect(PAGE_W - M - 44, y, 44, 12, colour.rgb);

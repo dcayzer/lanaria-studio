@@ -25,6 +25,19 @@ import {
   dominantSurroundingColour,
 } from "@/lib/confetti-cleanup";
 import { rulerTicks, geographicCenter, centerLines } from "@/lib/chart-guides";
+import { SHAPE_SYMBOLS, SHAPE_SYMBOL_CHARS, drawShapeSymbol, isShapeSymbol, shapeSymbolSvg } from "@/lib/shape-symbols";
+
+/** A chart symbol in the page: shapes as a small drawing, letters as text. */
+function SymbolGlyph({ s, className }: { s: string; className?: string }) {
+  const svg = shapeSymbolSvg(s);
+  if (!svg) return <>{s}</>;
+  return (
+    <svg viewBox="0 0 100 100" className={className ?? "h-[0.9em] w-[0.9em]"} aria-label={SHAPE_SYMBOLS[s]?.name}>
+      {svg.fills.map((d, i) => <path key={`f${i}`} d={d} fill="currentColor" />)}
+      {svg.strokes.map((d, i) => <path key={`s${i}`} d={d} fill="none" stroke="currentColor" strokeWidth={9} strokeLinejoin="round" />)}
+    </svg>
+  );
+}
 import { brushCells, brushStroke, type BrushShape } from "@/lib/brush";
 import {
   lineCells,
@@ -1099,7 +1112,7 @@ export function StitchChart({
   // to any chart with "Use my saved symbols".
   const [symbolsOpen, setSymbolsOpen] = useState(false);
   const symbolChoice = useMemo(
-    () => [..."ACDEFGHJKLMNPQRSTUVWXYZacdefghjkmnpqrstuvwxyz23456789+*#%&@=?!$<>^~/|"],
+    () => [...SHAPE_SYMBOL_CHARS, ..."ACDEFGHJKLMNPQRSTUVWXYZacdefghjkmnpqrstuvwxyz23456789+*#%&@=?!$<>^~/|"],
     [],
   );
   const readSymbolPrefs = (): Record<string, string> => {
@@ -1398,11 +1411,14 @@ export function StitchChart({
             ctx.font = _boldFont;
             ctx.globalAlpha = viewMode === "symbol" ? 0.35 : 0.18;
           }
-          ctx.fillText(
-            rendered.symbol,
-            x * cellSize + cellSize / 2,
-            y * cellSize + cellSize / 2 + 1,
-          );
+          if (isShapeSymbol(rendered.symbol))
+            drawShapeSymbol(ctx, rendered.symbol, x * cellSize, y * cellSize, cellSize, _ink[idx]);
+          else
+            ctx.fillText(
+              rendered.symbol,
+              x * cellSize + cellSize / 2,
+              y * cellSize + cellSize / 2 + 1,
+            );
           if (_bg) {
             ctx.font = _font;
             ctx.globalAlpha = 1;
@@ -4400,7 +4416,7 @@ export function StitchChart({
                             className="flex h-6 w-6 shrink-0 items-center justify-center rounded border border-border font-mono text-sm"
                             style={{ backgroundColor: e.hex, color: "#000" }}
                           >
-                            {cur}
+                            <SymbolGlyph s={cur} />
                           </span>
                           <span className="min-w-0 flex-1 truncate">{e.id} {e.name}</span>
                           <select
@@ -4410,7 +4426,7 @@ export function StitchChart({
                             className="rounded border border-input bg-background px-1 py-0.5 font-mono text-sm"
                           >
                             {[...new Set([cur, ...symbolChoice])].map((g) => (
-                              <option key={g} value={g}>{g}</option>
+                              <option key={g} value={g}>{SHAPE_SYMBOLS[g] ? `${g} ${SHAPE_SYMBOLS[g].name}` : g}</option>
                             ))}
                           </select>
                         </li>
@@ -6322,7 +6338,7 @@ export function StitchChart({
                           className={`flex h-8 w-8 shrink-0 items-center justify-center rounded border font-mono ${bg ? "border-foreground text-base font-extrabold" : "border-border text-sm"}`}
                           style={{ backgroundColor: entry.hex, color: "#000" }}
                         >
-                          {bg ? BACKGROUND_SYMBOL : sym}
+                          {bg ? BACKGROUND_SYMBOL : <SymbolGlyph s={sym} />}
                         </span>
                         <div className="min-w-0 flex-1 text-sm text-left">
                           <div className="truncate font-medium">
