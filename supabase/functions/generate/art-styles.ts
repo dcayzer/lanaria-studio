@@ -25,6 +25,9 @@ export const ART_STYLES: Record<string, string> = {
     "Drawn as a modern flat vector graphic, like a clean sticker or icon design: bold simplified shapes, smooth even outlines of one weight, flat solid colour fills with no shading, no gradients, no texture and no highlights, very little fine detail, friendly and easy to read at a glance. Plain white background.",
   heritage:
     "Painted as a richly detailed traditional European watercolour and gouache illustration, like an antique Victorian Christmas card or a plate from an old storybook: layered painterly brushwork, realistic texture and form, soft natural light and shading in many tones, abundant fine hand-painted detail, no heavy outlines, elegant, luxurious and timeless. Plain white background.",
+  // Pattern: one small motif that the app repeats across the canvas.
+  pattern:
+    "Drawn as one single small stylised motif, like one flower spray from a traditional cross-stitch sampler or a classic chintz: compact and self-contained, nearly symmetrical, flat colour in a few distinct shades, clean simple outlines, no fine detail, shown once only and centred with generous empty space all round. Plain white background.",
   realistic:
     "Realistic painterly rendering: lifelike proportions, natural colours and convincing light and form, painted with a limited palette so each area reads as a few clear tones.",
 };
@@ -32,7 +35,7 @@ export const ART_STYLES: Record<string, string> = {
 export function artStyleText(id: unknown): string | null {
   if (typeof id !== "string" || !(id in ART_STYLES)) return null;
   // Graphic and Heritage carry their own outline and shading wording.
-  const suffix = id === "classic" ? "Distinct colour areas, no fabric or stitch texture." : id === "heritage" ? "No fabric or stitch texture." : CHARTABLE;
+  const suffix = id === "classic" || id === "pattern" ? "Distinct colour areas, no fabric or stitch texture." : id === "heritage" ? "No fabric or stitch texture." : CHARTABLE;
   return `${ART_STYLES[id]} ${suffix}`;
 }
 
@@ -40,6 +43,7 @@ export function artStyleText(id: unknown): string | null {
 export const ART_STYLE_LEAD: Record<string, string> = {
   classic: "Flat vector graphic illustration of",
   heritage: "Antique watercolour and gouache painting of",
+  pattern: "A single small stylised sampler motif of",
 };
 
 /** App wording that pulls every picture towards a simple flat drawing. */

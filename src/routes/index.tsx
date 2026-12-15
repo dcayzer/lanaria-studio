@@ -102,6 +102,8 @@ import {
 } from "@/lib/canvasShapes";
 import { outlineMarginFraction, STOCKING_ASPECT, STOCKING_SAFE_RECT, drawShapeOutline } from "@/lib/canvasShapeOutline";
 import { shapeMask, applyShapeMask, NOT_STITCHABLE } from "@/lib/canvas-shape-mask";
+import { composePattern, cropToSubject, motifBudget, trellisThreads, PATTERN_LAYOUTS, type PatternLayout } from "@/lib/repeat-pattern";
+import { ciede2000, hexToLab } from "@/lib/thread-match";
 import { buildBrickSlotPrompt, type BrickPatternMode, type BrickSlotKind, type BrickSlotContentMode } from "@/lib/brick-layout";
 import { drawBrickComposition, type BrickSlotImages } from "@/lib/brick-compose";
 import { chartToCodeGrid, codeGridToChart } from "@/lib/chart-layer-compositor";
@@ -596,6 +598,7 @@ function Index() {
   const [userText, setUserText] = useState("");
   const [styleId, setStyleId] = useState<string>(STYLE_PRESETS[0].id);
   const [artStyle, setArtStyle] = useState<ArtStyleId>("classic");
+  const [patternLayout, setPatternLayout] = useState<PatternLayout>("halfdrop");
   // The style the current picture was generated in (the picker may change after).
   const [imageArtStyle, setImageArtStyle] = useState<ArtStyleId | null>(null);
   // Brick composition: a mode plus independently-generated artwork slots.
@@ -1347,6 +1350,7 @@ function Index() {
       if (d.styleId !== undefined) setStyleId(d.styleId);
       if (isArtStyle(d.artStyle)) setArtStyle(d.artStyle);
       if (isArtStyle(d.imageArtStyle)) setImageArtStyle(d.imageArtStyle);
+      if (d.patternLayout === "halfdrop" || d.patternLayout === "trellis") setPatternLayout(d.patternLayout);
       if (d.brickPatternMode !== undefined) setBrickPatternMode(d.brickPatternMode as BrickPatternMode);
       else if (d.brickMode !== undefined) setBrickPatternMode("uniform"); // legacy "sceneWrap"/"allOver" both collapse to uniform
       if (d.brickSlots !== undefined) setBrickSlots(d.brickSlots as Partial<Record<BrickSlotKind, { url: string; repeats: number; contentMode?: BrickSlotContentMode }>>);
@@ -1386,7 +1390,7 @@ function Index() {
           textPos, monogramPos, textAlign, textWrapEnabled, textBoxWidthFrac, lettersOverBorder, placedMotifs, letterPlace, overlayOrder,
           borderStyle, borderColors,
           canvasShape, meshCount, finishedWidth, finishedHeight,
-          imageMode, userText, styleId, artStyle, imageArtStyle, brickPatternMode, brickSlots, brickSlotPrompts,
+          imageMode, userText, styleId, artStyle, imageArtStyle, patternLayout, brickPatternMode, brickSlots, brickSlotPrompts,
           generatedImageUrl, imageRect,
           isPortrait, orderAcknowledged,
           maxColours, maxColoursTouched, maxColoursAuto, shading,
@@ -1414,7 +1418,7 @@ function Index() {
     textPos, monogramPos, textAlign, textWrapEnabled, textBoxWidthFrac, lettersOverBorder, placedMotifs, letterPlace, overlayOrder,
     borderStyle, borderColors,
     canvasShape, meshCount, finishedWidth, finishedHeight,
-    imageMode, userText, styleId, artStyle, imageArtStyle, brickPatternMode, brickSlots, brickSlotPrompts,
+    imageMode, userText, styleId, artStyle, imageArtStyle, patternLayout, brickPatternMode, brickSlots, brickSlotPrompts,
     generatedImageUrl, imageRect,
     isPortrait, orderAcknowledged,
     maxColours, maxColoursTouched, maxColoursAuto, shading,
@@ -1499,8 +1503,22 @@ function Index() {
     setIsGenerating(true);
     setGenerateError(null);
     try {
-      const positivePrompt = `${userText.trim()}, ${selectedStyle.positive}`;
-      const negativePrompt = selectedStyle.negative;
+      // Pattern: the picture is the one motif the app repeats, so words about
+      // the repeat (and, for the trellis layout, the trellis the app draws
+      // itself) are left out of the description sent to the generator.
+      let words = userText.trim();
+      if (artStyle === "pattern") {
+        const cleaned = words
+          .replace(/\b(repeating|repeat(ed)?|all[- ]?over|tiled|seamless|patterns?)\b/gi, " ")
+          .replace(patternLayout === "trellis" ? /\b(trellis(es)?|lattices?)\b/gi : /$^/, " ")
+          .replace(/^\s*(with|and|of|in)\b/i, " ")
+          .replace(/\b(with|and|of|in)\s*$/i, " ")
+          .replace(/\s+/g, " ").trim();
+        if (cleaned) words = cleaned;
+      }
+      const preset = artStyle === "pattern" ? STYLE_PRESETS[0] : selectedStyle;
+      const positivePrompt = `${words}, ${preset.positive}`;
+      const negativePrompt = preset.negative;
       const data = await callEdgeFunction<{ imageUrl: string; remaining?: number | null }>("generate", {
         positivePrompt,
         negativePrompt,
@@ -1761,7 +1779,7 @@ function Index() {
       textPos, monogramPos, textAlign, textWrapEnabled, textBoxWidthFrac, lettersOverBorder, placedMotifs, letterPlace, overlayOrder,
       borderStyle, borderColors,
       canvasShape, meshCount, finishedWidth, finishedHeight,
-      imageMode, userText, styleId, artStyle, imageArtStyle, brickPatternMode, brickSlots, brickSlotPrompts,
+      imageMode, userText, styleId, artStyle, imageArtStyle, patternLayout, brickPatternMode, brickSlots, brickSlotPrompts,
       generatedImageUrl, imageRect,
       isPortrait, orderAcknowledged,
       maxColours, maxColoursTouched, maxColoursAuto, shading,
@@ -1807,6 +1825,7 @@ function Index() {
     if (d.styleId !== undefined) setStyleId(d.styleId as string);
     setArtStyle(isArtStyle(d.artStyle) ? d.artStyle : "classic");
     setImageArtStyle(isArtStyle(d.imageArtStyle) ? d.imageArtStyle : null);
+    setPatternLayout(d.patternLayout === "trellis" ? "trellis" : "halfdrop");
     if (d.brickPatternMode !== undefined) setBrickPatternMode(d.brickPatternMode as BrickPatternMode);
     else if (d.brickMode !== undefined) setBrickPatternMode("uniform"); // legacy "sceneWrap"/"allOver" both collapse to uniform
     if (d.brickSlots !== undefined) setBrickSlots(d.brickSlots as Partial<Record<BrickSlotKind, { url: string; repeats: number; contentMode?: BrickSlotContentMode }>>);
@@ -3033,13 +3052,81 @@ function Index() {
         geometric: geometricDesign,
       };
       if (maxColoursTouched) chartPayload.maxColours = Math.min(MAX_COLOURS, Math.max(2, Number(maxColours) || 2));
-      const charted = await callChartEngine(chartPayload);
+      // Pattern: chart the motif alone, small and square, then repeat it
+      // across the whole canvas in the chosen layout (repeat-pattern.ts).
+      const isPattern = imageArtStyle === "pattern" && imageMode !== "upload" && canvasShape !== "brick" && !!generatedImageUrl;
+      if (isPattern) {
+        // The motif's longer side gets the layout's stitch budget.
+        const crop = await cropToSubject(generatedImageUrl!);
+        const side = motifBudget(patternLayout, w) / meshCount;
+        Object.assign(chartPayload, {
+          imageUrl: crop.url,
+          finishedWidthInches: crop.aspect >= 1 ? side : side * crop.aspect,
+          finishedHeightInches: crop.aspect >= 1 ? side / crop.aspect : side,
+          shape: "rectangle",
+          mode: "motif",
+          geometric: false,
+          inputType: "generated",
+        });
+      }
+      let charted = await callChartEngine(chartPayload);
+      if (isPattern) {
+        stage = "repeating the motif across the canvas";
+        const motifGrid = chartToCodeGrid(charted);
+        // The picture is cropped close, so the backdrop can be too thin for
+        // liftPicture; then the commonest edge colour is the backdrop.
+        const lifted = liftPicture(motifGrid, LAYER_SENTINEL, new Set([NOT_STITCHABLE])) ?? (() => {
+          const edge = new Map<string, number>();
+          const hh = motifGrid.length, ww = motifGrid[0]?.length ?? 0;
+          for (let x = 0; x < ww; x++) for (const y of [0, hh - 1]) edge.set(motifGrid[y][x], (edge.get(motifGrid[y][x]) ?? 0) + 1);
+          for (let y = 0; y < hh; y++) for (const x of [0, ww - 1]) edge.set(motifGrid[y][x], (edge.get(motifGrid[y][x]) ?? 0) + 1);
+          const bgc = [...edge.entries()].sort((p, q) => q[1] - p[1])[0]?.[0];
+          if (!bgc) return null;
+          return {
+            cells: motifGrid.map((r) => r.map((c) => (c === bgc ? LAYER_SENTINEL : c))),
+            base: motifGrid.map((r) => r.map(() => bgc)),
+            width: ww, height: hh, offset: { x: 0, y: 0 },
+          };
+        })();
+        if (!lifted) throw new Error("the motif couldn't be separated from its background");
+        const counts = new Map<string, number>();
+        for (const row of lifted.base) for (const c of row) counts.set(c, (counts.get(c) ?? 0) + 1);
+        const background = [...counts.entries()].sort((a, b) => b[1] - a[1])[0][0];
+        const motifCodes = [...new Set(lifted.cells.flat().filter((c) => c !== LAYER_SENTINEL))];
+        const byCode = new Map(charted.palette.map((p) => [p.id, p]));
+        const threads = trellisThreads(motifCodes, (c) => byCode.get(c)?.hex);
+        if (patternLayout === "trellis" && !threads.vine) {
+          // No green in the motif: take a leaf green and a lighter one from the brand.
+          const nearest = (hex: string) => {
+            const lab = hexToLab(hex);
+            let best = palette[0], bestD = Infinity;
+            for (const t of palette) { const d = ciede2000(lab, hexToLab(t.hex)); if (d < bestD) { bestD = d; best = t; } }
+            return best;
+          };
+          for (const [key, hex] of [["vine", "#3E6B3A"], ["leaf", "#7FA36A"]] as const) {
+            const t = nearest(hex);
+            byCode.set(t.code, byCode.get(t.code) ?? { id: t.code, name: t.name, family: t.family, hex: t.hex });
+            threads[key] = t.code;
+          }
+        }
+        const mask = shapeMask(canvasShape, w, h, canvasDims.width, canvasDims.height);
+        const grid = composePattern({
+          width: w, height: h, mask, notStitchable: NOT_STITCHABLE, background,
+          motif: lifted.cells, sentinel: LAYER_SENTINEL, layout: patternLayout,
+          vine: threads.vine, leaf: threads.leaf,
+        });
+        if (!byCode.has(NOT_STITCHABLE)) {
+          byCode.set(NOT_STITCHABLE, { id: NOT_STITCHABLE, name: "Not Stitchable", family: "Not Stitchable", hex: "#FFFFFF" });
+        }
+        charted = codeGridToChart(grid, (code) => byCode.get(code));
+      }
       stage = "adding lettering, border and motifs";
       // The picture becomes its own motif so it can be moved and resized
       // without picking up the background around it (lift-picture.ts).
       let data = charted;
       let motifsNow = placedMotifs.filter((m) => !m.instanceId.startsWith("picture-"));
-      {
+      if (isPattern) setPlacedMotifs(motifsNow);
+      else {
         const lifted = liftPicture(chartToCodeGrid(charted), LAYER_SENTINEL, new Set([NOT_STITCHABLE]));
         if (lifted) {
           const byCode = new Map(charted.palette.map((p) => [p.id, p]));
@@ -4347,6 +4434,7 @@ function Index() {
                                   </div>
                                 );
                               })()}
+                              {artStyle !== "pattern" && (
                               <div className="space-y-2">
                                 <Label htmlFor="design-style">Design style</Label>
                                 <Select value={styleId} onValueChange={setStyleId}>
@@ -4362,6 +4450,7 @@ function Index() {
                                   </SelectContent>
                                 </Select>
                               </div>
+                              )}
                               {ART_STYLES.length > 1 && (
                               <div className="space-y-2">
                                 <Label>Art style</Label>
@@ -4385,6 +4474,33 @@ function Index() {
                                   ))}
                                 </div>
                               </div>
+                              )}
+                              {artStyle === "pattern" && canvasShape !== "brick" && (
+                                <div className="space-y-2">
+                                  <Label>Pattern layout</Label>
+                                  <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Pattern layout">
+                                    {PATTERN_LAYOUTS.map((l) => (
+                                      <button
+                                        key={l.id}
+                                        type="button"
+                                        role="radio"
+                                        aria-checked={patternLayout === l.id}
+                                        onClick={() => setPatternLayout(l.id)}
+                                        className={`rounded-md border px-3 py-2 text-left transition-colors ${
+                                          patternLayout === l.id
+                                            ? "border-primary bg-primary/10 text-foreground"
+                                            : "border-border bg-card text-muted-foreground hover:bg-secondary"
+                                        }`}
+                                      >
+                                        <span className="block font-serif text-sm font-medium text-foreground">{l.label}</span>
+                                        <span className="mt-0.5 block text-[11px] leading-snug">{l.note}</span>
+                                      </button>
+                                    ))}
+                                  </div>
+                                  <p className="text-[11px] leading-snug text-muted-foreground">
+                                    Describe the motif, for example "a sprig of wisteria". The picture shows it once; when you chart it, it repeats across the whole canvas{patternLayout === "trellis" ? " inside a vine trellis" : ""}.
+                                  </p>
+                                </div>
                               )}
                               {canvasShape !== "brick" && (
                                 <>
