@@ -16,7 +16,8 @@
 // so this module stays a thin, palette-aware adapter.
 
 import type { ChartData, ChartPaletteEntry } from "@/components/StitchChart";
-import type { ThreadBrand, ThreadColor } from "@/data/threadPalettes";
+import { THREAD_PALETTES, type ThreadBrand, type ThreadColor } from "@/data/threadPalettes";
+import { ciede2000, hexToLab } from "./thread-match";
 import { supabase } from "@/integrations/supabase/client";
 import { applyLayersToChart } from "./chart-layer-compositor";
 import { type Layer, makeLayer } from "./layer-model";
@@ -74,10 +75,45 @@ function rowToRecord(row: MotifRow): MotifRecord | null {
 }
 
 /**
+ * Re-thread a motif charted in another brand: every thread is swapped for the
+ * nearest colour (CIEDE2000) in the brand being designed in. Only colours
+ * change; every stitch stays where it was charted. Codes that aren't threads
+ * of the motif's brand (the transparent-background marker) pass through.
+ */
+export function rethreadMotif(m: MotifRecord, brand: ThreadBrand): MotifRecord {
+  if (m.brand === brand) return m;
+  const from = THREAD_PALETTES[m.brand];
+  const to = THREAD_PALETTES[brand];
+  if (!from || !to?.length) return m;
+  const toLabs = to.map((t) => ({ code: t.code, lab: hexToLab(t.hex) }));
+  const map = new Map<string, string>();
+  const swap = (code: string): string => {
+    let out = map.get(code);
+    if (out === undefined) {
+      const src = from.find((t) => t.code === code);
+      if (!src) out = code;
+      else {
+        const lab = hexToLab(src.hex);
+        let best = toLabs[0], bestD = Infinity;
+        for (const t of toLabs) {
+          const d = ciede2000(lab, t.lab);
+          if (d < bestD) { bestD = d; best = t; }
+        }
+        out = best.code;
+      }
+      map.set(code, out);
+    }
+    return out;
+  };
+  return { ...m, brand, cells: m.cells.map((row) => row.map(swap)) };
+}
+
+/**
  * Fetch every motif visible to the caller (RLS decides which those are) and
  * partition into preloaded (user_id null) vs mine (owned by the caller).
- * Server-side filtered by brand: a mismatched-brand motif never reaches the
- * client, so `applyLayersToChart` can't hit an unknown thread code at runtime.
+ * Motifs charted in another thread brand are re-threaded to the nearest
+ * colours in `brand`, so every motif is available whatever brand the design
+ * uses, and applyLayersToChart never meets an unknown thread code.
  */
 export async function listMotifs(brand: ThreadBrand): Promise<{
   mine: MotifRecord[];
@@ -87,14 +123,19 @@ export async function listMotifs(brand: ThreadBrand): Promise<{
   const { data, error } = await supabase
     .from("motifs")
     .select("id, user_id, name, width, height, cells, brand, thumbnail_url, updated_at, category")
-    .eq("brand", brand)
     .order("updated_at", { ascending: false });
   if (error) return { mine: [], preloaded: [], error: error.message };
+  const rows = (data ?? []) as MotifRow[];
+  // Where a motif exists in this brand and another (the same artwork seeded
+  // twice), keep the one charted in this brand.
+  const native = new Set(rows.filter((r) => r.brand === brand && r.user_id === null).map((r) => r.name));
   const mine: MotifRecord[] = [];
   const preloaded: MotifRecord[] = [];
-  for (const row of (data ?? []) as MotifRow[]) {
-    const rec = rowToRecord(row);
-    if (!rec) continue;
+  for (const row of rows) {
+    if (row.user_id === null && row.brand !== brand && native.has(row.name)) continue;
+    const rec0 = rowToRecord(row);
+    if (!rec0) continue;
+    const rec = rethreadMotif(rec0, brand);
     if (rec.userId === null) preloaded.push(rec);
     else mine.push(rec);
   }
