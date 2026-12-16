@@ -5005,6 +5005,8 @@ function Index() {
                   !(
                     imageMode === "none" ||
                     !!generatedImageUrl ||
+                    // Brick artwork lives in brickSlots, not generatedImageUrl.
+                    (canvasShape === "brick" && Object.values(brickSlots).some((v) => !!v?.url)) ||
                     !!textValue.trim() ||
                     initials.slice(0, monogramCount).some((v) => v) ||
                     borderStyle !== "none"
