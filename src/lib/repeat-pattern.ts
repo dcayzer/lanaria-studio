@@ -10,12 +10,17 @@ export const PATTERN_LAYOUTS: { id: PatternLayout; label: string; note: string }
   { id: "trellis", label: "Diamond trellis", note: "A vine trellis in diamonds across the canvas, with the motif inside each diamond." },
 ];
 
-/** How many stitches square to chart the motif at, for a canvas `w` stitches wide. */
+/** How many stitches the motif's longer side is charted at, for a canvas `w`
+ *  stitches wide. Pattern motifs are small and simple, like sampler motifs
+ *  (Delaney, 15 Dec 2026): about 12-16 stitches, more repeats rather than
+ *  bigger ones. */
+export const MIN_MOTIF = 12;
+export const MAX_MOTIF = 18;
 export function motifBudget(layout: PatternLayout, w: number): number {
-  // Half-drop: about four repeats across. Trellis: three diamonds across, and a
-  // motif fits inside a diamond when its width plus height is under the step.
-  const s = layout === "trellis" ? Math.floor((w / 3 - 6) / 2) : Math.floor(w / 4 / 1.35);
-  return Math.max(10, s);
+  // Half-drop: about four and a half repeats across. Trellis: about three
+  // diamonds across, leaving room inside each for the leafy vine.
+  const s = layout === "trellis" ? Math.floor((w / 3 - 10) / 1.8) : Math.floor(w / 4.5 / 1.35);
+  return Math.max(MIN_MOTIF, Math.min(MAX_MOTIF, s));
 }
 
 type Grid = string[][];
@@ -83,28 +88,44 @@ export function composePattern(o: PatternOptions): Grid {
     return out;
   }
 
-  // Diamond trellis: lines along both diagonals every P stitches, placed so a
-  // diamond is centred on the canvas; a motif fits inside when w + h < P.
-  let P = mw + mh + 6;
+  // Diamond trellis: a leafy vine along both diagonals every P stitches,
+  // placed so a diamond is centred on the canvas. The vine wanders a stitch
+  // either side of the true line and carries leaves on alternating sides, so
+  // it reads as a growing vine rather than a ruled line. A motif fits inside
+  // a diamond when its width plus height, plus room for the leaves, is under P.
+  let P = mw + mh + 10;
   if (P % 2) P++;
   const a = mod(cx + cy - P / 2, P), b = mod(cx - cy - P / 2, P);
   const vine = o.vine ?? o.background, leaf = o.leaf ?? vine;
-  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-    if (!open(x, y)) continue;
-    const onA = mod(x + y - a, P) === 0, onB = mod(x - y - b, P) === 0;
-    if (onA || onB) out[y][x] = vine;
-  }
-  // Leaves off the vine every few stitches, alternating sides, for the
-  // embroidered-vine look: a two-stitch leaf, never on a crossing.
-  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-    const onA = mod(x + y - a, P) === 0, onB = mod(x - y - b, P) === 0;
-    if (onA === onB) continue;
-    // Along either diagonal, x steps by one each stitch.
-    if (mod(x, 4) !== 2) continue;
-    const side = mod(Math.floor(x / 4), 2) ? 1 : -1;
-    for (const [lx, ly] of [[x + side, y], [x + side, y + (onA ? side : -side)]]) {
-      if (lx < 0 || lx >= W || ly < 0 || ly >= H || !open(lx, ly) || out[ly][lx] !== o.background) continue;
-      out[ly][lx] = leaf;
+  const put = (x: number, y: number, c: string, over = false) => {
+    if (x < 0 || y < 0 || x >= W || y >= H || !open(x, y)) return;
+    if (!over && out[y][x] !== o.background) return;
+    out[y][x] = c;
+  };
+  // A gentle wave of one stitch, period 12, different for each strand.
+  const wave = (t: number, k: number) => Math.round(Math.sin(((t + 5 * k) / 12) * 2 * Math.PI));
+  // Strands of slope -1 (x + y = a + kP) and slope +1 (x - y = b + kP).
+  for (const slope of [-1, 1] as const) {
+    const base = slope < 0 ? a : b;
+    for (let k = -Math.ceil((W + H) / P) - 1; k <= Math.ceil((W + H) / P) + 1; k++) {
+      const c = base + k * P;
+      let prev: [number, number] | null = null;
+      for (let y = -2; y < H + 2; y++) {
+        const x = (slope < 0 ? c - y : c + y) + wave(y, k);
+        put(x, y, vine, true);
+        // Keep the vine joined where the wave steps sideways.
+        if (prev && Math.abs(prev[0] - x) > 1) put((prev[0] + x) >> 1, y, vine, true);
+        prev = [x, y];
+        // A leaf every third stitch, alternating sides: two pale stitches
+        // with a darker tip, pointing away from the vine.
+        const step = y + 3 * k;
+        if (mod(step, 3) !== 0) continue;
+        const side = mod(Math.floor(step / 3), 2) ? 1 : -1;
+        put(x + side, y, leaf);
+        put(x + 2 * side, y, leaf);
+        put(x + 2 * side, y - slope * side, leaf);
+        put(x + 3 * side, y - slope * side, vine);
+      }
     }
   }
   // A motif in the middle of every diamond.
@@ -138,8 +159,11 @@ export function trellisThreads(codes: string[], hexOf: (code: string) => string 
     return { c, h, sat: max ? (max - min) / max : 0, light: (r + g + b) / 3 };
   }).filter((x): x is NonNullable<typeof x> => !!x);
   const greens = info.filter((i) => i.h >= 70 && i.h <= 170 && i.sat > 0.18).sort((p, q) => p.light - q.light);
-  if (!greens.length) return {};
-  return { vine: greens[0].c, leaf: (greens[1] ?? greens[0]).c };
+  // The vine needs to read against the background: only a properly dark
+  // green from the motif will do; a pale one is kept for the leaves.
+  const dark = greens.find((g) => g.light < 105);
+  const pale = [...greens].reverse().find((g) => g !== dark);
+  return { vine: dark?.c, leaf: (pale ?? dark)?.c };
 }
 
 /** Crop a generated picture to its subject (everything that differs from the

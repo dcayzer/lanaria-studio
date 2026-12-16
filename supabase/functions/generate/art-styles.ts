@@ -27,7 +27,7 @@ export const ART_STYLES: Record<string, string> = {
     "Painted as a richly detailed traditional European watercolour and gouache illustration, like an antique Victorian Christmas card or a plate from an old storybook: layered painterly brushwork, realistic texture and form, soft natural light and shading in many tones, abundant fine hand-painted detail, no heavy outlines, elegant, luxurious and timeless. Plain white background.",
   // Pattern: one small motif that the app repeats across the canvas.
   pattern:
-    "Drawn as one single small stylised motif, like one flower spray from a traditional cross-stitch sampler or a classic chintz: compact and self-contained, nearly symmetrical, flat colour in a few distinct shades, clean simple outlines, no fine detail, shown once only and centred with generous empty space all round. Plain white background.",
+    "Drawn as one tiny, very simple stylised motif for a cross-stitch sampler, like a single little flower or sprig from a traditional sampler, simple enough to be stitched in about fourteen stitches: a few bold chunky shapes only, each a solid flat colour, three or four strong distinct colours, thick simple stem, no thin lines, no fine detail, no shading, nearly symmetrical, shown once only and centred with generous empty space all round. Plain white background.",
   realistic:
     "Realistic painterly rendering: lifelike proportions, natural colours and convincing light and form, painted with a limited palette so each area reads as a few clear tones.",
 };

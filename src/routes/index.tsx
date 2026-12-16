@@ -3095,8 +3095,8 @@ function Index() {
         const motifCodes = [...new Set(lifted.cells.flat().filter((c) => c !== LAYER_SENTINEL))];
         const byCode = new Map(charted.palette.map((p) => [p.id, p]));
         const threads = trellisThreads(motifCodes, (c) => byCode.get(c)?.hex);
-        if (patternLayout === "trellis" && !threads.vine) {
-          // No green in the motif: take a leaf green and a lighter one from the brand.
+        if (patternLayout === "trellis" && (!threads.vine || !threads.leaf)) {
+          // No dark (or no pale) green in the motif: take them from the brand.
           const nearest = (hex: string) => {
             const lab = hexToLab(hex);
             let best = palette[0], bestD = Infinity;
@@ -3104,6 +3104,7 @@ function Index() {
             return best;
           };
           for (const [key, hex] of [["vine", "#3E6B3A"], ["leaf", "#7FA36A"]] as const) {
+            if (threads[key]) continue;
             const t = nearest(hex);
             byCode.set(t.code, byCode.get(t.code) ?? { id: t.code, name: t.name, family: t.family, hex: t.hex });
             threads[key] = t.code;
