@@ -251,6 +251,7 @@ export function StitchChart({
   onMotifReorder,
   onMotifFlatten,
   onMotifRotate,
+  renderLetteringSettings,
   onMotifResize,
   onMotifToggleBackground,
   onAddMotifFromLibrary,
@@ -318,6 +319,9 @@ export function StitchChart({
   onMotifReorder?: (id: string, direction: "forward" | "backward") => void;
   onMotifFlatten?: (id: string) => void;
   onMotifRotate?: (id: string) => void;
+  /** Text settings (wording, position, rotation, alignment, wrapping) for a
+   *  lettering item, shown in its own section of the Motifs panel. */
+  renderLetteringSettings?: (id: string) => React.ReactNode;
   onMotifResize?: (id: string, scale: number) => void;
   onMotifToggleBackground?: (id: string) => void;
 
@@ -2423,15 +2427,30 @@ export function StitchChart({
       .filter((pm) => pm.id !== exceptId)
       .map((pm) => ({ x: pm.offset.x, y: pm.offset.y, w: pm.width * pm.scale, h: pm.height * pm.scale }));
 
+  // What a finger on the chart picks up. Thin lettering and spindly claws
+  // are hard to land on exactly, so: the selected item can be dragged from
+  // anywhere in its box; then a stitch of any item (topmost first); then the
+  // smallest item whose box (with a stitch to spare) holds the finger.
   const motifAtCell = (x: number, y: number): PlacedMotifView | null => {
     if (!placedMotifs) return null;
+    const inBox = (pm: PlacedMotifView, pad: number) =>
+      x >= pm.offset.x - pad && y >= pm.offset.y - pad &&
+      x < pm.offset.x + pm.width * pm.scale + pad && y < pm.offset.y + pm.height * pm.scale + pad;
+    const selected = selectedMotifId ? placedMotifs.find((m) => m.id === selectedMotifId) : undefined;
+    if (selected && inBox(selected, 1)) return selected;
     for (let i = placedMotifs.length - 1; i >= 0; i--) {
       const pm = placedMotifs[i];
       const asLayer = { ...pm, kind: "motif" } as unknown as LayerModelLayer;
       const cell = cellAtPoint(asLayer, x, y);
       if (cell !== null && cell !== motifSentinel) return pm;
     }
-    return null;
+    let best: PlacedMotifView | null = null, area = Infinity;
+    for (let i = placedMotifs.length - 1; i >= 0; i--) {
+      const pm = placedMotifs[i];
+      const a = pm.width * pm.scale * pm.height * pm.scale;
+      if (inBox(pm, 1) && a < area) { best = pm; area = a; }
+    }
+    return best;
   };
 
   // ── Pointer handlers ───────────────────────────────────────────────────────
@@ -4943,8 +4962,14 @@ export function StitchChart({
               <p className="text-xs text-muted-foreground">
                 Tap a motif, lettering or monogram on the chart to select it, then drag to move. Use Size to make it bigger or smaller.
               </p>
+              {[
+                { title: "Text", items: [...placedMotifs].reverse().filter((pm) => pm.lettering || pm.id.startsWith("text-")) },
+                { title: "Motifs", items: [...placedMotifs].reverse().filter((pm) => !(pm.lettering || pm.id.startsWith("text-"))) },
+              ].filter((g) => g.items.length > 0).map((group) => (
+              <div key={group.title} className="space-y-1">
+              <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">{group.title}</p>
               <ul className="space-y-1">
-                {[...placedMotifs].reverse().map((pm) => {
+                {group.items.map((pm) => {
                   const isSel = selectedMotifId === pm.id;
                   return (
                     <li
@@ -5069,10 +5094,17 @@ export function StitchChart({
                           )}
                         </div>
                       </div>
+                      {pm.lettering && renderLetteringSettings && (
+                        <div className="mt-2 border-t border-border/60 pt-2" onClick={(e) => e.stopPropagation()}>
+                          {renderLetteringSettings(pm.id)}
+                        </div>
+                      )}
                     </li>
                   );
                 })}
               </ul>
+              </div>
+              ))}
               <p className="text-[11px] italic text-muted-foreground">
                 A placed motif always draws on top of painting. Flatten it to bake it into the chart
                 permanently and paint over it.

@@ -58,6 +58,7 @@ export function editsUnderLettering(
   layers: readonly Layer[],
   sentinel: string,
   letteringIds: readonly string[],
+  skip?: ReadonlySet<number>,
 ): ChartData {
   if (edited.width !== lastComposite.width || edited.height !== lastComposite.height) return base;
   const before = chartToCodeGrid(lastComposite);
@@ -73,6 +74,7 @@ export function editsUnderLettering(
             const X = l.offset.x + c * l.scale + dx, Y = l.offset.y + r * l.scale + dy;
             if (Y < 0 || X < 0 || Y >= after.length || X >= after[0].length) continue;
             if (before[Y][X] === after[Y][X]) continue;
+            if (skip?.has(Y * after[0].length + X)) continue;
             grid ??= chartToCodeGrid(base);
             grid[Y][X] = after[Y][X];
           }
@@ -118,4 +120,56 @@ export function letteringCopiedElsewhere(
     if (mine.size > 0 && appeared * 2 >= mine.size) out.push(l.id);
   }
   return out;
+}
+
+// Every stitch of one lettering colour changed to the same new colour (a
+// colour swap in the key, a fill, or a change made to a selection): that is
+// the lettering being recoloured. The lettering's own colour is changed, so
+// the new colour moves with it, instead of the change going underneath it
+// and staying behind when the lettering is moved.
+export function letteringRecolours(
+  lastComposite: ChartData,
+  edited: ChartData,
+  layers: readonly Layer[],
+  sentinel: string,
+  letteringIds: readonly string[],
+): { swaps: Map<string, Map<string, string>>; cells: Set<number> } {
+  const swaps = new Map<string, Map<string, string>>();
+  const cells = new Set<number>();
+  if (edited.width !== lastComposite.width || edited.height !== lastComposite.height) return { swaps, cells };
+  const before = chartToCodeGrid(lastComposite);
+  const after = chartToCodeGrid(edited);
+  const w = after[0]?.length ?? 0, h = after.length;
+  for (const l of layers) {
+    if (!letteringIds.includes(l.id)) continue;
+    // colour -> { new colours seen, stitch indices }
+    const seen = new Map<string, { to: Set<string>; idx: number[] }>();
+    for (let r = 0; r < l.height; r++)
+      for (let c = 0; c < l.width; c++) {
+        const v = l.cells[r][c];
+        if (v === sentinel) continue;
+        for (let dy = 0; dy < l.scale; dy++)
+          for (let dx = 0; dx < l.scale; dx++) {
+            const X = l.offset.x + c * l.scale + dx, Y = l.offset.y + r * l.scale + dy;
+            if (Y < 0 || X < 0 || Y >= h || X >= w) continue;
+            // Only stitches this lettering actually showed (not ones hidden
+            // under something drawn above it).
+            if (before[Y][X] !== v) continue;
+            let e = seen.get(v);
+            if (!e) seen.set(v, (e = { to: new Set(), idx: [] }));
+            e.to.add(after[Y][X]);
+            e.idx.push(Y * w + X);
+          }
+      }
+    const m = new Map<string, string>();
+    for (const [from, e] of seen) {
+      if (e.to.size !== 1) continue;
+      const to = [...e.to][0];
+      if (to === from || to === sentinel) continue;
+      m.set(from, to);
+      for (const i of e.idx) cells.add(i);
+    }
+    if (m.size) swaps.set(l.id, m);
+  }
+  return { swaps, cells };
 }

@@ -109,7 +109,8 @@ import { drawBrickComposition, type BrickSlotImages } from "@/lib/brick-compose"
 import { chartToCodeGrid, codeGridToChart } from "@/lib/chart-layer-compositor";
 import { applyBackgroundFill, backgroundFillFromChart, type FillSpec } from "@/lib/chart-data";
 import { liftPicture } from "@/lib/lift-picture";
-import { bakeEditedLettering, editsUnderLettering, letteringCopiedElsewhere } from "@/lib/bake-lettering";
+import { fillUnderLayers, hiddenMask } from "@/lib/fill-under-layers";
+import { bakeEditedLettering, editsUnderLettering, letteringRecolours, letteringCopiedElsewhere } from "@/lib/bake-lettering";
 import { useAuth } from "@/lib/auth-context";
 import { buildChartPdf } from "@/lib/chart-pdf";
 import { buildAlignmentTest, buildPrintFile, defaultCalibration, driftWithoutCorrection, type PrintCalibration } from "@/lib/print-file";
@@ -1635,6 +1636,10 @@ function Index() {
   // Live preview data URL — recomputed whenever any design input changes,
   // including canvas size / mesh, image crop rect, and tuning.
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  // The floating preview: small, or large (tapped, or while placing lettering).
+  const [previewBig, setPreviewBig] = useState<boolean | null>(null);
+  useEffect(() => { setPreviewBig(null); }, [openStep]);
+  const previewLarge = previewBig ?? openStep === "text-lettering";
   const [isBuildingPreview, setIsBuildingPreview] = useState(false);
   const previewDepKey = JSON.stringify({
     generatedImageUrl,
@@ -1644,6 +1649,17 @@ function Index() {
     textFontId,
     textColor,
     textPos,
+    // Every lettering setting the preview draws with, so it moves and
+    // changes as they are adjusted.
+    textAlign,
+    textWrapEnabled,
+    textBoxWidthFrac,
+    textRotation,
+    textLetterSpacing,
+    textFit,
+    textShadowColor,
+    monogramRotation,
+    monogramShadowColor,
     initials,
     initialColors,
     monogramCount,
@@ -2339,7 +2355,43 @@ function Index() {
         if (baked.ids.includes("mono")) { bakedLetteringRef.current.mono = true; setInitials(["", "", ""]); }
       }
       const live = ["text", "mono"].filter((id) => !copied.includes(id));
-      result.base = editsUnderLettering(result.base, lastComposite, edited, layers, LAYER_SENTINEL, live);
+      // Lettering recoloured on the chart takes the new colour itself.
+      const rec = letteringRecolours(lastComposite, edited, layers, LAYER_SENTINEL, live);
+      // Lettering colours are kept as the thread's hex; the chart uses codes.
+      const swapHex = (m: Map<string, string> | undefined, hex: string | null): string | null => {
+        if (!m || !hex) return null;
+        const from = palette.find((t) => t.hex.toLowerCase() === hex.toLowerCase())?.code;
+        const to = from ? m.get(from) : undefined;
+        if (!to) return null;
+        return palette.find((t) => t.code === to)?.hex ?? edited.palette.find((p) => p.id === to)?.hex ?? null;
+      };
+      const t = rec.swaps.get("text");
+      const tc = swapHex(t, textColor), ts = swapHex(t, textShadowColor);
+      if (tc) setTextColor(tc);
+      if (ts) setTextShadowColor(ts);
+      const mo = rec.swaps.get("mono");
+      if (mo) {
+        const next = initialColors.map((c) => swapHex(mo, c) ?? c);
+        if (next.some((c, i) => c !== initialColors[i])) setInitialColors(next);
+        const ms = swapHex(mo, monogramShadowColor);
+        if (ms) setMonogramShadowColor(ms);
+      }
+      result.base = editsUnderLettering(result.base, lastComposite, edited, layers, LAYER_SENTINEL, live, rec.cells);
+    }
+    // Fills and recolours carry on under the motifs and lettering, so moving
+    // one never leaves its outline behind in the old background colour.
+    if (edited.width === base.width && edited.height === base.height) {
+      const nb = chartToCodeGrid(result.base);
+      const carried = fillUnderLayers(
+        chartToCodeGrid(base), nb, chartToCodeGrid(lastComposite), chartToCodeGrid(edited),
+        hiddenMask(layers, base.width, base.height, LAYER_SENTINEL),
+      );
+      if (carried !== nb) {
+        const byCode = new Map<string, ChartPaletteEntry>();
+        for (const p of result.base.palette) byCode.set(p.id, p);
+        for (const p of edited.palette) if (!byCode.has(p.id)) byCode.set(p.id, p);
+        result.base = { ...codeGridToChart(carried, (code) => byCode.get(code)!), stitchLayer: result.base.stitchLayer, backgroundFill: result.base.backgroundFill, lines: result.base.lines, symbolChoices: result.base.symbolChoices };
+      }
     }
     let nextMotifs = motifs;
     if (result.layerEdits.size > 0) {
@@ -2548,6 +2600,98 @@ function Index() {
     setChartData(next);
   }
 
+  // The lettering's own settings, in the chart's Motifs panel: the same
+  // choices as the design page's Text & Lettering step, applied live.
+  function renderLetteringSettings(id: string): React.ReactNode {
+    const layer = (lastLayersRef.current ?? []).find((l) => l.id === id);
+    const gw = chartData?.width ?? 0, gh = chartData?.height ?? 0;
+    if (!layer || !gw || !gh) return null;
+    const lw = layer.width * layer.scale, lh = layer.height * layer.scale;
+    const pos = { x: (layer.offset.x + lw / 2) / gw, y: (layer.offset.y + lh / 2) / gh };
+    const placeAt = (fx: number, fy: number) =>
+      setLetterPlace((p) => ({
+        ...p,
+        [id]: { ...p[id as "text" | "mono"], offset: { x: Math.round(fx * gw - lw / 2), y: Math.round(fy * gh - lh / 2) } },
+      }));
+    const rotation = id === "text" ? textRotation : monogramRotation;
+    const setRotation = id === "text" ? setTextRotation : setMonogramRotation;
+    const chip = (on: boolean) =>
+      `rounded border px-2.5 py-1 text-[11px] ${on ? "border-primary bg-primary/10 font-medium" : "border-border bg-background"}`;
+    return (
+      <div className="space-y-3 text-xs">
+        {id === "text" && (
+          <div className="space-y-1">
+            <Label htmlFor="chart-text-input" className="text-[11px]">Wording</Label>
+            <Input id="chart-text-input" value={textValue} onChange={(e) => setTextValue(e.target.value)} className="h-8 text-xs" />
+          </div>
+        )}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-medium">Position on canvas</span>
+            <button type="button" className={chip(false)} onClick={() => placeAt(0.5, 0.5)}>Centre</button>
+          </div>
+          {([["Left ↔ Right", "x"], ["Top ↕ Bottom", "y"]] as const).map(([label, k]) => (
+            <div key={k} className="flex items-center gap-3">
+              <span className="w-24 shrink-0 text-[11px] text-muted-foreground">{label}</span>
+              <Slider
+                value={[Math.round(pos[k] * 100)]}
+                min={0}
+                max={100}
+                step={1}
+                onValueChange={([v]) => (k === "x" ? placeAt(v / 100, pos.y) : placeAt(pos.x, v / 100))}
+                aria-label={`Lettering ${label}`}
+              />
+              <span className="w-9 shrink-0 text-right tabular-nums text-[11px]">{Math.round(pos[k] * 100)}%</span>
+            </div>
+          ))}
+        </div>
+        <div className="space-y-1">
+          <span className="text-[11px] font-medium">Rotation</span>
+          <div className="flex flex-wrap gap-1">
+            {([0, 90, 180, 270] as const).map((q) => (
+              <button key={q} type="button" className={chip(rotation === q)} onClick={() => setRotation(q)}>{q}°</button>
+            ))}
+          </div>
+        </div>
+        {id === "text" && (
+          <>
+            <div className="space-y-1">
+              <span className="text-[11px] font-medium">Alignment</span>
+              <div className="flex flex-wrap gap-1">
+                {(["left", "center", "right"] as const).map((a) => (
+                  <button key={a} type="button" className={chip(textAlign === a)} onClick={() => setTextAlign(a)}>
+                    {a === "center" ? "Centre" : a === "left" ? "Left" : "Right"}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <label className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-medium">Wrap text in a box</span>
+              <Checkbox checked={textWrapEnabled} onCheckedChange={(c) => setTextWrapEnabled(!!c)} aria-label="Wrap text in a box" />
+            </label>
+            {textWrapEnabled && (
+              <div className="flex items-center gap-3">
+                <span className="w-24 shrink-0 text-[11px] text-muted-foreground">Width</span>
+                <Slider
+                  value={[Math.round(textBoxWidthFrac * 100)]}
+                  min={10}
+                  max={95}
+                  step={1}
+                  onValueChange={([v]) => setTextBoxWidthFrac(v / 100)}
+                  aria-label="Text box width"
+                />
+                <span className="w-9 shrink-0 text-right tabular-nums text-[11px]">{Math.round(textBoxWidthFrac * 100)}%</span>
+              </div>
+            )}
+          </>
+        )}
+        <label className="flex items-center justify-between gap-2">
+          <span className="text-[11px] font-medium">Let lettering overlap the border</span>
+          <Checkbox checked={lettersOverBorder} onCheckedChange={(c) => setLettersOverBorder(!!c)} aria-label="Let lettering overlap the border" />
+        </label>
+      </div>
+    );
+  }
   function movePlacedMotif(instanceId: string, offset: { x: number; y: number }) {
     if (instanceId === "text" || instanceId === "mono") {
       setLetterPlace((p) => ({ ...p, [instanceId]: { ...p[instanceId], offset } }));
@@ -2740,6 +2884,35 @@ function Index() {
       motifsAlreadyDrawnRef.current = true;
       setPlacedMotifs(state.motifs);
     }
+  }
+
+  /** A fill or recolour that reaches under motifs or lettering (the inside
+   *  of an O, the ground under a motif) is folded in straight away, so the
+   *  whole area changes at once. Undo still returns to the chart before it. */
+  function carryFillNow(edited: ChartData): boolean {
+    const base = chartBaseRef.current, lc = lastCompositeRef.current, layers = lastLayersRef.current, shown = chartDataRef.current;
+    if (!base || !lc || !layers || !shown) return false;
+    if (edited.width !== base.width || edited.height !== base.height || lc.width !== base.width) return false;
+    const w = base.width;
+    const hid = hiddenMask(layers, w, base.height, LAYER_SENTINEL);
+    const ob = chartToCodeGrid(base), before = chartToCodeGrid(lc), after = chartToCodeGrid(edited);
+    const nb = ob.map((r, y) => r.map((v, x) => (hid[y * w + x] || before[y][x] === after[y][x] ? v : after[y][x])));
+    if (fillUnderLayers(ob, nb, before, after, hid) === nb) return false;
+    layerStatesRef.current.set(shown, { base, composite: lc, layers, motifs: placedMotifs });
+    chartDataRef.current = edited;
+    const folded = foldManualEdits(placedMotifs);
+    chartBaseRef.current = folded.base;
+    const next = recomposeChart(folded.base, true, folded.motifs);
+    lastCompositeRef.current = next;
+    rememberLayers(next, folded.motifs);
+    // The editor already added the chart before the fill to its Undo list.
+    undoableChartRef.current = "replace";
+    if (folded.motifs !== placedMotifs) {
+      motifsAlreadyDrawnRef.current = true;
+      setPlacedMotifs(folded.motifs);
+    }
+    setChartData(next);
+    return true;
   }
 
   function handleTileFillApply(region: number[] | "all", scale: number, from?: NonNullable<typeof chartBaseRef.current>, motifArg?: MotifRecord) {
@@ -3358,15 +3531,21 @@ function Index() {
               </Button>
             </div>
 
-            {/* Sticky live design preview — visible throughout the design steps */}
+            {/* Sticky live design preview — visible throughout the design steps.
+                Larger while lettering is being placed, so its position, size
+                and wrapping can be seen as they change; tap to enlarge. */}
             <div className="mx-auto mt-6 max-w-3xl sticky top-2 z-20">
               <div className="rounded-md border border-border bg-card/95 backdrop-blur p-3 shadow-sm">
-                <div className="flex items-center gap-3">
-                  <div
-                    className="overflow-hidden rounded border border-border bg-secondary/40 shrink-0"
+                <div className={`flex gap-3 ${previewLarge ? "flex-col items-center" : "items-center"}`}>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewBig(!previewLarge)}
+                    aria-label={previewLarge ? "Make the preview smaller" : "Make the preview bigger"}
+                    className="overflow-hidden rounded border border-border bg-secondary/40 shrink-0 p-0"
                     style={{
-                      width: 88,
+                      width: previewLarge ? "min(100%, 300px)" : 88,
                       aspectRatio: `${canvasAspect}`,
+                      maxHeight: previewLarge ? "38vh" : undefined,
                     }}
                   >
                     {previewUrl ? (
@@ -3380,13 +3559,13 @@ function Index() {
                         {isBuildingPreview ? "…" : "Preview"}
                       </div>
                     )}
-                  </div>
-                  <div className="flex-1 min-w-0">
+                  </button>
+                  <div className={previewLarge ? "w-full text-center" : "flex-1 min-w-0"}>
                     <p className="text-[11px] uppercase tracking-[0.18em] text-muted-foreground">
                       Live design preview
                     </p>
                     <p className="text-xs italic text-muted-foreground truncate">
-                      Updates as you edit. This is exactly what becomes the chart.
+                      {previewLarge ? "Tap the preview to make it smaller." : "Updates as you edit. Tap to enlarge."}
                     </p>
                   </div>
                 </div>
@@ -5271,6 +5450,7 @@ function Index() {
                   onChange={(c) => {
                     if (chartModeRef.current === "select" || chartModeRef.current === "lasso") pickedSinceFoldRef.current = true;
                     restoreLayers(c);
+                    if (carryFillNow(c)) return;
                     setChartData(c);
                   }}
                   canvasShape={canvasShape}
@@ -5333,6 +5513,7 @@ function Index() {
                   onMotifReorder={reorderPlacedMotif}
                   onMotifFlatten={flattenPlacedMotif}
                   onMotifRotate={rotatePlacedMotif}
+                  renderLetteringSettings={renderLetteringSettings}
                   onMotifResize={resizePlacedMotif}
                   onMotifToggleBackground={toggleMotifBackground}
 
