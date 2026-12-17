@@ -1,5 +1,6 @@
 import { fitShapes, removeSlivers } from "./shape-fit.ts";
 import { geometricClean } from "./geometric-clean.ts";
+import { FAIR_USE_MESSAGE, withinFairUse } from "./fair-use.ts";
 import { exactRepeats } from "./geometric-repeat.ts";
 // Quantize an input image into a cross-stitch / needlepoint chart using a
 // real thread palette. Returns palette, symbol map, usage counts, sections
@@ -361,6 +362,12 @@ function centreDividerLines(
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
+  }
+  if (!(await withinFairUse(req))) {
+    return new Response(JSON.stringify({ error: FAIR_USE_MESSAGE, code: "chartlimit" }), {
+      status: 429,
+      headers: { ...corsHeaders, "Content-Type": "application/json" },
+    });
   }
   // Diagnostics only: clear any values left over from a previous request that
   // shared this warm isolate. Never affects charting.

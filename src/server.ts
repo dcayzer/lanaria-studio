@@ -43,7 +43,7 @@ async function normalizeCatastrophicSsrResponse(response: Response): Promise<Res
 async function chart(request: Request, env: unknown): Promise<Response> {
   const cors = {
     "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Headers": "content-type",
+    "Access-Control-Allow-Headers": "authorization, apikey, content-type",
     "Access-Control-Allow-Methods": "POST, OPTIONS",
   };
   if (request.method === "OPTIONS") return new Response(null, { headers: cors });
@@ -53,6 +53,7 @@ async function chart(request: Request, env: unknown): Promise<Response> {
   const str = (k: string) => (typeof e[k] === "string" ? (e[k] as string) : undefined);
   return runChart(request, {
     SUPABASE_URL: import.meta.env.VITE_SUPABASE_URL as string | undefined,
+    SUPABASE_ANON_KEY: import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined,
     CLOUDFLARE_ACCOUNT_ID: str("CLOUDFLARE_ACCOUNT_ID"),
     CLOUDFLARE_API_TOKEN: str("CLOUDFLARE_API_TOKEN"),
   });

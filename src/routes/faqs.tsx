@@ -31,12 +31,16 @@ const FAQS = [
     a: "Close, but not perfect. Some colours are matched from photographs of the thread, and every screen shows colour slightly differently, so a shade can look a little lighter, darker or warmer than the real skein. Before buying thread for a whole project, check your colours against real skeins or the manufacturer's shade card.",
   },
   {
-    q: "How do I choose the canvas size?",
-    a: "Set your finished width and height in Step 07 (Canvas Specification). We calculate the stitch grid for you based on your chosen mesh count.",
+    q: "What's included in each plan?",
+    a: "Free: 5 AI pictures to try Lanaria, available for 7 days, and up to 2 saved designs made from your own picture or a blank canvas. Stitcher, £4.99 a month: 30 AI pictures a month, which is roughly 6 to 10 finished designs, as most designs take a few tries to get just right. Studio, £9.99 a month: 80 AI pictures a month, roughly 16 to 26 designs. Both paid plans include unlimited charting of your own pictures and every design tool. Every chart can use up to 60 colours. Pay annually and get two months free.",
   },
   {
-    q: "Can I upload my own border?",
-    a: "Yes. In Step 05 choose Custom Upload to add an SVG that will be re-coloured to match your chosen border colour.",
+    q: "What happens to AI pictures I don't use?",
+    a: "Unused AI pictures carry over to the next month, up to one extra month's worth. If you need more, extra packs of 20 for £3.99 or 60 for £7.99 never expire.",
+  },
+  {
+    q: "How do I choose the canvas size?",
+    a: "Set your finished width and height in Step 07 (Canvas Specification). We calculate the stitch grid for you based on your chosen mesh count.",
   },
   {
     q: "What happens after I place my order?",

@@ -2582,6 +2582,28 @@ function diagonalRun(grid, W, H, x, y, c) {
   return best;
 }
 
+// ../../supabase/functions/chart/fair-use.ts
+var FAIR_USE_MESSAGE = "You've reached today's charting limit. It resets at midnight. If you need more, please contact us.";
+async function withinFairUse(req) {
+  const url = Deno.env.get("SUPABASE_URL");
+  const key = Deno.env.get("SUPABASE_ANON_KEY");
+  const auth = req.headers.get("Authorization") ?? "";
+  const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+  if (!url || !key || !token || token === key) return true;
+  try {
+    const res = await fetch(`${url}/rest/v1/rpc/reserve_chart`, {
+      method: "POST",
+      headers: { apikey: key, Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: "{}"
+    });
+    if (!res.ok) return true;
+    const out = await res.json();
+    return out?.ok !== false;
+  } catch {
+    return true;
+  }
+}
+
 // ../../supabase/functions/chart/shape-rules.ts
 function components(g, W, H) {
   const seen = new Uint8Array(W * H), out = [];
@@ -10295,6 +10317,157 @@ function tidyStrayPairs(grid, gridW, gridH, gap, usage, protectedCells) {
   return changed;
 }
 
+// ../../supabase/functions/chart/shade-tidy.ts
+var MAX_SHADE_GAP2 = 25;
+var MAX_ISLAND = 4;
+var MAX_LIGHT_FLECK_GAP = 38;
+var ROUNDS = 3;
+var FEATURE_CONTRAST = 40;
+function lab2(hex) {
+  const [r, g, b] = [1, 3, 5].map((i) => {
+    const v = parseInt(hex.slice(i, i + 2), 16) / 255;
+    return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  });
+  const f = (t) => t > 8856e-6 ? Math.cbrt(t) : 7.787 * t + 16 / 116;
+  const x = f((0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.95047);
+  const y = f(0.2126 * r + 0.7152 * g + 0.0722 * b);
+  const z = f((0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.08883);
+  return [116 * y - 16, 500 * (x - y), 200 * (y - z)];
+}
+function tidyShading(grid, W, H, palette, usage, protectedCells) {
+  const labs = palette.map((p) => lab2(p.hex));
+  const gapCache = /* @__PURE__ */ new Map();
+  const gap = (a, b) => {
+    const k = a * 65536 + b;
+    let v = gapCache.get(k);
+    if (v === void 0) {
+      v = Math.hypot(...labs[a].map((x, c) => x - labs[b][c]));
+      gapCache.set(k, v);
+    }
+    return v;
+  };
+  const move = (i, to) => {
+    const from = grid[i];
+    grid[i] = to;
+    usage[String(from)] = Math.max(0, (usage[String(from)] ?? 0) - 1);
+    usage[String(to)] = (usage[String(to)] ?? 0) + 1;
+  };
+  const N = W * H;
+  let islands = 0, edges = 0;
+  for (let round2 = 0; round2 < ROUNDS; round2++) {
+    let changed = 0;
+    const seen = new Uint8Array(N);
+    const region = [];
+    for (let s = 0; s < N; s++) {
+      if (seen[s]) continue;
+      const id = grid[s];
+      region.length = 0;
+      const stack = [s];
+      seen[s] = 1;
+      let big = false;
+      while (stack.length) {
+        const i = stack.pop();
+        region.push(i);
+        if (region.length > MAX_ISLAND) big = true;
+        const y = i / W | 0, x = i - y * W;
+        const nbs = [x > 0 ? i - 1 : -1, x < W - 1 ? i + 1 : -1, y > 0 ? i - W : -1, y < H - 1 ? i + W : -1];
+        for (const n of nbs) if (n >= 0 && !seen[n] && grid[n] === id) {
+          seen[n] = 1;
+          stack.push(n);
+        }
+      }
+      if (big) continue;
+      if (protectedCells && region.some((i) => protectedCells.has(i))) continue;
+      const tally = /* @__PURE__ */ new Map();
+      for (const i of region) {
+        const y = i / W | 0, x = i - y * W;
+        const nbs = [x > 0 ? i - 1 : -1, x < W - 1 ? i + 1 : -1, y > 0 ? i - W : -1, y < H - 1 ? i + W : -1];
+        for (const n of nbs) {
+          if (n < 0) continue;
+          const c = grid[n];
+          if (c !== id) tally.set(c, (tally.get(c) ?? 0) + 1);
+        }
+      }
+      let best = -1, bestN = 0;
+      for (const [c, n] of tally) if (n > bestN || n === bestN && best >= 0 && gap(id, c) < gap(id, best)) {
+        best = c;
+        bestN = n;
+      }
+      if (best < 0) continue;
+      if (onThinLine(grid, W, H, region, id)) continue;
+      let featureEdge = false;
+      for (const c of tally.keys()) if (c !== best && gap(best, c) > FEATURE_CONTRAST && gap(id, c) < gap(best, c)) featureEdge = true;
+      if (featureEdge) continue;
+      const d = gap(id, best);
+      const lighter = labs[id][0] >= labs[best][0] - 3;
+      if (d > (lighter ? MAX_LIGHT_FLECK_GAP : MAX_SHADE_GAP2)) continue;
+      for (const i of region) move(i, best);
+      islands++;
+      changed++;
+    }
+    const snap = grid.slice();
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const i = y * W + x;
+        if (protectedCells?.has(i)) continue;
+        const own = snap[i];
+        let same = 0;
+        const tally = /* @__PURE__ */ new Map();
+        const nbs = [x > 0 ? i - 1 : -1, x < W - 1 ? i + 1 : -1, y > 0 ? i - W : -1, y < H - 1 ? i + W : -1];
+        for (const n of nbs) {
+          if (n < 0) continue;
+          const c = snap[n];
+          if (c === own) same++;
+          else tally.set(c, (tally.get(c) ?? 0) + 1);
+        }
+        if (same > 1) continue;
+        let best = -1, bestN = 0;
+        for (const [c, n] of tally) if (n > bestN) {
+          best = c;
+          bestN = n;
+        }
+        if (best < 0 || bestN < 3 || gap(own, best) > MAX_SHADE_GAP2) continue;
+        let featureEdge = false;
+        for (const c of tally.keys()) if (c !== best && gap(best, c) > FEATURE_CONTRAST && gap(own, c) < gap(best, c)) featureEdge = true;
+        if (featureEdge) continue;
+        if (grid[i] !== own) continue;
+        if (same === 0 && onThinLine(snap, W, H, [i], own)) continue;
+        move(i, best);
+        edges++;
+        changed++;
+      }
+    }
+    if (!changed) break;
+  }
+  return { islands, edges };
+}
+var MIN_LINE = 4;
+function onThinLine(grid, W, H, region, id) {
+  const seen = new Set(region);
+  const stack = [...region];
+  let count = 0;
+  while (stack.length && count <= 40) {
+    const i = stack.pop();
+    count++;
+    const y = i / W | 0, x = i - y * W;
+    let own = 0;
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      if (!dx && !dy) continue;
+      const nx = x + dx, ny = y + dy;
+      if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+      const n = ny * W + nx;
+      if (grid[n] !== id) continue;
+      own++;
+      if (!seen.has(n)) {
+        seen.add(n);
+        stack.push(n);
+      }
+    }
+    if (own > 2) return false;
+  }
+  return seen.size >= MIN_LINE;
+}
+
 // ../../supabase/functions/chart/lettering.ts
 var CONTRAST = 40;
 var MIN_CAP = 4;
@@ -10456,8 +10629,8 @@ function redrawSmallLettering(pixels, w2, h2, grid, gridW, gridH, palette, usage
 
 // ../../supabase/functions/chart/rare-shades.ts
 var MAX_RARE_STITCHES = 20;
-var MAX_SHADE_GAP2 = 14;
-function lab2(hex) {
+var MAX_SHADE_GAP3 = 14;
+function lab3(hex) {
   const [r, g, b] = [1, 3, 5].map((i) => {
     const v = parseInt(hex.slice(i, i + 2), 16) / 255;
     return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
@@ -10471,13 +10644,13 @@ function lab2(hex) {
 function foldRareShades(grid, palette, usage) {
   const counts = /* @__PURE__ */ new Map();
   for (const c of grid) counts.set(c, (counts.get(c) ?? 0) + 1);
-  const labs = palette.map((p) => lab2(p.hex));
+  const labs = palette.map((p) => lab3(p.hex));
   const white = (i) => labs[i][0] > 90 && Math.hypot(labs[i][1], labs[i][2]) < 8;
   const folded = [];
   for (const [colour] of [...counts].sort((a, b) => a[1] - b[1])) {
     const n = counts.get(colour);
     if (n === 0 || n > MAX_RARE_STITCHES || white(colour)) continue;
-    let best = -1, bestGap = MAX_SHADE_GAP2;
+    let best = -1, bestGap = MAX_SHADE_GAP3;
     for (const [other, m] of counts) {
       if (other === colour || m < n || white(other)) continue;
       const gap = Math.hypot(...labs[colour].map((v, k) => v - labs[other][k]));
@@ -11143,10 +11316,10 @@ function reserveNeutralTones(samples, alreadyUsed) {
   const bands = /* @__PURE__ */ new Map();
   for (let i = 0; i < samples.length; i++) {
     if (alreadyUsed.has(i)) continue;
-    const lab4 = rgbToLabLocal(samples[i][0], samples[i][1], samples[i][2]);
-    const chroma = Math.sqrt(lab4[1] * lab4[1] + lab4[2] * lab4[2]);
+    const lab5 = rgbToLabLocal(samples[i][0], samples[i][1], samples[i][2]);
+    const chroma = Math.sqrt(lab5[1] * lab5[1] + lab5[2] * lab5[2]);
     if (chroma > NEUTRAL_MAX_CHROMA) continue;
-    const band = Math.floor(lab4[0] / NEUTRAL_BAND_L);
+    const band = Math.floor(lab5[0] / NEUTRAL_BAND_L);
     let e = bands.get(band);
     if (!e) {
       e = { idx: [], r: 0, g: 0, b: 0 };
@@ -11721,7 +11894,7 @@ async function findEyePoints(imageDataUri) {
     clearTimeout(timer);
   }
 }
-function lab3(r, g, b) {
+function lab4(r, g, b) {
   const f = (v) => {
     v /= 255;
     return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
@@ -11739,11 +11912,11 @@ var EYE_STEP = 8;
 var GOOD_MATCH = 15;
 function placeEyes(points, src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy, palette, usage, excludeIds, addThread) {
   const pxPerCell = srcW / rw;
-  const L = (i) => lab3(src[i * 3], src[i * 3 + 1], src[i * 3 + 2])[0];
+  const L = (i) => lab4(src[i * 3], src[i * 3 + 1], src[i * 3 + 2])[0];
   const placed = [];
   const palLab = () => palette.map((p) => {
     const [r, g, b] = hexRgb(p.hex);
-    return lab3(r, g, b);
+    return lab4(r, g, b);
   });
   for (const p of points) {
     const px = Math.round(p.x * (srcW - 1)), py = Math.round(p.y * (srcH - 1));
@@ -11784,7 +11957,7 @@ function placeEyes(points, src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy, 
     }
     const ex = sx / core.length, ey = sy / core.length;
     const pupil = [cr / core.length, cg / core.length, cb / core.length];
-    const pupilLab = lab3(...pupil);
+    const pupilLab = lab4(...pupil);
     const gx = Math.floor(ex * rw / srcW) + ox, gy = Math.floor(ey * rh / srcH) + oy;
     if (gx < 0 || gy < 0 || gx >= gridW || gy >= gridH) continue;
     const cell = gy * gridW + gx;
@@ -12807,6 +12980,752 @@ var APPLETONS_PALETTE = [
   { id: "997", n: "Lime 997", f: "Lime", hex: "#B4E15A" },
   { id: "998", n: "Charcoal 998", f: "Charcoal", hex: "#2F3136" }
 ];
+var SILK_IVORY_PALETTE = [
+  { id: "248", n: "Cashew", f: "Whites & Creams", hex: "#F2E6D0" },
+  { id: "002", n: "White", f: "Whites & Creams", hex: "#EBE6DF" },
+  { id: "001", n: "Natural", f: "Whites & Creams", hex: "#EAE4D5" },
+  { id: "209", n: "Stream", f: "Whites & Creams", hex: "#D3E1DC" },
+  { id: "006", n: "Lemon Ice", f: "Whites & Creams", hex: "#E8DDB9" },
+  { id: "249", n: "Pecan", f: "Whites & Creams", hex: "#EADAC3" },
+  { id: "034", n: "Candlelight", f: "Whites & Creams", hex: "#E7DBBF" },
+  { id: "111", n: "Pink Lemonade", f: "Whites & Creams", hex: "#E5D9D6" },
+  { id: "237", n: "Mint Julep", f: "Whites & Creams", hex: "#C5DED7" },
+  { id: "106", n: "Blue Yonder", f: "Whites & Creams", hex: "#D2D9DC" },
+  { id: "157", n: "Phlox", f: "Whites & Creams", hex: "#DCD5DF" },
+  { id: "159", n: "Beryl", f: "Whites & Creams", hex: "#CDDAD9" },
+  { id: "123", n: "Crab", f: "Whites & Creams", hex: "#E8D2C6" },
+  { id: "171", n: "Whipped Cream", f: "Whites & Creams", hex: "#DED5C0" },
+  { id: "223", n: "Posie", f: "Whites & Creams", hex: "#DDD2D5" },
+  { id: "222", n: "Glacier", f: "Whites & Creams", hex: "#D4D2D0" },
+  { id: "033", n: "Taffy", f: "Greys & Blacks", hex: "#E3C7C9" },
+  { id: "221", n: "Petal", f: "Greys & Blacks", hex: "#D5CAC8" },
+  { id: "100", n: "Amethyst", f: "Greys & Blacks", hex: "#CFCAD1" },
+  { id: "238", n: "Duck Egg", f: "Greys & Blacks", hex: "#B0D1D5" },
+  { id: "205", n: "Dolphin", f: "Greys & Blacks", hex: "#CDCABE" },
+  { id: "113", n: "Pail Gray", f: "Greys & Blacks", hex: "#CEC9C6" },
+  { id: "032", n: "True Blue", f: "Greys & Blacks", hex: "#B9CADE" },
+  { id: "217", n: "Pewter", f: "Greys & Blacks", hex: "#CBC7CA" },
+  { id: "127", n: "Moon River", f: "Greys & Blacks", hex: "#BFC8C5" },
+  { id: "224", n: "Pearl", f: "Greys & Blacks", hex: "#CDC4BF" },
+  { id: "200", n: "Chambray", f: "Greys & Blacks", hex: "#B7C8D4" },
+  { id: "058", n: "Oyster", f: "Greys & Blacks", hex: "#C4C3BF" },
+  { id: "005", n: "Blue Moon", f: "Greys & Blacks", hex: "#B7B9AF" },
+  { id: "035", n: "Slate Blue", f: "Greys & Blacks", hex: "#AFB8BA" },
+  { id: "139", n: "Thistle", f: "Greys & Blacks", hex: "#AEB4BC" },
+  { id: "207", n: "Elephant", f: "Greys & Blacks", hex: "#98928E" },
+  { id: "130", n: "Moon Indigo", f: "Greys & Blacks", hex: "#8B949A" },
+  { id: "218", n: "Smoky Quartz", f: "Greys & Blacks", hex: "#8E8E93" },
+  { id: "103", n: "Grey Flannel", f: "Greys & Blacks", hex: "#8E8B8D" },
+  { id: "208", n: "Seal", f: "Greys & Blacks", hex: "#888A85" },
+  { id: "018", n: "Pearl Gray", f: "Greys & Blacks", hex: "#858097" },
+  { id: "135", n: "Boxwood", f: "Greys & Blacks", hex: "#5C7469" },
+  { id: "057", n: "Lava", f: "Greys & Blacks", hex: "#6C696F" },
+  { id: "128", n: "Moonglow", f: "Greys & Blacks", hex: "#576972" },
+  { id: "062", n: "Spinach", f: "Greys & Blacks", hex: "#495A4C" },
+  { id: "232", n: "Chutney", f: "Greys & Blacks", hex: "#343C2B" },
+  { id: "012", n: "Black", f: "Greys & Blacks", hex: "#313035" },
+  { id: "031", n: "Midnight", f: "Greys & Blacks", hex: "#292B3E" },
+  { id: "219", n: "Onyx", f: "Greys & Blacks", hex: "#272629" },
+  { id: "046", n: "Holly", f: "Greys & Blacks", hex: "#0D2427" },
+  { id: "040", n: "Caviar", f: "Greys & Blacks", hex: "#1A1A1C" },
+  { id: "220", n: "Straw", f: "Tans & Beiges", hex: "#E7D4A8" },
+  { id: "081", n: "Sawdust", f: "Tans & Beiges", hex: "#DFD2AE" },
+  { id: "039", n: "Butter Rum", f: "Tans & Beiges", hex: "#E4CFAF" },
+  { id: "007", n: "Sand", f: "Tans & Beiges", hex: "#DCD0BC" },
+  { id: "099", n: "Cucumber", f: "Tans & Beiges", hex: "#D4CFBE" },
+  { id: "172", n: "French Vanilla", f: "Tans & Beiges", hex: "#E1CB98" },
+  { id: "190", n: "Porcelain", f: "Tans & Beiges", hex: "#DEC8B2" },
+  { id: "079", n: "Cameo", f: "Tans & Beiges", hex: "#E2C6AB" },
+  { id: "004", n: "Peach", f: "Tans & Beiges", hex: "#E2C4B9" },
+  { id: "131", n: "Cafe Au Lait", f: "Tans & Beiges", hex: "#DAC4AC" },
+  { id: "133", n: "Mushroom", f: "Tans & Beiges", hex: "#CFC4A6" },
+  { id: "250", n: "Walnut", f: "Tans & Beiges", hex: "#B6A492" },
+  { id: "008", n: "Taupe", f: "Tans & Beiges", hex: "#AF997A" },
+  { id: "143", n: "Toadstool", f: "Tans & Beiges", hex: "#AA9A70" },
+  { id: "225", n: "Oats", f: "Tans & Beiges", hex: "#AF8D65" },
+  { id: "134", n: "Portabella", f: "Browns", hex: "#9E8856" },
+  { id: "095", n: "Papaya", f: "Browns", hex: "#C2726C" },
+  { id: "089", n: "Latte", f: "Browns", hex: "#B17954" },
+  { id: "085", n: "Mocha", f: "Browns", hex: "#908373" },
+  { id: "206", n: "Mouse", f: "Browns", hex: "#927B6D" },
+  { id: "174", n: "Shiitake", f: "Browns", hex: "#817055" },
+  { id: "144", n: "Truffle", f: "Browns", hex: "#786043" },
+  { id: "026", n: "Mudstone", f: "Browns", hex: "#6C4F41" },
+  { id: "177", n: "Raisin", f: "Browns", hex: "#743C38" },
+  { id: "105", n: "Coffee Bean", f: "Browns", hex: "#5E3727" },
+  { id: "016", n: "Chocolate", f: "Browns", hex: "#5C3023" },
+  { id: "112", n: "Espresso", f: "Browns", hex: "#26130E" },
+  { id: "124", n: "Shrimp", f: "Reds", hex: "#DF716C" },
+  { id: "125", n: "Salmon", f: "Reds", hex: "#E85153" },
+  { id: "096", n: "Mango", f: "Reds", hex: "#D56161" },
+  { id: "234", n: "Mimosa", f: "Reds", hex: "#F23E1D" },
+  { id: "091", n: "Big Orange", f: "Reds", hex: "#EB441D" },
+  { id: "149", n: "Azalea", f: "Reds", hex: "#D94D5F" },
+  { id: "136", n: "Bittersweet", f: "Reds", hex: "#EA321D" },
+  { id: "050", n: "Watermelon", f: "Reds", hex: "#EA2C43" },
+  { id: "126", n: "Lobster", f: "Reds", hex: "#E73433" },
+  { id: "179", n: "Tomato Soup", f: "Reds", hex: "#E13D29" },
+  { id: "146", n: "Guava", f: "Reds", hex: "#C6574C" },
+  { id: "148", n: "Begonia", f: "Reds", hex: "#DC375D" },
+  { id: "027", n: "Adobe", f: "Reds", hex: "#B2605C" },
+  { id: "180", n: "Salsa", f: "Reds", hex: "#D63E29" },
+  { id: "037", n: "Rhubarb", f: "Reds", hex: "#CF4442" },
+  { id: "150", n: "Peony", f: "Reds", hex: "#D3384A" },
+  { id: "093", n: "Red Hot", f: "Reds", hex: "#D63338" },
+  { id: "181", n: "Cherry Tomato", f: "Reds", hex: "#D62C23" },
+  { id: "097", n: "Pomegranate", f: "Reds", hex: "#D03038" },
+  { id: "063", n: "Paprika", f: "Reds", hex: "#AD4D2E" },
+  { id: "199", n: "Tamale", f: "Reds", hex: "#CA2923" },
+  { id: "068", n: "Cayenne", f: "Reds", hex: "#C22F23" },
+  { id: "059", n: "Cinnamon", f: "Reds", hex: "#9E5037" },
+  { id: "178", n: "Kidney Bean", f: "Reds", hex: "#A04B45" },
+  { id: "011", n: "Really Red", f: "Reds", hex: "#BD2126" },
+  { id: "163", n: "Irish Rose", f: "Reds", hex: "#9F3C5D" },
+  { id: "023", n: "Raspberry", f: "Reds", hex: "#A12B4F" },
+  { id: "132", n: "Claret", f: "Reds", hex: "#A41F25" },
+  { id: "176", n: "Chili", f: "Reds", hex: "#90342A" },
+  { id: "043", n: "Bordeaux", f: "Reds", hex: "#9A1F2A" },
+  { id: "164", n: "Ramblin' Rose", f: "Reds", hex: "#81304A" },
+  { id: "014", n: "Burgundy", f: "Reds", hex: "#8A2627" },
+  { id: "120", n: "Black Cherry", f: "Reds", hex: "#86223C" },
+  { id: "173", n: "Cabernet", f: "Reds", hex: "#722931" },
+  { id: "044", n: "Merlot", f: "Reds", hex: "#5A262E" },
+  { id: "019", n: "Eggplant", f: "Reds", hex: "#48203B" },
+  { id: "104", n: "Bologna", f: "Pinks", hex: "#F0C1B7" },
+  { id: "071", n: "Bubble Gum", f: "Pinks", hex: "#FBB5C6" },
+  { id: "147", n: "Carnation", f: "Pinks", hex: "#DD919C" },
+  { id: "161", n: "Lida Rose", f: "Pinks", hex: "#BE7084" },
+  { id: "073", n: "Pink Cow", f: "Pinks", hex: "#E14E9B" },
+  { id: "184", n: "Pink Lady", f: "Pinks", hex: "#D35B95" },
+  { id: "072", n: "Cotton Candy", f: "Pinks", hex: "#D25A7F" },
+  { id: "185", n: "Cosmopolitan", f: "Pinks", hex: "#CA538A" },
+  { id: "119", n: "Grenadine", f: "Pinks", hex: "#CF4A8E" },
+  { id: "162", n: "Rosie O'Grady", f: "Pinks", hex: "#B6617C" },
+  { id: "160", n: "Rose Marie", f: "Pinks", hex: "#B95E6C" },
+  { id: "080", n: "Bisque", f: "Oranges", hex: "#F9BD9B" },
+  { id: "215", n: "Clementine", f: "Oranges", hex: "#EBA94D" },
+  { id: "233", n: "Bellini", f: "Oranges", hex: "#ECA27E" },
+  { id: "138", n: "Apricot", f: "Oranges", hex: "#F09F14" },
+  { id: "202", n: "Tiger", f: "Oranges", hex: "#E89416" },
+  { id: "226", n: "Whole Wheat", f: "Oranges", hex: "#C89B63" },
+  { id: "227", n: "Bran Flakes", f: "Oranges", hex: "#C3945C" },
+  { id: "216", n: "Marmalade", f: "Oranges", hex: "#E56318" },
+  { id: "048", n: "Cantaloupe", f: "Oranges", hex: "#E36032" },
+  { id: "047", n: "Tangerine", f: "Oranges", hex: "#DB662E" },
+  { id: "021", n: "Terra Cotta", f: "Oranges", hex: "#BC6C46" },
+  { id: "203", n: "Giraffe", f: "Oranges", hex: "#C46920" },
+  { id: "175", n: "Nutmeg", f: "Oranges", hex: "#BB6E21" },
+  { id: "082", n: "Pumpkin", f: "Oranges", hex: "#DD5322" },
+  { id: "122", n: "Clay", f: "Oranges", hex: "#B16443" },
+  { id: "235", n: "Acorn Squash", f: "Oranges", hex: "#BD5324" },
+  { id: "204", n: "Gazelle", f: "Oranges", hex: "#AA5724" },
+  { id: "090", n: "Cappuccino", f: "Oranges", hex: "#9B5E38" },
+  { id: "228", n: "Rye", f: "Oranges", hex: "#9D512F" },
+  { id: "165", n: "Butter", f: "Yellows", hex: "#EDE4A4" },
+  { id: "030", n: "Daffodil", f: "Yellows", hex: "#EDE090" },
+  { id: "052", n: "Citron", f: "Yellows", hex: "#F3DD66" },
+  { id: "241", n: "Maize", f: "Yellows", hex: "#F5D75E" },
+  { id: "156", n: "Big Canary", f: "Yellows", hex: "#F3D811" },
+  { id: "115", n: "Marigold", f: "Yellows", hex: "#F5D233" },
+  { id: "213", n: "Banana", f: "Yellows", hex: "#EFCD64" },
+  { id: "121", n: "Saffron", f: "Yellows", hex: "#E0CC87" },
+  { id: "088", n: "Dandelion", f: "Yellows", hex: "#F0C642" },
+  { id: "166", n: "Scrambled Eggs", f: "Yellows", hex: "#DBC956" },
+  { id: "167", n: "Sagebrush", f: "Yellows", hex: "#CDC86C" },
+  { id: "041", n: "Mustard", f: "Yellows", hex: "#DBC042" },
+  { id: "214", n: "Quince", f: "Yellows", hex: "#EDB625" },
+  { id: "201", n: "Lion", f: "Yellows", hex: "#EBAF35" },
+  { id: "015", n: "Honey", f: "Yellows", hex: "#CAB781" },
+  { id: "212", n: "Toast", f: "Yellows", hex: "#E7AD4D" },
+  { id: "060", n: "Ginger", f: "Yellows", hex: "#DCAA5D" },
+  { id: "067", n: "Peanut Butter", f: "Yellows", hex: "#DD9D33" },
+  { id: "153", n: "Frog Legs", f: "Yellows", hex: "#BEA60B" },
+  { id: "064", n: "Curry", f: "Yellows", hex: "#D79A29" },
+  { id: "230", n: "Toad", f: "Yellows", hex: "#B79F3A" },
+  { id: "042", n: "Dijon", f: "Yellows", hex: "#AD9965" },
+  { id: "169", n: "Prickly Pear", f: "Yellows", hex: "#989042" },
+  { id: "154", n: "Mud Puddle", f: "Yellows", hex: "#B68305" },
+  { id: "155", n: "Apple Martini", f: "Greens", hex: "#DCE074" },
+  { id: "049", n: "Honeydew", f: "Greens", hex: "#D2DD87" },
+  { id: "158", n: "Pear", f: "Greens", hex: "#DAD7AC" },
+  { id: "003", n: "Celery", f: "Greens", hex: "#CED6BA" },
+  { id: "182", n: "Killarney", f: "Greens", hex: "#BAD6B3" },
+  { id: "094", n: "Margarita", f: "Greens", hex: "#B1D926" },
+  { id: "055", n: "Kiwi", f: "Greens", hex: "#AFD47B" },
+  { id: "189", n: "Clover", f: "Greens", hex: "#91D79A" },
+  { id: "087", n: "Kelly", f: "Greens", hex: "#49D573" },
+  { id: "168", n: "Tumbleweed", f: "Greens", hex: "#B2B462" },
+  { id: "061", n: "Split Pea", f: "Greens", hex: "#9EAD6A" },
+  { id: "145", n: "Grasshopper", f: "Greens", hex: "#81AD3C" },
+  { id: "229", n: "Putting Green", f: "Greens", hex: "#59B23A" },
+  { id: "084", n: "Asparagus", f: "Greens", hex: "#78A867" },
+  { id: "083", n: "Artichoke", f: "Greens", hex: "#80A26E" },
+  { id: "183", n: "Leprechaun", f: "Greens", hex: "#3BAD40" },
+  { id: "098", n: "Green Bean", f: "Greens", hex: "#6F9E64" },
+  { id: "045", n: "Willow", f: "Greens", hex: "#749682" },
+  { id: "056", n: "Lime", f: "Greens", hex: "#6A9050" },
+  { id: "038", n: "Eucalyptus", f: "Greens", hex: "#628E78" },
+  { id: "246", n: "Fairway", f: "Greens", hex: "#05972F" },
+  { id: "020", n: "Teal", f: "Greens", hex: "#578C75" },
+  { id: "170", n: "Mesquite", f: "Greens", hex: "#807E57" },
+  { id: "025", n: "Emerald", f: "Greens", hex: "#3B8442" },
+  { id: "231", n: "Relish", f: "Greens", hex: "#6D7836" },
+  { id: "086", n: "Shamrock", f: "Greens", hex: "#277C4A" },
+  { id: "029", n: "Guacamole", f: "Greens", hex: "#5D7128" },
+  { id: "009", n: "Zucchini", f: "Greens", hex: "#47743C" },
+  { id: "107", n: "Dill Pickle", f: "Greens", hex: "#596D3B" },
+  { id: "108", n: "Pesto", f: "Greens", hex: "#535739" },
+  { id: "051", n: "Broccoli", f: "Greens", hex: "#3F583E" },
+  { id: "013", n: "Ivy", f: "Greens", hex: "#1F523B" },
+  { id: "076", n: "Aquamarine", f: "Teals", hex: "#94DBDE" },
+  { id: "137", n: "Lagoon", f: "Teals", hex: "#59C9BC" },
+  { id: "022", n: "Turquoise", f: "Teals", hex: "#3DAFB0" },
+  { id: "210", n: "Lily Pad", f: "Teals", hex: "#4EA088" },
+  { id: "077", n: "Peacock", f: "Teals", hex: "#279BB1" },
+  { id: "054", n: "Bluegrass", f: "Teals", hex: "#508475" },
+  { id: "211", n: "Marsh", f: "Teals", hex: "#046B69" },
+  { id: "240", n: "Breeze", f: "Blues", hex: "#B1CBE2" },
+  { id: "066", n: "Hyacinth", f: "Blues", hex: "#B5C4DC" },
+  { id: "239", n: "Caribbean", f: "Blues", hex: "#30A5D2" },
+  { id: "017", n: "Blue Chip", f: "Blues", hex: "#579ABE" },
+  { id: "141", n: "Veronica", f: "Blues", hex: "#6883C4" },
+  { id: "065", n: "Iris", f: "Blues", hex: "#5D7ECA" },
+  { id: "243", n: "Clematis", f: "Blues", hex: "#7979B8" },
+  { id: "197", n: "Cadet Blue", f: "Blues", hex: "#527DBC" },
+  { id: "078", n: "Mallard", f: "Blues", hex: "#2085AC" },
+  { id: "102", n: "Cornflower", f: "Blues", hex: "#547AC5" },
+  { id: "070", n: "Delphinium", f: "Blues", hex: "#2F76D1" },
+  { id: "074", n: "Columbine", f: "Blues", hex: "#566EC4" },
+  { id: "140", n: "Periwinkle", f: "Blues", hex: "#5F7499" },
+  { id: "109", n: "Blue Denim", f: "Blues", hex: "#586D8D" },
+  { id: "142", n: "Hydrangea", f: "Blues", hex: "#4666B9" },
+  { id: "114", n: "Sacre Bleu", f: "Blues", hex: "#0566BB" },
+  { id: "198", n: "Ahoy!", f: "Blues", hex: "#2065B0" },
+  { id: "069", n: "Forget-me-not", f: "Blues", hex: "#185EC5" },
+  { id: "092", n: "Blue Streak", f: "Blues", hex: "#1459C7" },
+  { id: "245", n: "Blue Blazes", f: "Blues", hex: "#064FCA" },
+  { id: "036", n: "Admiral Blue", f: "Blues", hex: "#335795" },
+  { id: "075", n: "Pansy", f: "Blues", hex: "#2C47B4" },
+  { id: "129", n: "Moonlight Bay", f: "Blues", hex: "#355469" },
+  { id: "110", n: "Blueberry", f: "Blues", hex: "#354467" },
+  { id: "236", n: "Regatta", f: "Blues", hex: "#213670" },
+  { id: "244", n: "Morning Glory", f: "Blues", hex: "#262A7A" },
+  { id: "010", n: "Classic Navy", f: "Blues", hex: "#101F4B" },
+  { id: "191", n: "Orchid", f: "Purples", hex: "#D1C0D6" },
+  { id: "192", n: "Lilac", f: "Purples", hex: "#D6B1CD" },
+  { id: "186", n: "Sloe Gin Fizz", f: "Purples", hex: "#CB77C4" },
+  { id: "194", n: "Petunia", f: "Purples", hex: "#AD78C4" },
+  { id: "116", n: "Shrinking Violet", f: "Purples", hex: "#BD6FBD" },
+  { id: "028", n: "Wisteria", f: "Purples", hex: "#947CAE" },
+  { id: "193", n: "Crocus", f: "Purples", hex: "#B462BA" },
+  { id: "187", n: "Singapore Sling", f: "Purples", hex: "#B159B3" },
+  { id: "242", n: "Lavender", f: "Purples", hex: "#8C69B2" },
+  { id: "117", n: "Sugarplum", f: "Purples", hex: "#9F58BF" },
+  { id: "151", n: "Bacchus", f: "Purples", hex: "#5A50BB" },
+  { id: "188", n: "Sangria", f: "Purples", hex: "#9B2896" },
+  { id: "195", n: "Aster", f: "Purples", hex: "#84328F" },
+  { id: "053", n: "Plum", f: "Purples", hex: "#6D4766" },
+  { id: "247", n: "Elderberry", f: "Purples", hex: "#574978" },
+  { id: "118", n: "Purple Cow", f: "Purples", hex: "#50228F" },
+  { id: "196", n: "Dahlia", f: "Purples", hex: "#57257C" },
+  { id: "152", n: "Rex", f: "Purples", hex: "#2424A2" },
+  { id: "101", n: "Larkspur", f: "Purples", hex: "#0D2898" },
+  { id: "024", n: "Grape Jelly", f: "Purples", hex: "#2C2048" }
+];
+var PEPPER_POT_PALETTE = [
+  { id: "007", n: "Oatmeal", f: "Whites & Creams", hex: "#EBE6DC" },
+  { id: "066", n: "Coconut", f: "Whites & Creams", hex: "#E9E3D9" },
+  { id: "085", n: "Honeydew", f: "Whites & Creams", hex: "#E5E5BC" },
+  { id: "191", n: "Fresh", f: "Whites & Creams", hex: "#F2DED6" },
+  { id: "231", n: "Chiffon", f: "Whites & Creams", hex: "#F2DEBC" },
+  { id: "042", n: "Spritzer", f: "Whites & Creams", hex: "#E9DFD6" },
+  { id: "166", n: "Bliss", f: "Whites & Creams", hex: "#D2E3E3" },
+  { id: "140", n: "Almond", f: "Whites & Creams", hex: "#E8DFC5" },
+  { id: "194", n: "Tippy Toes", f: "Whites & Creams", hex: "#F4D9CF" },
+  { id: "232", n: "Lychee", f: "Whites & Creams", hex: "#E4DEC9" },
+  { id: "002", n: "Salt", f: "Whites & Creams", hex: "#E4DDD8" },
+  { id: "057", n: "Eggnog", f: "Whites & Creams", hex: "#E6DCD1" },
+  { id: "034", n: "Champagne", f: "Whites & Creams", hex: "#EDDACD" },
+  { id: "119", n: "Heather", f: "Whites & Creams", hex: "#DDDCDE" },
+  { id: "003", n: "Cream", f: "Whites & Creams", hex: "#E4DAD1" },
+  { id: "012", n: "Pearl", f: "Whites & Creams", hex: "#EBD8CE" },
+  { id: "110", n: "Ice Cube", f: "Whites & Creams", hex: "#D6DBDF" },
+  { id: "127", n: "Garlic", f: "Whites & Creams", hex: "#DBD9D4" },
+  { id: "184", n: "Impression", f: "Whites & Creams", hex: "#DCD7E1" },
+  { id: "106", n: "Curacao", f: "Whites & Creams", hex: "#CDDBDB" },
+  { id: "105", n: "Limoges", f: "Whites & Creams", hex: "#CDDAD3" },
+  { id: "190", n: "Fondant", f: "Whites & Creams", hex: "#E3D4CC" },
+  { id: "058", n: "Vanilla", f: "Whites & Creams", hex: "#E8D4BC" },
+  { id: "035", n: "Scallop", f: "Whites & Creams", hex: "#EAD2C4" },
+  { id: "174", n: "Seaglass", f: "Whites & Creams", hex: "#C7DAD8" },
+  { id: "165", n: "Crystal", f: "Whites & Creams", hex: "#CED4D3" },
+  { id: "228", n: "Parfait", f: "Whites & Creams", hex: "#DCCED0" },
+  { id: "136", n: "Illusion", f: "Greys & Blacks", hex: "#C3D0DB" },
+  { id: "151", n: "Iceberg", f: "Greys & Blacks", hex: "#BFD2C2" },
+  { id: "200", n: "Raindrop", f: "Greys & Blacks", hex: "#C7CECF" },
+  { id: "230", n: "Blizzard", f: "Greys & Blacks", hex: "#CCCCD2" },
+  { id: "004", n: "Oyster", f: "Greys & Blacks", hex: "#CFCCC5" },
+  { id: "214", n: "Lupine", f: "Greys & Blacks", hex: "#C9C6D6" },
+  { id: "257", n: "Hydrogen", f: "Greys & Blacks", hex: "#BEC7CF" },
+  { id: "008", n: "Tapioca", f: "Greys & Blacks", hex: "#BEBAB8" },
+  { id: "262", n: "Pewter", f: "Greys & Blacks", hex: "#BDBAB6" },
+  { id: "009", n: "Mushroom", f: "Greys & Blacks", hex: "#BFB9B3" },
+  { id: "267", n: "Parchment", f: "Greys & Blacks", hex: "#BEB3A6" },
+  { id: "137", n: "Celestial", f: "Greys & Blacks", hex: "#7B8D9D" },
+  { id: "269", n: "Bark", f: "Greys & Blacks", hex: "#8F8982" },
+  { id: "150", n: "Pesto", f: "Greys & Blacks", hex: "#798571" },
+  { id: "270", n: "Log", f: "Greys & Blacks", hex: "#807D7A" },
+  { id: "005", n: "Mink", f: "Greys & Blacks", hex: "#74757D" },
+  { id: "011", n: "Licorice", f: "Greys & Blacks", hex: "#706A75" },
+  { id: "234", n: "Seacrest", f: "Greys & Blacks", hex: "#516F6D" },
+  { id: "010", n: "Shiitake", f: "Greys & Blacks", hex: "#676870" },
+  { id: "064", n: "Espresso", f: "Greys & Blacks", hex: "#534946" },
+  { id: "208", n: "Broccoli", f: "Greys & Blacks", hex: "#474C44" },
+  { id: "092", n: "Vinegar", f: "Greys & Blacks", hex: "#344B47" },
+  { id: "065", n: "Beluga", f: "Greys & Blacks", hex: "#50424B" },
+  { id: "056", n: "Raisin", f: "Greys & Blacks", hex: "#433D43" },
+  { id: "006", n: "Caviar", f: "Greys & Blacks", hex: "#373642" },
+  { id: "145", n: "Navy", f: "Greys & Blacks", hex: "#252838" },
+  { id: "001", n: "Pepper", f: "Greys & Blacks", hex: "#1D181B" },
+  { id: "047", n: "Sesame", f: "Tans & Beiges", hex: "#ECD8AB" },
+  { id: "043", n: "Lemon Chiffon", f: "Tans & Beiges", hex: "#EBD19C" },
+  { id: "195", n: "Shell", f: "Tans & Beiges", hex: "#EFC9B8" },
+  { id: "030", n: "Nectar", f: "Tans & Beiges", hex: "#F1CA9D" },
+  { id: "221", n: "Pecan", f: "Tans & Beiges", hex: "#E4CCAE" },
+  { id: "048", n: "Nougat", f: "Tans & Beiges", hex: "#ECCB99" },
+  { id: "192", n: "Baked Alaska", f: "Tans & Beiges", hex: "#EFC8B0" },
+  { id: "193", n: "Powder Puff", f: "Tans & Beiges", hex: "#E7C6B9" },
+  { id: "220", n: "Grits", f: "Tans & Beiges", hex: "#D7CBBC" },
+  { id: "059", n: "Cafe Au Lait", f: "Tans & Beiges", hex: "#DAC7B0" },
+  { id: "067", n: "Praline", f: "Tans & Beiges", hex: "#D2C1AF" },
+  { id: "268", n: "Kindling", f: "Tans & Beiges", hex: "#AFA395" },
+  { id: "060", n: "Toasted Almond", f: "Tans & Beiges", hex: "#B58E69" },
+  { id: "254", n: "Porcupine", f: "Tans & Beiges", hex: "#9B8E7F" },
+  { id: "222", n: "Bran", f: "Tans & Beiges", hex: "#A28A6D" },
+  { id: "069", n: "Latte", f: "Browns", hex: "#B27E5A" },
+  { id: "223", n: "Nutella", f: "Browns", hex: "#835F45" },
+  { id: "070", n: "Java", f: "Browns", hex: "#6D4B39" },
+  { id: "063", n: "Cookie Chip", f: "Browns", hex: "#643B2B" },
+  { id: "055", n: "Root Beer", f: "Browns", hex: "#6C2B25" },
+  { id: "071", n: "Chocolate", f: "Browns", hex: "#54352B" },
+  { id: "134", n: "Quartz", f: "Reds", hex: "#D66B79" },
+  { id: "244", n: "Crumbly Pie", f: "Reds", hex: "#CD6E71" },
+  { id: "036", n: "Shrimp", f: "Reds", hex: "#D26B4C" },
+  { id: "242", n: "Sugar", f: "Reds", hex: "#CA6B76" },
+  { id: "161", n: "Melon", f: "Reds", hex: "#EE3C3A" },
+  { id: "251", n: "Front Porch", f: "Reds", hex: "#CD5F55" },
+  { id: "213", n: "Cider", f: "Reds", hex: "#EC3F18" },
+  { id: "249", n: "Mars", f: "Reds", hex: "#EF3622" },
+  { id: "126", n: "Paprika", f: "Reds", hex: "#EC302D" },
+  { id: "033", n: "Orange", f: "Reds", hex: "#EF2B1D" },
+  { id: "224", n: "Candy Apple", f: "Reds", hex: "#EB2C34" },
+  { id: "250", n: "Mercury", f: "Reds", hex: "#EA252F" },
+  { id: "252", n: "Patio", f: "Reds", hex: "#CD475A" },
+  { id: "198", n: "Masala", f: "Reds", hex: "#D5301B" },
+  { id: "172", n: "Nantucket Red", f: "Reds", hex: "#AB4D49" },
+  { id: "037", n: "Cocktail Sauce", f: "Reds", hex: "#C81D21" },
+  { id: "026", n: "Watermelon", f: "Reds", hex: "#CA0C35" },
+  { id: "017", n: "Chili", f: "Reds", hex: "#C51A1F" },
+  { id: "018", n: "Ketchup", f: "Reds", hex: "#C51920" },
+  { id: "027", n: "Beaujolais", f: "Reds", hex: "#BB294B" },
+  { id: "182", n: "Cinnamon", f: "Reds", hex: "#AD3929" },
+  { id: "016", n: "Tomato", f: "Reds", hex: "#BF151C" },
+  { id: "241", n: "Prima", f: "Reds", hex: "#AD2183" },
+  { id: "196", n: "Red Light", f: "Reds", hex: "#B7171C" },
+  { id: "239", n: "Arabesque", f: "Reds", hex: "#85356D" },
+  { id: "021", n: "Wine", f: "Reds", hex: "#90293E" },
+  { id: "199", n: "Cherry", f: "Reds", hex: "#962329" },
+  { id: "183", n: "Sriracha", f: "Reds", hex: "#971813" },
+  { id: "253", n: "Veranda", f: "Reds", hex: "#8A171E" },
+  { id: "028", n: "Zinfandel", f: "Reds", hex: "#6D334C" },
+  { id: "019", n: "Claret", f: "Reds", hex: "#831F25" },
+  { id: "020", n: "Beet", f: "Reds", hex: "#5A1C28" },
+  { id: "013", n: "Pink Lemonade", f: "Pinks", hex: "#ECD2D0" },
+  { id: "215", n: "Crocus", f: "Pinks", hex: "#EEC6D8" },
+  { id: "014", n: "Strawberry Frappe", f: "Pinks", hex: "#E7B3B7" },
+  { id: "272", n: "Tender Touch", f: "Pinks", hex: "#D9A5AE" },
+  { id: "216", n: "Allium", f: "Pinks", hex: "#CA7AAB" },
+  { id: "022", n: "Cotton Candy", f: "Pinks", hex: "#DD6986" },
+  { id: "015", n: "Peppermint", f: "Pinks", hex: "#E15976" },
+  { id: "243", n: "Tout Sweet", f: "Pinks", hex: "#F23F86" },
+  { id: "025", n: "Sorbet", f: "Pinks", hex: "#E44C97" },
+  { id: "135", n: "Sachet", f: "Pinks", hex: "#E5476B" },
+  { id: "238", n: "Plie", f: "Pinks", hex: "#CF5797" },
+  { id: "237", n: "Ballet", f: "Pinks", hex: "#C26388" },
+  { id: "023", n: "Bubblegum", f: "Pinks", hex: "#DA4585" },
+  { id: "024", n: "Raspberry", f: "Pinks", hex: "#D3419E" },
+  { id: "210", n: "Marmalade", f: "Oranges", hex: "#F6B15A" },
+  { id: "133", n: "Salmon", f: "Oranges", hex: "#F5A883" },
+  { id: "053", n: "Caramel", f: "Oranges", hex: "#EA912A" },
+  { id: "050", n: "Hazelnut", f: "Oranges", hex: "#DD942E" },
+  { id: "068", n: "Macaroon", f: "Oranges", hex: "#C59165" },
+  { id: "144", n: "Gold", f: "Oranges", hex: "#D1882A" },
+  { id: "032", n: "Clementine", f: "Oranges", hex: "#F06813" },
+  { id: "246", n: "Sunset", f: "Oranges", hex: "#EC6113" },
+  { id: "197", n: "Kumquat", f: "Oranges", hex: "#F24A0E" },
+  { id: "061", n: "Gingersnap", f: "Oranges", hex: "#C07129" },
+  { id: "245", n: "Sunrise", f: "Oranges", hex: "#E94D0B" },
+  { id: "248", n: "Cosmos", f: "Oranges", hex: "#E1551E" },
+  { id: "212", n: "Yam", f: "Oranges", hex: "#D44D18" },
+  { id: "051", n: "Chestnut", f: "Oranges", hex: "#A66B2C" },
+  { id: "054", n: "Gingerbread", f: "Oranges", hex: "#BD5B29" },
+  { id: "211", n: "Squash", f: "Oranges", hex: "#C05420" },
+  { id: "062", n: "Brown Sugar", f: "Oranges", hex: "#934C28" },
+  { id: "072", n: "Chardonnay", f: "Yellows", hex: "#F1E184" },
+  { id: "044", n: "Popcorn", f: "Yellows", hex: "#F7DF87" },
+  { id: "160", n: "Corn", f: "Yellows", hex: "#F7DD6A" },
+  { id: "229", n: "Dandelion", f: "Yellows", hex: "#EEDD90" },
+  { id: "038", n: "Mascarpone", f: "Yellows", hex: "#EDD7A0" },
+  { id: "093", n: "Tea", f: "Yellows", hex: "#E1DC93" },
+  { id: "081", n: "Margarita", f: "Yellows", hex: "#E0DB46" },
+  { id: "039", n: "Custard", f: "Yellows", hex: "#F1D458" },
+  { id: "029", n: "Apricot", f: "Yellows", hex: "#EDD08A" },
+  { id: "218", n: "Zest", f: "Yellows", hex: "#EFD11E" },
+  { id: "046", n: "Papaya", f: "Yellows", hex: "#FBCC35" },
+  { id: "045", n: "Banana", f: "Yellows", hex: "#F4CC63" },
+  { id: "073", n: "Key Lime", f: "Yellows", hex: "#DCD285" },
+  { id: "049", n: "Macadamia", f: "Yellows", hex: "#F5C74A" },
+  { id: "041", n: "Saffron", f: "Yellows", hex: "#FDC002" },
+  { id: "040", n: "Egg Yolk", f: "Yellows", hex: "#EFC15A" },
+  { id: "141", n: "Honey", f: "Yellows", hex: "#E9C065" },
+  { id: "219", n: "Citrus", f: "Yellows", hex: "#FBB808" },
+  { id: "217", n: "Souffle", f: "Yellows", hex: "#D5C27D" },
+  { id: "074", n: "Daiquiri", f: "Yellows", hex: "#CEC54A" },
+  { id: "142", n: "Cashew", f: "Yellows", hex: "#EDB95A" },
+  { id: "052", n: "Buttercream", f: "Yellows", hex: "#F5B649" },
+  { id: "209", n: "Shallots", f: "Yellows", hex: "#F6B54F" },
+  { id: "159", n: "Pineapple", f: "Yellows", hex: "#EEB219" },
+  { id: "031", n: "Tangerine", f: "Yellows", hex: "#F6A818" },
+  { id: "094", n: "Tarragon", f: "Yellows", hex: "#BEB453" },
+  { id: "143", n: "Dijon", f: "Yellows", hex: "#E1A243" },
+  { id: "080", n: "Limeade", f: "Greens", hex: "#D9DCA7" },
+  { id: "173", n: "Stratosphere", f: "Greens", hex: "#A6D6C2" },
+  { id: "082", n: "Scallions", f: "Greens", hex: "#C0D528" },
+  { id: "076", n: "Pistachio", f: "Greens", hex: "#BCCFAE" },
+  { id: "087", n: "Watercress", f: "Greens", hex: "#B3D29A" },
+  { id: "097", n: "Peridot", f: "Greens", hex: "#A7D478" },
+  { id: "077", n: "Artichoke", f: "Greens", hex: "#A0D0A2" },
+  { id: "075", n: "Cilantro", f: "Greens", hex: "#A0C24D" },
+  { id: "162", n: "Juniper Berry", f: "Greens", hex: "#96BBA4" },
+  { id: "226", n: "Fricess", f: "Greens", hex: "#9EB781" },
+  { id: "083", n: "Kiwi", f: "Greens", hex: "#93BA39" },
+  { id: "256", n: "Wedge", f: "Greens", hex: "#7FBD3D" },
+  { id: "146", n: "Celery Seed", f: "Greens", hex: "#A9AD7A" },
+  { id: "147", n: "Cardamom", f: "Greens", hex: "#A4AD73" },
+  { id: "098", n: "Tendril", f: "Greens", hex: "#66B358" },
+  { id: "084", n: "Jalapeno", f: "Greens", hex: "#66B42F" },
+  { id: "078", n: "Spearmint", f: "Greens", hex: "#51A985" },
+  { id: "152", n: "Pool", f: "Greens", hex: "#67A58F" },
+  { id: "148", n: "Basil", f: "Greens", hex: "#969A60" },
+  { id: "163", n: "Zucchini", f: "Greens", hex: "#749C83" },
+  { id: "086", n: "Mint", f: "Greens", hex: "#88985B" },
+  { id: "088", n: "Rosemary", f: "Greens", hex: "#3FA253" },
+  { id: "255", n: "Putter", f: "Greens", hex: "#569935" },
+  { id: "099", n: "Jellybean", f: "Greens", hex: "#1A9E30" },
+  { id: "205", n: "Wasabi", f: "Greens", hex: "#5C8441" },
+  { id: "100", n: "Gumdrop", f: "Greens", hex: "#148624" },
+  { id: "095", n: "Olive", f: "Greens", hex: "#737726" },
+  { id: "079", n: "Bayberry", f: "Greens", hex: "#2F8056" },
+  { id: "206", n: "Asparagus", f: "Greens", hex: "#527736" },
+  { id: "089", n: "Peas", f: "Greens", hex: "#267841" },
+  { id: "164", n: "Kale", f: "Greens", hex: "#447261" },
+  { id: "101", n: "Courgette", f: "Greens", hex: "#137539" },
+  { id: "149", n: "Spinach", f: "Greens", hex: "#4F652E" },
+  { id: "096", n: "Avocado", f: "Greens", hex: "#5A602A" },
+  { id: "207", n: "French Beans", f: "Greens", hex: "#276739" },
+  { id: "090", n: "Pickle", f: "Greens", hex: "#286047" },
+  { id: "091", n: "Ochre", f: "Greens", hex: "#0E4030" },
+  { id: "247", n: "Breeze", f: "Teals", hex: "#A9D1D4" },
+  { id: "175", n: "Spa", f: "Teals", hex: "#98CED6" },
+  { id: "259", n: "Tidal", f: "Teals", hex: "#9ACAD7" },
+  { id: "102", n: "Powerade", f: "Teals", hex: "#66CAD9" },
+  { id: "167", n: "Stillwater", f: "Teals", hex: "#95C0CD" },
+  { id: "271", n: "Cool Chill", f: "Teals", hex: "#70C4D5" },
+  { id: "153", n: "Mermaid", f: "Teals", hex: "#4ABEA6" },
+  { id: "103", n: "Jello", f: "Teals", hex: "#34B6D0" },
+  { id: "176", n: "Robin's Egg", f: "Teals", hex: "#46ADBC" },
+  { id: "168", n: "Fountain", f: "Teals", hex: "#52A3BF" },
+  { id: "177", n: "Scuba", f: "Teals", hex: "#559C8F" },
+  { id: "107", n: "Ceramic", f: "Teals", hex: "#349CB0" },
+  { id: "154", n: "Seaweed", f: "Teals", hex: "#169C8C" },
+  { id: "108", n: "Iron", f: "Teals", hex: "#4190A1" },
+  { id: "178", n: "Peacock", f: "Teals", hex: "#0C8293" },
+  { id: "109", n: "Steel", f: "Teals", hex: "#2E7786" },
+  { id: "258", n: "Wind", f: "Blues", hex: "#AAC5E0" },
+  { id: "111", n: "Porcelain", f: "Blues", hex: "#A9BFD9" },
+  { id: "128", n: "Cyan", f: "Blues", hex: "#3FA1D6" },
+  { id: "104", n: "Booberries", f: "Blues", hex: "#189ED3" },
+  { id: "201", n: "Drift", f: "Blues", hex: "#6B93B7" },
+  { id: "120", n: "Wisteria", f: "Blues", hex: "#8C8AB0" },
+  { id: "180", n: "Periwinkle", f: "Blues", hex: "#7287B1" },
+  { id: "138", n: "Provence", f: "Blues", hex: "#5F8BA9" },
+  { id: "202", n: "Harbor", f: "Blues", hex: "#4C88BF" },
+  { id: "260", n: "Squall", f: "Blues", hex: "#4483C8" },
+  { id: "169", n: "Aegean", f: "Blues", hex: "#4487AB" },
+  { id: "129", n: "Cloisonne", f: "Blues", hex: "#1385CB" },
+  { id: "112", n: "Water", f: "Blues", hex: "#5080B5" },
+  { id: "185", n: "Luxe", f: "Blues", hex: "#7279AA" },
+  { id: "204", n: "Commodore", f: "Blues", hex: "#467BB9" },
+  { id: "186", n: "Heron", f: "Blues", hex: "#7171A9" },
+  { id: "170", n: "Sapphire", f: "Blues", hex: "#3B78B5" },
+  { id: "121", n: "Grape", f: "Blues", hex: "#6F70A3" },
+  { id: "171", n: "Majorca", f: "Blues", hex: "#4276B3" },
+  { id: "233", n: "Phlox", f: "Blues", hex: "#6B6CAF" },
+  { id: "203", n: "Yacht Club", f: "Blues", hex: "#2D6BC5" },
+  { id: "158", n: "Enamel", f: "Blues", hex: "#156ACA" },
+  { id: "181", n: "Cornflower", f: "Blues", hex: "#4667B3" },
+  { id: "156", n: "Ultramarine", f: "Blues", hex: "#415CE1" },
+  { id: "155", n: "Paris", f: "Blues", hex: "#2664CC" },
+  { id: "227", n: "Oswego", f: "Blues", hex: "#3164C1" },
+  { id: "113", n: "Snorkel", f: "Blues", hex: "#3364B8" },
+  { id: "235", n: "Waltz", f: "Blues", hex: "#5061AF" },
+  { id: "114", n: "Cadet", f: "Blues", hex: "#3960AF" },
+  { id: "157", n: "Stormy", f: "Blues", hex: "#236199" },
+  { id: "139", n: "Denim", f: "Blues", hex: "#4E5E76" },
+  { id: "179", n: "Bluegrass", f: "Blues", hex: "#11638A" },
+  { id: "261", n: "Hurricane", f: "Blues", hex: "#2259AD" },
+  { id: "187", n: "Vibe", f: "Blues", hex: "#4E529F" },
+  { id: "115", n: "Marine", f: "Blues", hex: "#1B52A8" },
+  { id: "116", n: "Blueberry", f: "Blues", hex: "#213F85" },
+  { id: "188", n: "Amethyst", f: "Blues", hex: "#32348C" },
+  { id: "225", n: "Indigo", f: "Blues", hex: "#2A3A6E" },
+  { id: "118", n: "Blackberry", f: "Blues", hex: "#313045" },
+  { id: "117", n: "Patriot", f: "Blues", hex: "#292D44" },
+  { id: "189", n: "Magic", f: "Blues", hex: "#28263A" },
+  { id: "263", n: "Elderberry", f: "Purples", hex: "#D1B4E7" },
+  { id: "123", n: "Iris", f: "Purples", hex: "#937DB9" },
+  { id: "265", n: "Orchid", f: "Purples", hex: "#9D72A3" },
+  { id: "266", n: "Hyacinth", f: "Purples", hex: "#B354B6" },
+  { id: "122", n: "Lilac", f: "Purples", hex: "#856CAC" },
+  { id: "124", n: "Violet", f: "Purples", hex: "#8869A7" },
+  { id: "264", n: "Aubergine", f: "Purples", hex: "#7F5EB5" },
+  { id: "125", n: "Pansy", f: "Purples", hex: "#663CB7" },
+  { id: "130", n: "Plum", f: "Purples", hex: "#8E249B" },
+  { id: "236", n: "Rhumba", f: "Purples", hex: "#5C4F64" },
+  { id: "240", n: "Pirouette", f: "Purples", hex: "#8B187C" },
+  { id: "132", n: "Boysenberry", f: "Purples", hex: "#522AB8" },
+  { id: "131", n: "Prune", f: "Purples", hex: "#571C67" }
+];
+var PLANET_EARTH_SILK_PALETTE = [
+  { id: "014", n: "Cuddle", f: "Whites & Creams", hex: "#ECD6CE" },
+  { id: "097", n: "Cloud", f: "Whites & Creams", hex: "#DFD8D0" },
+  { id: "138", n: "Wheat", f: "Whites & Creams", hex: "#E3D5BF" },
+  { id: "098", n: "Oxygen", f: "Whites & Creams", hex: "#DED6C6" },
+  { id: "219", n: "Baby", f: "Whites & Creams", hex: "#E3D1CA" },
+  { id: "151", n: "Hush", f: "Whites & Creams", hex: "#DED1D3" },
+  { id: "226", n: "Wisper", f: "Whites & Creams", hex: "#CFD6D1" },
+  { id: "189", n: "Vapor", f: "Whites & Creams", hex: "#DBD1C3" },
+  { id: "197", n: "Sky", f: "Greys & Blacks", hex: "#C7CCCE" },
+  { id: "216", n: "Cascade", f: "Greys & Blacks", hex: "#CECACA" },
+  { id: "075", n: "Foam", f: "Greys & Blacks", hex: "#BEC8C5" },
+  { id: "208", n: "Hydrangea", f: "Greys & Blacks", hex: "#B8C8CF" },
+  { id: "181", n: "Alfalfa", f: "Greys & Blacks", hex: "#C6C3B5" },
+  { id: "150", n: "Ice", f: "Greys & Blacks", hex: "#BBC0B8" },
+  { id: "210", n: "Spa", f: "Greys & Blacks", hex: "#ACC2C9" },
+  { id: "201", n: "Cactus", f: "Greys & Blacks", hex: "#AFBEA9" },
+  { id: "120", n: "Alps", f: "Greys & Blacks", hex: "#ADBBC6" },
+  { id: "071", n: "Ocean Spray", f: "Greys & Blacks", hex: "#A9B8BE" },
+  { id: "227", n: "Horizon", f: "Greys & Blacks", hex: "#A9B8BD" },
+  { id: "099", n: "Atmosphere", f: "Greys & Blacks", hex: "#AFAC9E" },
+  { id: "108", n: "Arctic", f: "Greys & Blacks", hex: "#9AAFB9" },
+  { id: "185", n: "Quarry", f: "Greys & Blacks", hex: "#A1A9A2" },
+  { id: "190", n: "Frost", f: "Greys & Blacks", hex: "#9F9C95" },
+  { id: "209", n: "Sea Glass", f: "Greys & Blacks", hex: "#8A9F9C" },
+  { id: "191", n: "Drizzle", f: "Greys & Blacks", hex: "#93908D" },
+  { id: "186", n: "Flint", f: "Greys & Blacks", hex: "#7C9492" },
+  { id: "182", n: "Coriander", f: "Greys & Blacks", hex: "#908F79" },
+  { id: "100", n: "Dusk", f: "Greys & Blacks", hex: "#858386" },
+  { id: "217", n: "Hampshire", f: "Greys & Blacks", hex: "#737580" },
+  { id: "202", n: "Pine", f: "Greys & Blacks", hex: "#5F7567" },
+  { id: "184", n: "Loden", f: "Greys & Blacks", hex: "#5D5E4F" },
+  { id: "192", n: "Fog", f: "Greys & Blacks", hex: "#5E5B61" },
+  { id: "193", n: "Smoke", f: "Greys & Blacks", hex: "#525257" },
+  { id: "218", n: "Anchor", f: "Greys & Blacks", hex: "#4E4C52" },
+  { id: "101", n: "Eclipse", f: "Greys & Blacks", hex: "#43464C" },
+  { id: "107", n: "Niagara", f: "Greys & Blacks", hex: "#36333F" },
+  { id: "102", n: "Midnight", f: "Greys & Blacks", hex: "#1C181C" },
+  { id: "024", n: "Candlelight", f: "Tans & Beiges", hex: "#EBD0A9" },
+  { id: "103", n: "Calm", f: "Tans & Beiges", hex: "#E7CDA5" },
+  { id: "145", n: "Simmer", f: "Tans & Beiges", hex: "#E3CABE" },
+  { id: "149", n: "Celery", f: "Tans & Beiges", hex: "#D6CEB1" },
+  { id: "126", n: "Palm Beach", f: "Tans & Beiges", hex: "#DCCCAB" },
+  { id: "213", n: "Haystack", f: "Tans & Beiges", hex: "#DDC691" },
+  { id: "139", n: "Safari", f: "Tans & Beiges", hex: "#C5A87D" },
+  { id: "042", n: "Bluff", f: "Tans & Beiges", hex: "#B4A471" },
+  { id: "141", n: "Twigs", f: "Browns", hex: "#9E754A" },
+  { id: "044", n: "Partridge", f: "Browns", hex: "#997242" },
+  { id: "142", n: "Tobacco", f: "Browns", hex: "#6F4E37" },
+  { id: "046", n: "Mustang", f: "Browns", hex: "#64503B" },
+  { id: "143", n: "Mud", f: "Browns", hex: "#5D3C39" },
+  { id: "038", n: "Earth", f: "Browns", hex: "#46261F" },
+  { id: "002", n: "Rouge", f: "Reds", hex: "#E8817D" },
+  { id: "147", n: "Fiesta", f: "Reds", hex: "#D26250" },
+  { id: "003", n: "Sunburn", f: "Reds", hex: "#EF3C36" },
+  { id: "194", n: "Cinder", f: "Reds", hex: "#D55948" },
+  { id: "207", n: "Nantucket Red", f: "Reds", hex: "#E14D3B" },
+  { id: "007", n: "Flambe", f: "Reds", hex: "#F32E29" },
+  { id: "148", n: "Cayenne", f: "Reds", hex: "#DD4B3C" },
+  { id: "012", n: "Sparks", f: "Reds", hex: "#F22B14" },
+  { id: "013", n: "Blaze", f: "Reds", hex: "#EE2214" },
+  { id: "157", n: "Persimmon", f: "Reds", hex: "#DD4019" },
+  { id: "008", n: "Sizzling", f: "Reds", hex: "#EB211C" },
+  { id: "004", n: "Red Hot", f: "Reds", hex: "#E91517" },
+  { id: "195", n: "Char", f: "Reds", hex: "#D93732" },
+  { id: "130", n: "Passion", f: "Reds", hex: "#CE2886" },
+  { id: "170", n: "Burgundy", f: "Reds", hex: "#BB399F" },
+  { id: "127", n: "Desire", f: "Reds", hex: "#CE2334" },
+  { id: "009", n: "Scarlet", f: "Reds", hex: "#D01212" },
+  { id: "028", n: "Terra Cotta", f: "Reds", hex: "#BA3D28" },
+  { id: "131", n: "Heartthrob", f: "Reds", hex: "#BA2A5A" },
+  { id: "005", n: "Fury", f: "Reds", hex: "#C50D12" },
+  { id: "029", n: "Henna", f: "Reds", hex: "#BF1F19" },
+  { id: "006", n: "Brick", f: "Reds", hex: "#A91725" },
+  { id: "023", n: "Burnt Toast", f: "Reds", hex: "#7C2A1A" },
+  { id: "136", n: "Cranberry", f: "Reds", hex: "#6D1B21" },
+  { id: "137", n: "Beet", f: "Reds", hex: "#4C1923" },
+  { id: "001", n: "Blush", f: "Pinks", hex: "#F1BCB8" },
+  { id: "132", n: "Conch", f: "Pinks", hex: "#DFB6B6" },
+  { id: "220", n: "Cherub", f: "Pinks", hex: "#D997B0" },
+  { id: "146", n: "Tart", f: "Pinks", hex: "#DE9781" },
+  { id: "221", n: "Taffy", f: "Pinks", hex: "#E583AB" },
+  { id: "144", n: "Lilli", f: "Pinks", hex: "#E94E9E" },
+  { id: "128", n: "Sweetheart", f: "Pinks", hex: "#CA6A86" },
+  { id: "167", n: "Cassis", f: "Pinks", hex: "#C66994" },
+  { id: "016", n: "Kiss", f: "Pinks", hex: "#E74E72" },
+  { id: "015", n: "Love", f: "Pinks", hex: "#C76678" },
+  { id: "129", n: "Girlfriend", f: "Pinks", hex: "#DA4996" },
+  { id: "222", n: "Jazz", f: "Pinks", hex: "#DE3F84" },
+  { id: "017", n: "Romance", f: "Pinks", hex: "#E93163" },
+  { id: "025", n: "Glow", f: "Oranges", hex: "#EAB483" },
+  { id: "018", n: "Bisque", f: "Oranges", hex: "#DEAC70" },
+  { id: "156", n: "Pumpkin", f: "Oranges", hex: "#F7891A" },
+  { id: "031", n: "Sandstorm", f: "Oranges", hex: "#E38909" },
+  { id: "019", n: "Sooth", f: "Oranges", hex: "#D98127" },
+  { id: "020", n: "Sunkissed", f: "Oranges", hex: "#E37A16" },
+  { id: "118", n: "Heat", f: "Oranges", hex: "#F26816" },
+  { id: "011", n: "Embers", f: "Oranges", hex: "#F46014" },
+  { id: "010", n: "Flicker", f: "Oranges", hex: "#EF6227" },
+  { id: "026", n: "Withered Rose", f: "Oranges", hex: "#CA7A42" },
+  { id: "119", n: "Smolder", f: "Oranges", hex: "#F54E11" },
+  { id: "027", n: "Muted Clay", f: "Oranges", hex: "#D66734" },
+  { id: "037", n: "Adobe", f: "Oranges", hex: "#B27626" },
+  { id: "032", n: "Inca", f: "Oranges", hex: "#C16A13" },
+  { id: "021", n: "Sauna", f: "Oranges", hex: "#C35519" },
+  { id: "036", n: "Lion", f: "Oranges", hex: "#93621D" },
+  { id: "033", n: "Sudan", f: "Oranges", hex: "#9F4B14" },
+  { id: "022", n: "Caramelized", f: "Oranges", hex: "#A43D14" },
+  { id: "153", n: "Amber", f: "Yellows", hex: "#FBD65A" },
+  { id: "225", n: "Zest", f: "Yellows", hex: "#ECD32E" },
+  { id: "154", n: "Marigold", f: "Yellows", hex: "#FCC933" },
+  { id: "163", n: "Honey", f: "Yellows", hex: "#EBC56F" },
+  { id: "162", n: "Almond", f: "Yellows", hex: "#E2C781" },
+  { id: "039", n: "Warmth", f: "Yellows", hex: "#DDC867" },
+  { id: "030", n: "Dune", f: "Yellows", hex: "#E9C52A" },
+  { id: "224", n: "Souffle", f: "Yellows", hex: "#D4C788" },
+  { id: "034", n: "Sahara", f: "Yellows", hex: "#E7C264" },
+  { id: "040", n: "Sunshine", f: "Yellows", hex: "#E0C42B" },
+  { id: "155", n: "Mandarin", f: "Yellows", hex: "#FAB528" },
+  { id: "041", n: "Noon", f: "Yellows", hex: "#EFB608" },
+  { id: "164", n: "Cashew", f: "Yellows", hex: "#E5B048" },
+  { id: "165", n: "Dijon", f: "Yellows", hex: "#DDA230" },
+  { id: "166", n: "Walnut", f: "Yellows", hex: "#DC9D2D" },
+  { id: "140", n: "Savannah", f: "Yellows", hex: "#C89D66" },
+  { id: "043", n: "Prairie Dog", f: "Yellows", hex: "#B49C66" },
+  { id: "183", n: "Bog", f: "Yellows", hex: "#969171" },
+  { id: "035", n: "Camel", f: "Yellows", hex: "#B7872E" },
+  { id: "056", n: "Fiddlehead", f: "Greens", hex: "#C2D029" },
+  { id: "055", n: "Lime", f: "Greens", hex: "#B2C442" },
+  { id: "196", n: "Sprout", f: "Greens", hex: "#98C675" },
+  { id: "057", n: "Fern", f: "Greens", hex: "#A6C416" },
+  { id: "214", n: "Flash", f: "Greens", hex: "#74C774" },
+  { id: "200", n: "Bamboo", f: "Greens", hex: "#9EB99E" },
+  { id: "199", n: "Celedon", f: "Greens", hex: "#A6B593" },
+  { id: "204", n: "Grasshopper", f: "Greens", hex: "#8EB7A7" },
+  { id: "060", n: "Meadow", f: "Greens", hex: "#96B686" },
+  { id: "058", n: "Shrub", f: "Greens", hex: "#88BB16" },
+  { id: "051", n: "Bok Choy", f: "Greens", hex: "#AFB04D" },
+  { id: "080", n: "Glacier", f: "Greens", hex: "#8EAF9A" },
+  { id: "059", n: "Treetop", f: "Greens", hex: "#46BB05" },
+  { id: "173", n: "Fennel", f: "Greens", hex: "#9EA566" },
+  { id: "047", n: "Spring", f: "Greens", hex: "#45B33F" },
+  { id: "174", n: "Sage", f: "Greens", hex: "#97A175" },
+  { id: "052", n: "Lettuce", f: "Greens", hex: "#80A827" },
+  { id: "223", n: "Jasmine", f: "Greens", hex: "#61AD3D" },
+  { id: "061", n: "Aspen", f: "Greens", hex: "#69A869" },
+  { id: "203", n: "Creme De Menth - DISCONTINUED", f: "Greens", hex: "#7E9976" },
+  { id: "215", n: "Shamrock", f: "Greens", hex: "#48A25E" },
+  { id: "175", n: "Chive", f: "Greens", hex: "#8B935F" },
+  { id: "205", n: "Zucchini", f: "Greens", hex: "#758A72" },
+  { id: "062", n: "Juniper", f: "Greens", hex: "#3B934B" },
+  { id: "049", n: "Amazon", f: "Greens", hex: "#27943D" },
+  { id: "048", n: "Grass", f: "Greens", hex: "#158E29" },
+  { id: "053", n: "Dill", f: "Greens", hex: "#6B7717" },
+  { id: "063", n: "Myrtle", f: "Greens", hex: "#20723C" },
+  { id: "050", n: "Leaf", f: "Greens", hex: "#0B6D2D" },
+  { id: "177", n: "Thyme", f: "Greens", hex: "#4E604A" },
+  { id: "176", n: "Oregano", f: "Greens", hex: "#4A5E31" },
+  { id: "054", n: "Herbs", f: "Greens", hex: "#4D5C1E" },
+  { id: "206", n: "Hemlock", f: "Greens", hex: "#38584B" },
+  { id: "212", n: "Robin's Egg", f: "Teals", hex: "#4CB9C8" },
+  { id: "081", n: "Aruba", f: "Teals", hex: "#5CB29A" },
+  { id: "082", n: "Bermuda", f: "Teals", hex: "#2CB2A6" },
+  { id: "114", n: "Capri", f: "Teals", hex: "#37ACB4" },
+  { id: "076", n: "Surf", f: "Teals", hex: "#79A29E" },
+  { id: "077", n: "Caneel Bay", f: "Teals", hex: "#559BA3" },
+  { id: "115", n: "Tropez", f: "Teals", hex: "#0895AF" },
+  { id: "083", n: "Lagoon", f: "Teals", hex: "#09897E" },
+  { id: "231", n: "Seacrest", f: "Teals", hex: "#436B6F" },
+  { id: "187", n: "Slate", f: "Teals", hex: "#416771" },
+  { id: "065", n: "Forest", f: "Teals", hex: "#1B4940" },
+  { id: "064", n: "Evergreen", f: "Teals", hex: "#173A31" },
+  { id: "104", n: "Stream", f: "Blues", hex: "#7A90BA" },
+  { id: "180", n: "Hilton Head", f: "Blues", hex: "#798FB6" },
+  { id: "085", n: "Aquarius", f: "Blues", hex: "#1F97C7" },
+  { id: "084", n: "Norse", f: "Blues", hex: "#2D91C5" },
+  { id: "211", n: "Periwinkle", f: "Blues", hex: "#6482BD" },
+  { id: "122", n: "McKinley", f: "Blues", hex: "#6F80B8" },
+  { id: "228", n: "Moonstone", f: "Blues", hex: "#2B88CC" },
+  { id: "109", n: "Huron", f: "Blues", hex: "#6181AF" },
+  { id: "179", n: "Sanibel", f: "Blues", hex: "#5C829F" },
+  { id: "110", n: "Ontario", f: "Blues", hex: "#4780BE" },
+  { id: "105", n: "River", f: "Blues", hex: "#3A7ABE" },
+  { id: "121", n: "Pyrenees", f: "Blues", hex: "#6073A1" },
+  { id: "072", n: "Lake", f: "Blues", hex: "#3974AF" },
+  { id: "086", n: "Maui", f: "Blues", hex: "#0D70C9" },
+  { id: "229", n: "Azure", f: "Blues", hex: "#0C6FC7" },
+  { id: "078", n: "Caribbean", f: "Blues", hex: "#1774A0" },
+  { id: "230", n: "Lapis", f: "Blues", hex: "#1964CC" },
+  { id: "087", n: "Malibu", f: "Blues", hex: "#0766C5" },
+  { id: "123", n: "Everest", f: "Blues", hex: "#565FAF" },
+  { id: "116", n: "Malta", f: "Blues", hex: "#0D6D94" },
+  { id: "111", n: "Michigan", f: "Blues", hex: "#2662BF" },
+  { id: "091", n: "Majestic", f: "Blues", hex: "#5957BB" },
+  { id: "158", n: "Venus", f: "Blues", hex: "#1959D9" },
+  { id: "159", n: "Calypso", f: "Blues", hex: "#1744D8" },
+  { id: "232", n: "Waltz", f: "Blues", hex: "#294EB6" },
+  { id: "198", n: "Vineyard", f: "Blues", hex: "#3B4F65" },
+  { id: "178", n: "Nantucket", f: "Blues", hex: "#2D4F6C" },
+  { id: "079", n: "Mediterranean", f: "Blues", hex: "#0E4B85" },
+  { id: "117", n: "Baltic", f: "Blues", hex: "#0B4B6A" },
+  { id: "188", n: "Graphite", f: "Blues", hex: "#2D495C" },
+  { id: "073", n: "Atlantic", f: "Blues", hex: "#133C9E" },
+  { id: "106", n: "Pond", f: "Blues", hex: "#103E83" },
+  { id: "124", n: "Rockies", f: "Blues", hex: "#223387" },
+  { id: "112", n: "Erie", f: "Blues", hex: "#0D2B9F" },
+  { id: "113", n: "Superior", f: "Blues", hex: "#182473" },
+  { id: "125", n: "Himalaya", f: "Blues", hex: "#162378" },
+  { id: "074", n: "Pacific", f: "Blues", hex: "#1D294D" },
+  { id: "088", n: "Lavender", f: "Purples", hex: "#C1A4BC" },
+  { id: "089", n: "Mist", f: "Purples", hex: "#9771B5" },
+  { id: "090", n: "Haze", f: "Purples", hex: "#694B9B" },
+  { id: "233", n: "Rhumba", f: "Purples", hex: "#69486A" },
+  { id: "160", n: "Poseidon", f: "Purples", hex: "#1F37CF" },
+  { id: "168", n: "Punch", f: "Purples", hex: "#7D238A" },
+  { id: "161", n: "Neptune", f: "Purples", hex: "#1F2CB4" },
+  { id: "169", n: "Sangria", f: "Purples", hex: "#5F2C59" },
+  { id: "172", n: "Royal", f: "Purples", hex: "#391E80" },
+  { id: "171", n: "Port", f: "Purples", hex: "#4F1C60" }
+];
 
 // ../../supabase/functions/chart/junction-repair.ts
 function repairJunctionErosion(bmp, compW, compH, maxGap = 3) {
@@ -13149,10 +14068,10 @@ function rgbToLab2(r, g, b) {
     const key = r << 16 | g << 8 | b;
     const hit = LAB_CACHE.get(key);
     if (hit) return [hit[0], hit[1], hit[2]];
-    const lab4 = rgbToLabExact(r, g, b);
+    const lab5 = rgbToLabExact(r, g, b);
     if (LAB_CACHE.size > 2e5) LAB_CACHE.clear();
-    LAB_CACHE.set(key, lab4);
-    return [lab4[0], lab4[1], lab4[2]];
+    LAB_CACHE.set(key, lab5);
+    return [lab5[0], lab5[1], lab5[2]];
   }
   return rgbToLabExact(r, g, b);
 }
@@ -13303,12 +14222,12 @@ function enforceColourCeiling(colours, ceiling) {
 }
 var labCache = /* @__PURE__ */ new WeakMap();
 function getLabs(colours) {
-  let lab4 = labCache.get(colours);
-  if (!lab4) {
-    lab4 = colours.map((c) => rgbToLab2(c[0], c[1], c[2]));
-    labCache.set(colours, lab4);
+  let lab5 = labCache.get(colours);
+  if (!lab5) {
+    lab5 = colours.map((c) => rgbToLab2(c[0], c[1], c[2]));
+    labCache.set(colours, lab5);
   }
-  return lab4;
+  return lab5;
 }
 function nearestRgbIndex(rgb3, colours) {
   const labs = getLabs(colours);
@@ -14383,10 +15302,10 @@ function areaAverageResize(src, rw, rh) {
           pxG[i] = pg;
           pxB[i] = pb;
           pxA[i] = pa;
-          const lab4 = rgbToLab2(pr, pg, pb);
-          pxL[i] = lab4[0];
-          pxLa[i] = lab4[1];
-          pxLb[i] = lab4[2];
+          const lab5 = rgbToLab2(pr, pg, pb);
+          pxL[i] = lab5[0];
+          pxLa[i] = lab5[1];
+          pxLb[i] = lab5[2];
           rSum += pr;
           gSum += pg;
           bSum += pb;
@@ -14807,6 +15726,12 @@ Deno.serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
   }
+  if (!await withinFairUse(req)) {
+    return new Response(JSON.stringify({ error: FAIR_USE_MESSAGE, code: "chartlimit" }), {
+      status: 429,
+      headers: { ...corsHeaders, "Content-Type": "application/json" }
+    });
+  }
   resetChartDiag();
   try {
     const body = await req.json();
@@ -14901,7 +15826,14 @@ Deno.serve(async (req) => {
     const { clusterMultiplier, smoothRadius, whiteFloor, mergeThreshold, ceiling: shadingCeiling } = shadingConfig[validShading];
     const ceiling = userSetMaxColours ? maxColours : Math.max(shadingCeiling, maxColours);
     const effectiveMaxColours = maxColours;
-    const palette = brand === "dmc" ? DMC_PALETTE : APPLETONS_PALETTE;
+    const PALETTES = {
+      dmc: DMC_PALETTE,
+      appletons: APPLETONS_PALETTE,
+      "silk-ivory": SILK_IVORY_PALETTE,
+      "pepper-pot": PEPPER_POT_PALETTE,
+      "planet-earth-silk": PLANET_EARTH_SILK_PALETTE
+    };
+    const palette = PALETTES[brand] ?? APPLETONS_PALETTE;
     const palRgb = palette.map((p) => hexToRgb2(p.hex));
     const gridW = Math.max(1, Math.round(finishedWidthInches * mesh));
     const gridH = Math.max(1, Math.round(finishedHeightInches * mesh));
@@ -16323,6 +17255,8 @@ Deno.serve(async (req) => {
     if (confettiMin > 0) {
       const tidied = tidyStrayStitches(remapped, gridW, gridH, outPalette, outUsage, structuralProtected);
       console.log("near-shade strays tidied:", tidied);
+      const shading2 = tidyShading(remapped, gridW, gridH, outPalette, outUsage, structuralProtected);
+      console.log("shading tidied:", JSON.stringify(shading2));
     }
     if (confettiMin > 0) {
       const folded = foldRareShades(remapped, outPalette, outUsage);

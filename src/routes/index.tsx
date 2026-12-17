@@ -1467,9 +1467,11 @@ function Index() {
   async function callChartEngine(payload: unknown): Promise<ChartData> {
     let res: Response | null = null;
     try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const token = sessionData?.session?.access_token;
       res = await fetch("/api/chart", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
         body: JSON.stringify(payload),
       });
     } catch {
