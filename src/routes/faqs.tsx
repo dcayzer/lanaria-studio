@@ -39,6 +39,10 @@ const FAQS = [
     a: "Unused AI pictures carry over to the next month, up to one extra month's worth. If you need more, extra packs of 20 for £3.99 or 60 for £7.99 never expire.",
   },
   {
+    q: "Can I cancel or get a refund?",
+    a: "You can cancel at any time, and your plan stays active until the end of the period you've paid for. If you cancel within 14 days of paying and have used no more than the free plan allows (5 AI pictures and 2 designs from your own pictures), you get a full refund. If you've used more in those 14 days, we refund the price less a fair share for what you've used. After 14 days there is no refund, but you keep access until your plan ends.",
+  },
+  {
     q: "How do I choose the canvas size?",
     a: "Set your finished width and height in Step 07 (Canvas Specification). We calculate the stitch grid for you based on your chosen mesh count.",
   },
