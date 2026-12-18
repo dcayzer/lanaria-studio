@@ -2503,6 +2503,7 @@ function Index() {
   }
   function handleAddTextToChart() {
     if (!chartBaseRef.current || !lastCompositeRef.current || !chartDataRef.current) return;
+    noteBeforeLayerChange();
     const folded = foldManualEdits(placedMotifs);
     const updatedBase = folded.base;
     const layer = addTextLayer(updatedBase.width, updatedBase.height);
@@ -2530,13 +2531,14 @@ function Index() {
     const next = recomposeChart(updatedBase, true, nextMotifs);
     chartBaseRef.current = updatedBase;
     lastCompositeRef.current = next;
-    setChartData(next);
+    showLayerChange(next, nextMotifs);
     setAddTextOpen(false);
     setAddTextValue("");
   }
 
   function handleAddMotifToChart(motif: MotifRecord) {
     if (!chartBaseRef.current || !lastCompositeRef.current || !chartDataRef.current) return;
+    noteBeforeLayerChange();
     const includeBorder = true; // borders are stamped client-side in every mode (single authority)
     const folded = foldManualEdits(placedMotifs);
     const updatedBase = folded.base;
@@ -2559,7 +2561,7 @@ function Index() {
     const next = recomposeChart(updatedBase, includeBorder, nextMotifs);
     chartBaseRef.current = updatedBase;
     lastCompositeRef.current = next;
-    setChartData(next);
+    showLayerChange(next, nextMotifs);
     setMotifLibraryOpen(false);
   }
 
@@ -2581,6 +2583,7 @@ function Index() {
       setPlacedMotifs(nextMotifs);
       return;
     }
+    noteBeforeLayerChange();
     const includeBorder = true; // borders are stamped client-side in every mode (single authority)
     // Fold against the OLD list (placedMotifs) -- that's what actually
     // produced lastCompositeRef -- then carry any freshly-attributed cell
@@ -2597,7 +2600,7 @@ function Index() {
     const next = recomposeChart(updatedBase, includeBorder, merged);
     chartBaseRef.current = updatedBase;
     lastCompositeRef.current = next;
-    setChartData(next);
+    showLayerChange(next, merged);
   }
 
   // The lettering's own settings, in the chart's Motifs panel: the same
@@ -2817,6 +2820,7 @@ function Index() {
     }
     const target = placedMotifs.find((m) => m.instanceId === instanceId);
     if (!target) return;
+    noteBeforeLayerChange();
     const includeBorder = true; // borders are stamped client-side in every mode (single authority)
     const folded = foldManualEdits(placedMotifs);
     const updatedBase = folded.base;
@@ -2838,7 +2842,7 @@ function Index() {
     const next = recomposeChart(bakedBase, includeBorder, remaining);
     chartBaseRef.current = bakedBase;
     lastCompositeRef.current = next;
-    setChartData(next);
+    showLayerChange(next, remaining);
   }
 
 
@@ -2858,20 +2862,61 @@ function Index() {
   // produced or replaced. The chart's Undo and Redo hand back only the chart,
   // so the layers under it -- the base and the placed motifs -- are put back
   // from here too; otherwise the next redraw brings the undone change back.
-  type LayerState = { base: NonNullable<typeof chartBaseRef.current>; composite: typeof lastCompositeRef.current; layers: Layer[] | null; motifs: PlacedMotif[] };
+  // Everything that decides where lettering, the monogram, the border and the
+  // motif stacking order sit, so Undo can put a layer change back exactly.
+  function layerSettingsNow() {
+    return {
+      letterPlace, textValue, textColor, textShadowColor, textRotation, textLetterSpacing, textFit, textPos,
+      textAlign, textWrapEnabled, textBoxWidthFrac, lettersOverBorder, initials, initialColors, monogramCount,
+      monogramShadowColor, monogramRotation, monogramPos, borderStyle, borderColors, overlayOrder,
+    };
+  }
+  type LayerSettings = ReturnType<typeof layerSettingsNow>;
+  type LayerState = { base: NonNullable<typeof chartBaseRef.current>; composite: typeof lastCompositeRef.current; layers: Layer[] | null; motifs: PlacedMotif[]; settings?: LayerSettings };
+  // The settings and motifs as they were at the last render, read by a layer
+  // change to record what Undo should go back to.
+  const prevRenderSettingsRef = useRef<LayerSettings | null>(null);
+  const prevRenderMotifsRef = useRef<PlacedMotif[] | null>(null);
+  const lastLayerUndoAtRef = useRef(0);
   const layerStatesRef = useRef(new WeakMap<object, LayerState>());
   // Set when a layer change has already drawn the chart for new placed motifs,
   // so the live redraw below skips that one run. Redrawing again would hand
   // the editor a chart it did not make, which clears its Undo history.
   const motifsAlreadyDrawnRef = useRef(false);
-  function rememberLayers(chart: typeof chartData, motifs: PlacedMotif[]) {
+  function rememberLayers(chart: typeof chartData, motifs: PlacedMotif[], settings: LayerSettings = layerSettingsNow()) {
     if (!chart || !chartBaseRef.current) return;
     layerStatesRef.current.set(chart, {
       base: chartBaseRef.current,
       composite: lastCompositeRef.current,
       layers: lastLayersRef.current,
       motifs,
+      settings,
     });
+  }
+  /** Before a layer change (moving, resizing, adding or removing a motif,
+   *  moving lettering): note what the chart on screen was made from. */
+  function noteBeforeLayerChange() {
+    const shown = chartDataRef.current, base = chartBaseRef.current;
+    if (!shown || !base || layerStatesRef.current.has(shown)) return;
+    layerStatesRef.current.set(shown, {
+      base,
+      composite: lastCompositeRef.current,
+      layers: lastLayersRef.current,
+      motifs: prevRenderMotifsRef.current ?? placedMotifs,
+      settings: prevRenderSettingsRef.current ?? layerSettingsNow(),
+    });
+  }
+  /** Show the chart a layer change made, as one Undo step. Quick runs of
+   *  changes (dragging a slider) count as a single step. */
+  function showLayerChange(next: ChartData, motifs: PlacedMotif[], settings: LayerSettings = layerSettingsNow()) {
+    const prev = chartDataRef.current;
+    if (prev && prev !== next && layerStatesRef.current.has(prev)) {
+      const now = Date.now();
+      undoableChartRef.current = now - lastLayerUndoAtRef.current < 600 ? "replace" : prev;
+      lastLayerUndoAtRef.current = now;
+    }
+    rememberLayers(next, motifs, settings);
+    setChartData(next);
   }
   /** Undo/Redo landed on this chart: put its layers back if a layer change made it. */
   function restoreLayers(chart: typeof chartData) {
@@ -2880,10 +2925,27 @@ function Index() {
     chartBaseRef.current = state.base;
     lastCompositeRef.current = state.composite;
     lastLayersRef.current = state.layers;
+    let changed = false;
     if (state.motifs !== placedMotifs) {
-      motifsAlreadyDrawnRef.current = true;
+      changed = true;
       setPlacedMotifs(state.motifs);
     }
+    const st = state.settings;
+    if (st) {
+      const now = layerSettingsNow();
+      if ((Object.keys(st) as (keyof LayerSettings)[]).some((k) => st[k] !== now[k])) {
+        changed = true;
+        setLetterPlace(st.letterPlace); setTextValue(st.textValue); setTextColor(st.textColor);
+        setTextShadowColor(st.textShadowColor); setTextRotation(st.textRotation); setTextLetterSpacing(st.textLetterSpacing);
+        setTextFit(st.textFit); setTextPos(st.textPos); setTextAlign(st.textAlign); setTextWrapEnabled(st.textWrapEnabled);
+        setTextBoxWidthFrac(st.textBoxWidthFrac); setLettersOverBorder(st.lettersOverBorder); setInitials(st.initials);
+        setInitialColors(st.initialColors); setMonogramCount(st.monogramCount); setMonogramShadowColor(st.monogramShadowColor);
+        setMonogramRotation(st.monogramRotation); setMonogramPos(st.monogramPos); setBorderStyle(st.borderStyle);
+        setBorderColors(st.borderColors); setOverlayOrder(st.overlayOrder);
+      }
+    }
+    // The chart being restored already shows these layers: skip one redraw.
+    if (changed) motifsAlreadyDrawnRef.current = true;
   }
 
   /** A fill or recolour that reaches under motifs or lettering (the inside
@@ -3052,19 +3114,26 @@ function Index() {
     }
     if (!chartBaseRef.current || !lastCompositeRef.current || !chartDataRef.current) return;
     const includeBorder = true; // borders are stamped client-side in every mode (single authority)
+    noteBeforeLayerChange();
     const folded = foldManualEdits(placedMotifs);
     const updatedBase = folded.base;
     if (folded.motifs !== placedMotifs) setPlacedMotifs(folded.motifs);
     const next = recomposeChart(updatedBase, includeBorder);
     chartBaseRef.current = updatedBase;
     lastCompositeRef.current = next;
-    setChartData(next);
+    showLayerChange(next, folded.motifs);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     textValue, textColor, textShadowColor, textRotation, textLetterSpacing, textFit, textPos, textAlign, textWrapEnabled, textBoxWidthFrac, lettersOverBorder,
     initials, initialColors, monogramCount, monogramShadowColor, monogramRotation, monogramPos,
     borderStyle, borderColors[borderStyle], placedMotifs, letterPlace, overlayOrder, fillingBackground,
   ]);
+  // Runs after every render, after the redraw above: what the settings were,
+  // for the next layer change to record.
+  useEffect(() => {
+    prevRenderSettingsRef.current = layerSettingsNow();
+    prevRenderMotifsRef.current = placedMotifs;
+  });
 
   // Apply the non-rectangular canvas mask to a finished chart: writes
   // NOT_STITCHABLE into every cell outside the finished shape. No-op for
