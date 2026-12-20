@@ -635,6 +635,10 @@ function Index() {
   // result and could never widen again. The crop tool always works from
   // this, never from the cropped output.
   const [uncroppedImageUrl, setUncroppedImageUrl] = useState<string | null>(null);
+  // Bumped whenever a new design is started or another design is opened, so
+  // a picture still on its way (a generation, an upload, a draft's refreshed
+  // link) can't land in the wrong design.
+  const designEpochRef = useRef(0);
 
   // === Single source of truth for image placement ===
   // Normalised (0..1) rect of the image within the canvas frame.
@@ -1048,6 +1052,7 @@ function Index() {
     }
     setIsProcessingUpload(true);
     try {
+      const uploadEpoch = designEpochRef.current;
       const dataUrl: string = await new Promise((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve(reader.result as string);
@@ -1068,6 +1073,7 @@ function Index() {
       setOrderAcknowledged(false);
       setImageRect(null); // re-fit for new image
       setCropOpen(false); // fresh image -- start collapsed behind the Crop button again
+      if (designEpochRef.current !== uploadEpoch) return;
       setUncroppedImageUrl(signedUrl);
       setGeneratedImageUrl(signedUrl);
       resetAutoColourCount();
@@ -1114,6 +1120,7 @@ function Index() {
   };
 
   const handleStartNewDesign = () => {
+    designEpochRef.current++;
     setShowResetDialog(false);
     localStorage.removeItem(DRAFT_KEY);
 
@@ -1366,8 +1373,10 @@ function Index() {
       if (d.saturation !== undefined) setSaturation(d.saturation);
       if (d.contrast !== undefined) setContrast(d.contrast);
       // A draft may point at a stored picture whose link has since expired.
+      const epoch = designEpochRef.current;
       snapshotWithFreshLinks({ generatedImageUrl: d.generatedImageUrl, brickSlots: d.brickSlots })
         .then((fresh) => {
+          if (designEpochRef.current !== epoch) return;
           if (d.generatedImageUrl !== undefined) setGeneratedImageUrl(fresh.generatedImageUrl as string | null);
           if (d.brickSlots !== undefined) setBrickSlots(fresh.brickSlots as Partial<Record<BrickSlotKind, { url: string; repeats: number; contentMode?: BrickSlotContentMode }>>);
         })
@@ -1503,6 +1512,7 @@ function Index() {
   }
 
   const handleGenerate = async () => {
+    const epoch = designEpochRef.current;
     setIsGenerating(true);
     setGenerateError(null);
     try {
@@ -1537,6 +1547,7 @@ function Index() {
       setImageRect(null); // re-fit for new image
       setCropOpen(false); // fresh image -- start collapsed behind the Crop button again
       setUncroppedImageUrl(data.imageUrl);
+      if (designEpochRef.current !== epoch) return;
       setGeneratedImageUrl(data.imageUrl);
       resetAutoColourCount();
       const hasFace = await detectFaceFromUrl(data.imageUrl);
@@ -1806,6 +1817,7 @@ function Index() {
   }
 
   function applyDesignSnapshot(d: Record<string, unknown>) {
+    designEpochRef.current++;
     if (d.openStep !== undefined) setOpenStep(d.openStep as string);
     if (d.activeTab !== undefined) setActiveTab(d.activeTab as string);
     if (d.threadBrand !== undefined) setThreadBrand(d.threadBrand as ThreadBrand | null);
@@ -4906,7 +4918,7 @@ function Index() {
 
 
 
-                          {generatedImageUrl && !cropOpen && (
+                          {generatedImageUrl && !cropOpen && imageMode !== "none" && (
                             <div className="space-y-2">
                               <div
                                 className="relative mx-auto overflow-hidden rounded-md border-2 border-border bg-secondary/40"
@@ -4948,7 +4960,7 @@ function Index() {
                             </div>
                           )}
 
-                          {generatedImageUrl && cropOpen && (
+                          {generatedImageUrl && cropOpen && imageMode !== "none" && (
                             <div className="space-y-2">
                               <ImageCropFrame
                                 ref={cropFrameRef}
