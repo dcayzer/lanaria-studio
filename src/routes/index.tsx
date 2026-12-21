@@ -110,6 +110,7 @@ import { chartToCodeGrid, codeGridToChart } from "@/lib/chart-layer-compositor";
 import { applyBackgroundFill, backgroundFillFromChart, type FillSpec } from "@/lib/chart-data";
 import { liftPicture } from "@/lib/lift-picture";
 import { fillUnderLayers, hiddenMask } from "@/lib/fill-under-layers";
+import { LengthInput, formatLength, unitLabel, type SizeUnit } from "@/components/LengthInput";
 import { bakeEditedLettering, editsUnderLettering, letteringRecolours, letteringCopiedElsewhere } from "@/lib/bake-lettering";
 import { useAuth } from "@/lib/auth-context";
 import { buildChartPdf } from "@/lib/chart-pdf";
@@ -530,6 +531,17 @@ function Index() {
   const [meshCount, setMeshCount] = useState<number>(12);
   const [finishedWidth, setFinishedWidth] = useState<string>("");
   const [finishedHeight, setFinishedHeight] = useState<string>("");
+  // Sizes are always kept in inches; this only changes how they're shown and
+  // typed. Remembered on this device.
+  const [sizeUnit, setSizeUnitState] = useState<SizeUnit>("in");
+  useEffect(() => {
+    try { if (localStorage.getItem("lanaria-size-unit") === "cm") setSizeUnitState("cm"); } catch { /* ignore */ }
+  }, []);
+  const setSizeUnit = (u: SizeUnit) => {
+    setSizeUnitState(u);
+    try { localStorage.setItem("lanaria-size-unit", u); } catch { /* ignore */ }
+  };
+  const len = (inches: number, dp = 1) => formatLength(inches, sizeUnit, dp);
 
   // The TRUE canvas dimensions, which differ from the raw inputs for some
   // shapes: a stocking's foot extends ~1.9x past the leg width the user
@@ -555,7 +567,7 @@ function Index() {
     setBorderFitOpen(false);
   };
   const borderLabel = BORDER_STYLES.find((b) => b.id === borderStyle)?.label ?? "This border";
-  const inches = (w: number, h: number) => `${w} × ${h} in`;
+  const inches = (w: number, h: number) => `${len(w)} × ${len(h)}`;
   const borderFitChoices = borderFit && (
     <div className="flex flex-col gap-2">
       {borderFit.smaller && (
@@ -4414,13 +4426,29 @@ function Index() {
                             </div>
                           </div>
 
+                          <div className="flex items-center justify-between gap-3">
+                            <span className="text-xs uppercase tracking-[0.2em] text-muted-foreground">Measure in</span>
+                            <div className="inline-flex overflow-hidden rounded-md border border-border" role="group" aria-label="Measure in">
+                              {(["in", "cm"] as const).map((u) => (
+                                <button
+                                  key={u}
+                                  type="button"
+                                  aria-pressed={sizeUnit === u}
+                                  onClick={() => setSizeUnit(u)}
+                                  className={`px-3 py-1.5 text-sm ${sizeUnit === u ? "bg-primary text-primary-foreground" : "bg-secondary/40 text-foreground"}`}
+                                >
+                                  {u === "in" ? "Inches" : "Centimetres"}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
                           {hasFixedDimensions(canvasShape) ? (
                             <div className="rounded-md border border-border bg-secondary/40 p-4">
                               <p className="text-xs uppercase tracking-[0.2em] text-muted-foreground">
                                 Canvas size
                               </p>
                               <p className="mt-2 font-serif text-sm">
-                                Fixed at {BRICK_CANVAS_WIDTH_INCHES}in × {BRICK_CANVAS_HEIGHT_INCHES}in.
+                                Fixed at {len(BRICK_CANVAS_WIDTH_INCHES)} × {len(BRICK_CANVAS_HEIGHT_INCHES)}.
                               </p>
                               <p className="mt-2 text-[11px] italic leading-relaxed text-muted-foreground">
                                 {BRICK_BLURB}
@@ -4429,52 +4457,43 @@ function Index() {
                           ) : isSingleDimension(canvasShape) ? (
                             <div className="space-y-2">
                               <Label htmlFor="width" className="font-serif text-base">
-                                {widthLabel(canvasShape)}
+                                {unitLabel(widthLabel(canvasShape), sizeUnit)}
                               </Label>
-                              <Input
+                              <LengthInput
                                 id="width"
-                                type="number"
-                                min={0}
-                                step={0.1}
-                                value={finishedWidth}
-                                onChange={(e) => {
-                                  setFinishedWidth(e.target.value);
-                                  setFinishedHeight(e.target.value);
+                                unit={sizeUnit}
+                                inches={finishedWidth}
+                                onInches={(v) => {
+                                  setFinishedWidth(v);
+                                  setFinishedHeight(v);
                                 }}
-                                placeholder="e.g. 8"
-                                className="bg-secondary/40"
+                                placeholder={sizeUnit === "cm" ? "e.g. 20" : "e.g. 8"}
                               />
                             </div>
                           ) : (
                             <div className="grid grid-cols-2 gap-4">
                               <div className="space-y-2">
                                 <Label htmlFor="width" className="font-serif text-base">
-                                  {widthLabel(canvasShape)}
+                                  {unitLabel(widthLabel(canvasShape), sizeUnit)}
                                 </Label>
-                                <Input
+                                <LengthInput
                                   id="width"
-                                  type="number"
-                                  min={0}
-                                  step={0.1}
-                                  value={finishedWidth}
-                                  onChange={(e) => setFinishedWidth(e.target.value)}
-                                  placeholder="e.g. 8"
-                                  className="bg-secondary/40"
+                                  unit={sizeUnit}
+                                  inches={finishedWidth}
+                                  onInches={setFinishedWidth}
+                                  placeholder={sizeUnit === "cm" ? "e.g. 20" : "e.g. 8"}
                                 />
                               </div>
                               <div className="space-y-2">
                                 <Label htmlFor="height" className="font-serif text-base">
-                                  {heightLabel(canvasShape)}
+                                  {unitLabel(heightLabel(canvasShape), sizeUnit)}
                                 </Label>
-                                <Input
+                                <LengthInput
                                   id="height"
-                                  type="number"
-                                  min={0}
-                                  step={0.1}
-                                  value={finishedHeight}
-                                  onChange={(e) => setFinishedHeight(e.target.value)}
-                                  placeholder="e.g. 10"
-                                  className="bg-secondary/40"
+                                  unit={sizeUnit}
+                                  inches={finishedHeight}
+                                  onInches={setFinishedHeight}
+                                  placeholder={sizeUnit === "cm" ? "e.g. 25" : "e.g. 10"}
                                 />
                               </div>
                             </div>
@@ -4482,7 +4501,7 @@ function Index() {
 
                           {canvasShape === "stocking" && heightNum > 0 && (
                             <p className="text-[11px] italic text-muted-foreground">
-                              The finished stocking is about {(heightNum * STOCKING_ASPECT).toFixed(1)}in wide at its widest point, scaled from the traced silhouette.
+                              The finished stocking is about {len(heightNum * STOCKING_ASPECT)} wide at its widest point, scaled from the traced silhouette.
                             </p>
                           )}
 
@@ -5230,7 +5249,7 @@ function Index() {
               <div className="text-xs italic text-muted-foreground">
                 Brand: {threadBrand ?? "— choose in Step 01"} · Mesh: {meshCount} ·{" "}
                 {canvasShape !== "rectangle" ? `${canvasShape} · ` : ""}
-                {canvasDims.width > 0 ? canvasDims.width.toFixed(1) : "?"}" × {canvasDims.height > 0 ? canvasDims.height.toFixed(1) : "?"}"
+                {canvasDims.width > 0 ? len(canvasDims.width) : "?"} × {canvasDims.height > 0 ? len(canvasDims.height) : "?"}
               </div>
 
               <div className="space-y-2">
@@ -5347,7 +5366,7 @@ function Index() {
                       <div className="space-y-3 pt-2 text-left">
                         {detailWarning?.lettering && (
                           <p>
-                            At {meshCount} mesh on {canvasDims.width}&quot; × {canvasDims.height}&quot;, some
+                            At {meshCount} mesh on {len(canvasDims.width)} × {len(canvasDims.height)}, some
                             lettering is only about {Math.round(detailWarning.lettering.heightStitches)} stitches
                             tall and may not be legible once stitched. Aim for at least {MIN_LETTERING_STITCHES}:
                             enlarge the lettering or the canvas, or remove it from the image and add it with
@@ -5357,7 +5376,7 @@ function Index() {
                         {detailWarning?.fit.warn && (
                           <>
                         <p>
-                          At {meshCount} mesh on {canvasDims.width}&quot; × {canvasDims.height}&quot;, your
+                          At {meshCount} mesh on {len(canvasDims.width)} × {len(canvasDims.height)}, your
                           design is {detailWarning?.currentStitches} stitches across.{" "}
                           {detailWarning?.fit.reason === "fine-linework"
                             ? "About " + Math.round((detailWarning?.fit.subStitch ?? 0) * 100) +
@@ -5393,8 +5412,7 @@ function Index() {
                           setDetailWarning(null);
                         }}
                       >
-                        Use {detailWarning.suggestion.mesh} mesh at {detailWarning.suggestion.inches}
-                        &quot; × {detailWarning.suggestion.inches}&quot;
+                        Use {detailWarning.suggestion.mesh} mesh at {len(detailWarning.suggestion.inches)} × {len(detailWarning.suggestion.inches)}
                       </Button>
                     )}
                     <Button
@@ -5780,7 +5798,7 @@ function Index() {
                   </p>
                   <p>
                     <span className="text-muted-foreground">Size:</span>{" "}
-                    {canvasDims.width > 0 ? canvasDims.width.toFixed(1) : "?"}" × {canvasDims.height > 0 ? canvasDims.height.toFixed(1) : "?"}"
+                    {canvasDims.width > 0 ? len(canvasDims.width) : "?"} × {canvasDims.height > 0 ? len(canvasDims.height) : "?"}
                   </p>
                   <p>
                     <span className="text-muted-foreground">Mesh:</span> {meshCount}
