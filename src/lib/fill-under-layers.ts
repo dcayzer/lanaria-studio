@@ -108,3 +108,34 @@ export function fillUnderLayers(
   }
   return out ?? newBase;
 }
+
+/**
+ * For designs saved before the stitches under lettering and motifs were kept:
+ * each hidden stitch takes the colour of the nearest stitch that shows, so
+ * the base underneath matches its surroundings.
+ */
+export function uncoverBase(grid: string[][], hidden: Uint8Array): string[][] {
+  const h = grid.length, w = grid[0]?.length ?? 0;
+  const out = grid.map((r) => r.slice());
+  const done = new Uint8Array(w * h);
+  let queue: number[] = [];
+  for (let i = 0; i < w * h; i++) if (!hidden[i]) { done[i] = 1; queue.push(i); }
+  if (!queue.length) return out;
+  while (queue.length) {
+    const next: number[] = [];
+    for (const i of queue) {
+      const x = i % w, y = (i - x) / w;
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const X = x + dx, Y = y + dy;
+        if (X < 0 || Y < 0 || X >= w || Y >= h) continue;
+        const j = Y * w + X;
+        if (done[j]) continue;
+        done[j] = 1;
+        out[Y][X] = out[y][x];
+        next.push(j);
+      }
+    }
+    queue = next;
+  }
+  return out;
+}

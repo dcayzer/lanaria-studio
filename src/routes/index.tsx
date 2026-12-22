@@ -109,7 +109,7 @@ import { drawBrickComposition, type BrickSlotImages } from "@/lib/brick-compose"
 import { chartToCodeGrid, codeGridToChart } from "@/lib/chart-layer-compositor";
 import { applyBackgroundFill, backgroundFillFromChart, type FillSpec } from "@/lib/chart-data";
 import { liftPicture } from "@/lib/lift-picture";
-import { fillUnderLayers, hiddenMask } from "@/lib/fill-under-layers";
+import { fillUnderLayers, hiddenMask, uncoverBase } from "@/lib/fill-under-layers";
 import { LengthInput, formatLength, unitLabel, type SizeUnit } from "@/components/LengthInput";
 import { bakeEditedLettering, editsUnderLettering, letteringRecolours, letteringCopiedElsewhere } from "@/lib/bake-lettering";
 import { useAuth } from "@/lib/auth-context";
@@ -1942,12 +1942,18 @@ function Index() {
       window.alert(`Could not save the design's picture: ${msg}`);
       throw e;
     }
+    // The stitches under the lettering and motifs are kept as well, so after
+    // reopening, moving or changing them never leaves the old ones behind.
+    let chartBase: ChartData | null = null;
+    if (chartData && chartBaseRef.current && lastCompositeRef.current) {
+      try { chartBase = foldManualEdits(syncedMotifs).base; } catch { chartBase = null; }
+    }
     const row = {
       user_id: user.id,
       name,
       category,
       chart_data: chartData as unknown as Json,
-      design_meta: designMeta as unknown as Json,
+      design_meta: { ...designMeta, chartBase } as unknown as Json,
       thumbnail_url,
       stitch_progress: progressGrid ? serializeProgress(gridToSnapshot(progressGrid)) : null,
     };
@@ -1995,10 +2001,16 @@ function Index() {
     if (loadedChart && Array.isArray(meta.placedMotifs)) {
       meta.placedMotifs = syncMotifs(loadedChart, meta.placedMotifs as PlacedMotif[], (meta.overlayOrder as string[] | undefined) ?? []);
     }
+    const savedBase = meta.chartBase as ChartData | null | undefined;
+    delete meta.chartBase;
     applyDesignSnapshot(await snapshotWithFreshLinks(meta));
     setChartData(loadedChart);
-    chartBaseRef.current = loadedChart;
+    const baseFits = !!(savedBase && loadedChart && savedBase.width === loadedChart.width && savedBase.height === loadedChart.height);
+    chartBaseRef.current = baseFits ? savedBase! : loadedChart;
     lastCompositeRef.current = loadedChart;
+    // Designs saved before the stitches underneath were kept: rebuild them
+    // from the surrounding stitches once the lettering and motifs are known.
+    recoverBaseRef.current = !!loadedChart && !baseFits;
     setCurrentDesignId(data.id);
     setCurrentDesignName(data.name);
     setCurrentDesignCategory(data.category ?? null);
@@ -2902,6 +2914,7 @@ function Index() {
   const prevRenderSettingsRef = useRef<LayerSettings | null>(null);
   const prevRenderMotifsRef = useRef<PlacedMotif[] | null>(null);
   const lastLayerUndoAtRef = useRef(0);
+  const recoverBaseRef = useRef(false);
   const layerStatesRef = useRef(new WeakMap<object, LayerState>());
   // Set when a layer change has already drawn the chart for new placed motifs,
   // so the live redraw below skips that one run. Redrawing again would hand
@@ -3138,6 +3151,18 @@ function Index() {
     }
     if (!chartBaseRef.current || !lastCompositeRef.current || !chartDataRef.current) return;
     const includeBorder = true; // borders are stamped client-side in every mode (single authority)
+    if (recoverBaseRef.current) {
+      recoverBaseRef.current = false;
+      const b = chartBaseRef.current;
+      recomposeChart(b, includeBorder); // works out where the layers sit
+      const hid = hiddenMask(lastLayersRef.current ?? [], b.width, b.height, LAYER_SENTINEL);
+      const uncovered = uncoverBase(chartToCodeGrid(b), hid);
+      const byCode = new Map(b.palette.map((p) => [p.id, p] as const));
+      chartBaseRef.current = { ...codeGridToChart(uncovered, (c) => byCode.get(c)!), stitchLayer: b.stitchLayer, backgroundFill: b.backgroundFill, lines: b.lines, symbolChoices: b.symbolChoices };
+      lastCompositeRef.current = recomposeChart(chartBaseRef.current, includeBorder);
+      // The rebuilt chart is the reopened design: nothing to fold in.
+      chartDataRef.current = lastCompositeRef.current;
+    }
     noteBeforeLayerChange();
     const folded = foldManualEdits(placedMotifs);
     const updatedBase = folded.base;
