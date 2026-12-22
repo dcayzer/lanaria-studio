@@ -1133,6 +1133,7 @@ function Index() {
 
   const handleStartNewDesign = () => {
     designEpochRef.current++;
+    setSavedChartKey(null);
     setShowResetDialog(false);
     localStorage.removeItem(DRAFT_KEY);
 
@@ -2011,6 +2012,8 @@ function Index() {
     // Designs saved before the stitches underneath were kept: rebuild them
     // from the surrounding stitches once the lettering and motifs are known.
     recoverBaseRef.current = !!loadedChart && !baseFits;
+    noteSavedChartRef.current = !!loadedChart;
+    if (!loadedChart) setSavedChartKey(null);
     setCurrentDesignId(data.id);
     setCurrentDesignName(data.name);
     setCurrentDesignCategory(data.category ?? null);
@@ -2915,6 +2918,12 @@ function Index() {
   const prevRenderMotifsRef = useRef<PlacedMotif[] | null>(null);
   const lastLayerUndoAtRef = useRef(0);
   const recoverBaseRef = useRef(false);
+  // A reopened saved design brings its chart back. The design-step settings
+  // the chart was built from are noted, so Generate Chart becomes "Rebuild
+  // chart from design" and only lights up once one of them changes.
+  const [savedChartKey, setSavedChartKey] = useState<string | null>(null);
+  const noteSavedChartRef = useRef(false);
+  const [confirmRebuild, setConfirmRebuild] = useState(false);
   const layerStatesRef = useRef(new WeakMap<object, LayerState>());
   // Set when a layer change has already drawn the chart for new placed motifs,
   // so the live redraw below skips that one run. Redrawing again would hand
@@ -3222,6 +3231,7 @@ function Index() {
   useEffect(() => { setDetailAck(false); }, [generatedImageUrl, meshCount, canvasDims.width, canvasDims.height]);
 
   const handleGenerateChart = async (acknowledged = false) => {
+    setSavedChartKey(null);
     if (!threadBrand) return;
     const w = Math.round(canvasDims.width * meshCount);
     const h = Math.round(canvasDims.height * meshCount);
@@ -3568,6 +3578,21 @@ function Index() {
     }
   }
 
+  // What the chart's stitches are built from (lettering, the monogram, the
+  // border and motifs are drawn live on top, so they need no rebuild).
+  const chartInputsKey = JSON.stringify([
+    threadBrand, canvasShape, meshCount, finishedWidth, finishedHeight, imageMode,
+    (generatedImageUrl ?? "").split("?")[0], imageRect, isPortrait, imageArtStyle, patternLayout, brickPatternMode,
+    Object.fromEntries(Object.entries(brickSlots).map(([k, v]) => [k, (v?.url ?? "").split("?")[0]])),
+    maxColours, shading, brightness, saturation, contrast,
+  ]);
+  const fromSavedDesign = !!chartData && savedChartKey !== null;
+  const savedDesignUnchanged = fromSavedDesign && savedChartKey === chartInputsKey;
+  useEffect(() => {
+    if (!noteSavedChartRef.current) return;
+    noteSavedChartRef.current = false;
+    setSavedChartKey(chartInputsKey);
+  });
   const widthNum = parseFloat(finishedWidth) || 0;
   const heightNum = parseFloat(finishedHeight) || 0;
   const stitchGridWidth = Math.round(canvasDims.width * meshCount);
@@ -5301,10 +5326,18 @@ function Index() {
                 </p>
               </div>
 
+              {fromSavedDesign && (
+                <p className="text-center text-xs italic text-muted-foreground">
+                  {savedDesignUnchanged
+                    ? "This is the chart from your saved design. Change something in the design steps above to rebuild it."
+                    : "You've changed the design steps. Rebuild the chart to use them."}
+                </p>
+              )}
               <Button
-                onClick={() => void handleGenerateChart()}
+                onClick={() => (fromSavedDesign ? setConfirmRebuild(true) : void handleGenerateChart())}
                 disabled={
                   isCharting ||
+                  savedDesignUnchanged ||
                   !threadBrand ||
                   !(canvasDims.width > 0) ||
                   !(canvasDims.height > 0) ||
@@ -5325,10 +5358,39 @@ function Index() {
                     <Loader2 className="mr-2 h-4 w-4 animate-spin" />
                     Generating chart…
                   </>
+                ) : fromSavedDesign ? (
+                  "Rebuild chart from design"
                 ) : (
                   "Generate Chart"
                 )}
               </Button>
+
+              <Dialog open={confirmRebuild} onOpenChange={setConfirmRebuild}>
+                <DialogContent>
+                  <DialogHeader>
+                    <DialogTitle className="font-serif">Rebuild the chart?</DialogTitle>
+                    <DialogDescription>
+                      The chart will be built again from your design steps. Anything you changed on
+                      the chart itself, such as painting, fills or colour changes, will be replaced.
+                      Your saved design isn't changed until you save again.
+                    </DialogDescription>
+                  </DialogHeader>
+                  <div className="flex flex-col gap-2 pt-2">
+                    <Button
+                      onClick={() => {
+                        setConfirmRebuild(false);
+                        setSavedChartKey(null);
+                        void handleGenerateChart();
+                      }}
+                    >
+                      Rebuild chart
+                    </Button>
+                    <Button variant="outline" onClick={() => setConfirmRebuild(false)}>
+                      Keep my chart
+                    </Button>
+                  </div>
+                </DialogContent>
+              </Dialog>
 
               {chartError && (
                 <p className="text-center text-sm text-destructive">{chartError}</p>
