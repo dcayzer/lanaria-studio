@@ -44,6 +44,7 @@ import {
   SectionHeading,
   IVORY,
   type BorderStyleId,
+  BORDER_DEFAULT_COLOURS,
 } from "@/components/design-page/parts";
 import { ThreadShoppingList, type ThreadChoice } from "@/components/ThreadShoppingList";
 import { makeLayer, rotateCells, type Layer, type Quarter } from "@/lib/layer-model";
@@ -525,6 +526,12 @@ function Index() {
     "scandi-double": [null, null],
     "oak-and-acorn": [null, null],
     "scalloped-tulips": [null, null, null],
+    "large-waves": [null, null],
+    "small-wave": [null, null],
+    hellenic: [null, null],
+    squiggle: [null, null, null],
+    chain: [null],
+    scroll: [null],
   });
 
   // Canvas Specification
@@ -918,7 +925,7 @@ function Index() {
           const gh = Math.max(1, Math.round(canvasDims.height * meshCount));
           const layer = borderToLayer(
             "fit-border",
-            { style: opts.borderStyle, colors: opts.borderColors.map((c) => c ?? "#3B4F35") },
+            { style: opts.borderStyle, colors: opts.borderColors.map((c, i) => c ?? BORDER_DEFAULT_COLOURS[i] ?? "#3B4F35") },
             gw, gh, palette, LAYER_SENTINEL,
           );
           const ins = layer ? borderInsets(layer.cells, LAYER_SENTINEL) : null;
@@ -990,7 +997,7 @@ function Index() {
         : shapeMask(opts.canvasShape ?? canvasShape, previewGridW, previewGridH, canvasDims.width, canvasDims.height);
       const borderLayer = borderToLayer(
         "preview-border",
-        { style: opts.borderStyle, colors: opts.borderColors.map((c) => c ?? fallbackBorderColor) },
+        { style: opts.borderStyle, colors: opts.borderColors.map((c, i) => c ?? BORDER_DEFAULT_COLOURS[i] ?? fallbackBorderColor) },
         previewGridW, previewGridH, palette, LAYER_SENTINEL,
         borderShapeMask,
       );
@@ -1177,6 +1184,12 @@ function Index() {
       "scandi-double": [null, null],
       "oak-and-acorn": [null, null],
       "scalloped-tulips": [null, null, null],
+      "large-waves": [null, null],
+      "small-wave": [null, null],
+      hellenic: [null, null],
+      squiggle: [null, null, null],
+      chain: [null],
+      scroll: [null],
       });
 
     // Canvas spec
@@ -2140,7 +2153,7 @@ function Index() {
     if (!w || !h || borderStyle === "none" || canvasShape !== "rectangle" || !palette.length) return null;
     const layer = borderToLayer(
       "inside-border",
-      { style: borderStyle, colors: (borderColors[borderStyle] ?? []).map((c) => c ?? "#3B4F35") },
+      { style: borderStyle, colors: (borderColors[borderStyle] ?? []).map((c, i) => c ?? BORDER_DEFAULT_COLOURS[i] ?? "#3B4F35") },
       w, h, palette, LAYER_SENTINEL,
     );
     return layer ? insideBorderMask(layer.cells as string[][], LAYER_SENTINEL) : null;
@@ -2228,7 +2241,7 @@ function Index() {
     if (cache.has(key)) return cache.get(key);
     const layer = borderToLayer(
       "letter-area",
-      { style, colors: colors.map((c) => c ?? "#3B4F35") },
+      { style, colors: colors.map((c, i) => c ?? BORDER_DEFAULT_COLOURS[i] ?? "#3B4F35") },
       gw, gh, palette, LAYER_SENTINEL,
     );
     const area = layer ? letterAreaInsideBorder(layer.cells as string[][], LAYER_SENTINEL) : undefined;
@@ -2278,7 +2291,7 @@ function Index() {
       ? letterAreaFor(gridW, gridH, borderStyle, borderColors[borderStyle] ?? [], canvasShape)
       : undefined;
     if (includeBorder) {
-      const supportedBorderStyles = ["simple", "double", "poppy", "flowers", "ladder", "interlock", "spades", "small-flowers", "scandi-double", "oak-and-acorn", "scalloped-tulips"];
+      const supportedBorderStyles = ["simple", "double", "poppy", "flowers", "ladder", "interlock", "spades", "small-flowers", "scandi-double", "oak-and-acorn", "scalloped-tulips", "large-waves", "small-wave", "hellenic", "squiggle", "chain", "scroll"];
       if (supportedBorderStyles.includes(borderStyle)) {
         const fallbackBorderColor = "#3B4F35";
         // Non-rectangular canvases pass the real shape mask so borderToLayer
@@ -2291,7 +2304,7 @@ function Index() {
           : shapeMask(canvasShape, gridW, gridH, canvasDims.width, canvasDims.height);
         const bl = borderToLayer(
           "border",
-          { style: borderStyle, colors: borderColors[borderStyle].map((c) => c ?? fallbackBorderColor) },
+          { style: borderStyle, colors: borderColors[borderStyle].map((c, i) => c ?? BORDER_DEFAULT_COLOURS[i] ?? fallbackBorderColor) },
           gridW, gridH, palette, LAYER_SENTINEL,
           borderShapeMask,
         );

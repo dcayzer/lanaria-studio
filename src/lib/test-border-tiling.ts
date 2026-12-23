@@ -8,8 +8,8 @@ import { HAND_BORDERS } from "../data/hand-charted-borders";
 import { tileHandBorder } from "./hand-charted-border-tiling";
 
 // Motifs that face one way round the frame, so a mirror image is not expected.
-const DIRECTIONAL = new Set(["small-flowers", "oak-and-acorn"]);
-const SOLID = new Set(["spades", "oak-and-acorn"]);
+const DIRECTIONAL = new Set(["small-flowers", "oak-and-acorn", "large-waves", "small-wave", "scroll", "hellenic"]);
+const SOLID = new Set(["spades", "oak-and-acorn", "large-waves", "small-wave", "hellenic"]);
 let failed = 0;
 const fail = (m: string) => {
   failed++;

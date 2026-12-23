@@ -244,9 +244,12 @@ function runLength(border: HandBorder, i: number): number {
 export function frameLength(border: HandBorder, target: number): number {
   const corners = 2 * border.corner.width;
   const fits: number[] = [];
-  for (let i = 0; corners + runLength(border, i) <= target; i++)
+  // A border with a long repeat (Scroll) may also close with no whole repeat,
+  // just the run ending, so it still fits smaller canvases.
+  const first = border.tiling === "simple" && border.minRepeats === 0 && (border.runEnd ?? 0) > 0 ? -1 : 0;
+  for (let i = first; corners + runLength(border, i) <= target; i++)
     fits.push(corners + runLength(border, i));
-  if (!fits.length) return corners + runLength(border, 0);
+  if (!fits.length) return corners + runLength(border, first);
   // The frame is centred on the canvas, so an odd leftover puts it one stitch
   // nearer one edge. Take the next size down instead when that keeps the
   // margin small (at most 12 stitches all told).

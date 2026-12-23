@@ -24,9 +24,19 @@ export const BORDER_STYLES = [
   { id: "scandi-double", label: "Scandi Double", layers: 2 },
   { id: "oak-and-acorn", label: "Oak and Acorn", layers: 2 },
   { id: "scalloped-tulips", label: "Scalloped Tulips", layers: 3 },
+  { id: "large-waves", label: "Large Waves", layers: 2 },
+  { id: "small-wave", label: "Small Wave", layers: 2 },
+  { id: "hellenic", label: "Hellenic", layers: 2 },
+  { id: "squiggle", label: "Squiggle", layers: 3 },
+  { id: "chain", label: "Chain", layers: 1 },
+  { id: "scroll", label: "Scroll", layers: 1 },
 ] as const;
 
 export type BorderStyleId = (typeof BORDER_STYLES)[number]["id"];
+
+/** Colours for border layers not yet chosen: distinct, so a two- or
+ *  three-colour border shows its pattern rather than one solid block. */
+export const BORDER_DEFAULT_COLOURS = ["#3B4F35", "#8A2428", "#C9A04A"];
 
 /** Renders a sample string using the ACTUAL charted glyphs, so the picker
  *  shows what will really be stitched rather than a CSS lookalike. */
@@ -143,9 +153,9 @@ export function BorderPreview({
   colors: (string | null)[];
 }) {
   const fallback = "#3B4F35";
-  const c1 = colors[0] ?? fallback;
-  const c2 = colors[1] ?? c1;
-  const c3 = colors[2] ?? c2;
+  const c1 = colors[0] ?? BORDER_DEFAULT_COLOURS[0] ?? fallback;
+  const c2 = colors[1] ?? BORDER_DEFAULT_COLOURS[1];
+  const c3 = colors[2] ?? BORDER_DEFAULT_COLOURS[2];
 
   // All borders are drawn INSIDE the canvas rect (20,20)-(180,120).
   // Use an inset frame at (24,24)-(176,116).
