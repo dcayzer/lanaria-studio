@@ -298,7 +298,7 @@ function hexToRgb(hex: string): [number, number, number] {
   return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
 }
 
-function nearestThread(hex: string, palette: ThreadColor[]): ThreadColor {
+export function nearestThread(hex: string, palette: ThreadColor[]): ThreadColor {
   const [r, g, b] = hexToRgb(hex);
   let best = palette[0];
   let bestD = Infinity;

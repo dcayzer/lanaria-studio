@@ -53,7 +53,7 @@ import { mergeManualEdit } from "@/lib/merge-manual-edit";
 import { mergeManualEditAttributed } from "@/lib/merge-manual-edit-attributed";
 import { syncMotifsToChart } from "@/lib/sync-motifs-to-chart";
 import { applyLayerEdits } from "@/lib/merge-manual-edit-attributed";
-import { textToLayer, monogramToLayer, previewGrid, measureTextOnCanvas, letterFit, type LetterArea } from "@/lib/glyph-layers";
+import { textToLayer, monogramToLayer, previewGrid, measureTextOnCanvas, letterFit, nearestThread, type LetterArea } from "@/lib/glyph-layers";
 import { HAND_FONTS, type HandFont } from "@/data/hand-charted-fonts";
 import { OPEN_FONTS } from "@/data/open-fonts-fixed";
 import { COMBINED_FONTS, COMBINED_PART_IDS } from "@/data/combined-fonts";
@@ -2189,6 +2189,8 @@ function Index() {
   // run against THESE, not freshly-rebuilt layers -- a rebuild would already
   // reflect the new positions and would mis-attribute every moved cell.
   const lastLayersRef = useRef<Layer[] | null>(null);
+  // Set when folding chart edits changed a lettering or border colour.
+  const foldRecolouredRef = useRef(false);
   // Lettering left off the chart while the Background tool fills, so it can
   // still be shown faintly and act as a wall for taps.
   const liftedLetteringRef = useRef<Layer[]>([]);
@@ -2446,22 +2448,38 @@ function Index() {
       const rec = letteringRecolours(lastComposite, edited, layers, LAYER_SENTINEL, live);
       // Lettering colours are kept as the thread's hex; the chart uses codes.
       const swapHex = (m: Map<string, string> | undefined, hex: string | null): string | null => {
-        if (!m || !hex) return null;
-        const from = palette.find((t) => t.hex.toLowerCase() === hex.toLowerCase())?.code;
+        if (!m || !hex || !palette.length) return null;
+        // The thread the colour was drawn in, found the way the layers find it.
+        const from = nearestThread(hex.startsWith("#") ? hex : `#${hex}`, palette).code;
         const to = from ? m.get(from) : undefined;
         if (!to) return null;
         return palette.find((t) => t.code === to)?.hex ?? edited.palette.find((p) => p.id === to)?.hex ?? null;
       };
       const t = rec.swaps.get("text");
       const tc = swapHex(t, textColor), ts = swapHex(t, textShadowColor);
-      if (tc) setTextColor(tc);
-      if (ts) setTextShadowColor(ts);
+      if (tc) { setTextColor(tc); foldRecolouredRef.current = true; }
+      if (ts) { setTextShadowColor(ts); foldRecolouredRef.current = true; }
+      // The border recoloured on the chart (in the key, say) takes the new
+      // colours itself; otherwise it is rebuilt in its old colours.
+      const br = letteringRecolours(lastComposite, edited, layers, LAYER_SENTINEL, ["border"]).swaps.get("border");
+      if (br) {
+        const cur = borderColors[borderStyle] ?? [];
+        const n = BORDER_STYLES.find((b) => b.id === borderStyle)?.layers ?? cur.length;
+        const next = Array.from({ length: n }, (_, i) => {
+          const shown = cur[i] ?? BORDER_DEFAULT_COLOURS[i] ?? "#3B4F35";
+          return swapHex(br, shown) ?? cur[i] ?? null;
+        });
+        if (next.some((c, i) => c !== (cur[i] ?? null))) {
+          setBorderColors((prev) => ({ ...prev, [borderStyle]: next }));
+          foldRecolouredRef.current = true;
+        }
+      }
       const mo = rec.swaps.get("mono");
       if (mo) {
         const next = initialColors.map((c) => swapHex(mo, c) ?? c);
-        if (next.some((c, i) => c !== initialColors[i])) setInitialColors(next);
+        if (next.some((c, i) => c !== initialColors[i])) { setInitialColors(next); foldRecolouredRef.current = true; }
         const ms = swapHex(mo, monogramShadowColor);
-        if (ms) setMonogramShadowColor(ms);
+        if (ms) { setMonogramShadowColor(ms); foldRecolouredRef.current = true; }
       }
       result.base = editsUnderLettering(result.base, lastComposite, edited, layers, LAYER_SENTINEL, live, rec.cells);
     }
@@ -3073,8 +3091,12 @@ function Index() {
     rememberLayers(next, folded.motifs);
     // The editor already added the chart before the fill to its Undo list.
     undoableChartRef.current = "replace";
+    // Lettering or border colours the fold changed are drawn by the redraw
+    // that follows, so it must not be skipped.
+    const recoloured = foldRecolouredRef.current;
+    foldRecolouredRef.current = false;
     if (folded.motifs !== placedMotifs) {
-      motifsAlreadyDrawnRef.current = true;
+      if (!recoloured) motifsAlreadyDrawnRef.current = true;
       setPlacedMotifs(folded.motifs);
     }
     setChartData(next);
