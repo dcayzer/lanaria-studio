@@ -142,6 +142,17 @@ import {
 /** Hand-charted borders whose pattern only closes at certain sizes. */
 const CLEAN_SIZE_BORDERS = new Set<string>(["flowers"]);
 
+// A design or draft saved before a border was added has no colours for it, so
+// every border gets a full set of colour slots (unset slots stay null).
+function withAllBorders(saved: Record<string, (string | null)[]> | null | undefined): Record<BorderStyleId, (string | null)[]> {
+  const out = {} as Record<BorderStyleId, (string | null)[]>;
+  for (const b of BORDER_STYLES) {
+    const prev = saved?.[b.id] ?? [];
+    out[b.id] = Array.from({ length: b.layers }, (_, i) => prev[i] ?? null);
+  }
+  return out;
+}
+
 export const Route = createFileRoute("/")({
   head: () => ({
     meta: [
@@ -1375,7 +1386,7 @@ function Index() {
       setLetterPlace((d.letterPlace as typeof letterPlace | undefined) ?? {});
       setOverlayOrder((d.overlayOrder as string[] | undefined) ?? []);
       if (d.borderStyle !== undefined) setBorderStyle(d.borderStyle);
-      if (d.borderColors !== undefined) setBorderColors(d.borderColors);
+      if (d.borderColors !== undefined) setBorderColors(withAllBorders(d.borderColors));
       if (d.meshCount !== undefined) setMeshCount(d.meshCount);
       if (d.canvasShape !== undefined) setCanvasShape(d.canvasShape);
       if (d.finishedWidth !== undefined) setFinishedWidth(d.finishedWidth);
@@ -1662,7 +1673,7 @@ function Index() {
       monogramFontCss: currentMonogramFont,
       monogramPos,
       borderStyle,
-      borderColors: borderColors[borderStyle],
+      borderColors: borderColors[borderStyle] ?? [],
       imageOnly,
       canvasShape,
       brickPatternMode,
@@ -1705,7 +1716,7 @@ function Index() {
     monogramPos,
     borderStyle,
 
-    borderColors: borderColors[borderStyle],
+    borderColors: borderColors[borderStyle] ?? [],
     brightness,
     saturation,
     contrast,
@@ -1872,7 +1883,7 @@ function Index() {
     setLetterPlace((d.letterPlace as typeof letterPlace | undefined) ?? {});
     setOverlayOrder((d.overlayOrder as string[] | undefined) ?? []);
     if (d.borderStyle !== undefined) setBorderStyle(d.borderStyle as BorderStyleId);
-    if (d.borderColors !== undefined) setBorderColors(d.borderColors as Record<BorderStyleId, (string | null)[]>);
+    if (d.borderColors !== undefined) setBorderColors(withAllBorders(d.borderColors as Record<string, (string | null)[]>));
     if (d.canvasShape !== undefined) setCanvasShape(d.canvasShape as CanvasShape);
     if (d.meshCount !== undefined) setMeshCount(d.meshCount as number);
     if (d.finishedWidth !== undefined) setFinishedWidth(d.finishedWidth as string);
@@ -2304,7 +2315,7 @@ function Index() {
           : shapeMask(canvasShape, gridW, gridH, canvasDims.width, canvasDims.height);
         const bl = borderToLayer(
           "border",
-          { style: borderStyle, colors: borderColors[borderStyle].map((c, i) => c ?? BORDER_DEFAULT_COLOURS[i] ?? fallbackBorderColor) },
+          { style: borderStyle, colors: (borderColors[borderStyle] ?? []).map((c, i) => c ?? BORDER_DEFAULT_COLOURS[i] ?? fallbackBorderColor) },
           gridW, gridH, palette, LAYER_SENTINEL,
           borderShapeMask,
         );
@@ -4405,7 +4416,7 @@ function Index() {
                                 <p className="text-xs uppercase tracking-[0.2em] text-muted-foreground">
                                   Border colours
                                 </p>
-                                {borderColors[borderStyle].map((hex, i) => (
+                                {(borderColors[borderStyle] ?? Array(BORDER_STYLES.find((b) => b.id === borderStyle)?.layers ?? 0).fill(null)).map((hex, i) => (
                                   <ColorPicker
                                     key={i}
                                     label={`Layer ${i + 1}`}
@@ -4413,7 +4424,7 @@ function Index() {
                                     selectedHex={hex}
                                     onSelect={(value) => {
                                       const next = { ...borderColors };
-                                      const layers = [...next[borderStyle]];
+                                      const layers = [...(next[borderStyle] ?? Array(BORDER_STYLES.find((b) => b.id === borderStyle)?.layers ?? 0).fill(null))];
                                       layers[i] = value;
                                       next[borderStyle] = layers;
                                       setBorderColors(next);
@@ -4431,7 +4442,7 @@ function Index() {
                                 </p>
                                 <BorderPreview
                                   styleId={borderStyle}
-                                  colors={borderColors[borderStyle]}
+                                  colors={borderColors[borderStyle] ?? []}
                                 />
                                 <p className="mt-4 text-sm italic text-muted-foreground">
                                   {BORDER_STYLES.find((b) => b.id === borderStyle)?.label} border
