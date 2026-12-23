@@ -33,6 +33,11 @@ const STYLE = "Elegant vintage folk-art illustration in a refined, traditional E
 // Words drawn into a picture cannot be stitched cleanly; the model adds them
 // to scenes (signs, plaques, door lettering) unless told not to.
 const NO_TEXT = "No text, letters, words, numbers or signage anywhere in the picture.";
+// A monogram, initials or a cipher would be drawn as a letter, but lettering is
+// added in the app in the customer's own font. The model is asked for the
+// surround only, with its centre left open.
+const LETTER_WORDS = /\b(monogram(?:med)?|initials?|ciphers?|letters?|lettering|alphabet)\b/i;
+const EMPTY_CENTRE = "The centre is left as a plain empty space with nothing in it, no letter, initial or monogram.";
 const HOUSE = "Symmetrical building with a front door, simple rectangular four-pane windows and one chimney.";
 const DRINK = "Salt rim and citrus pith in cream, not pure white.";
 const SIDE = "Side profile view, seen directly from the side.";
@@ -100,6 +105,7 @@ function buildPrompt(subject: string, rewritten?: string, artStyle?: unknown): s
   if (muted) extras.push("Muted, faded palette.");
   if (/\b(house|cottage|manor|townhouse|building)\b/i.test(text)) extras.push(HOUSE);
   if (/\b(margarita|salt(ed)?[- ]rim(med)?)\b/i.test(original)) extras.push(DRINK);
+  if (LETTER_WORDS.test(original)) extras.push(EMPTY_CENTRE);
   // The drawing style goes straight after the user's own words, ahead of the
   // app's appended wording, so the model gives it weight.
   const cut = text.indexOf(", single subject");
@@ -117,6 +123,22 @@ function reply(body: unknown, status = 200): Response {
     status,
     headers: { ...corsHeaders, "Content-Type": "application/json" },
   });
+}
+
+/** Drops the words that ask for a letter; the surround they describe stays. */
+export function withoutLetters(words: string): string | undefined {
+  if (!LETTER_WORDS.test(words)) return undefined;
+  const out = words
+    .replace(/\b(?:with|and|featuring|showing|bearing|containing)\s+(?:an?\s+|the\s+|my\s+|our\s+)?(?:[\w-]+\s+)?(?:monogram|initials?|cipher|letters?|lettering)(?:\s+[A-Z]{1,3}\b)?/gi, "")
+    // "letter A", "initials JR": the letters go too.
+    .replace(/\b(?:letters?|initials?|lettering)(?:\s+[A-Z]{1,3}\b)?\s*/g, "")
+    .replace(/\b(?:Letters?|Initials?|Lettering)(?:\s+[A-Z]{1,3}\b)?\s*/g, "")
+    // "monogram crest" keeps the crest; a monogram on its own becomes the frame.
+    .replace(/\b(?:monogram(?:med)?|ciphers?)\b(?=\s+(?!with\b|and\b|in\b|of\b)[a-z])\s*/gi, "")
+    .replace(/\b(?:monogram(?:med)?|ciphers?|alphabet)\b/gi, "ornamental frame")
+    .replace(/\b([Aa]) ornamental\b/g, "$1n ornamental")
+    .replace(/\s{2,}/g, " ").replace(/\s+,/g, ",").replace(/^\s*(?:in|of)\s+/i, "frame of ").trim();
+  return out || "ornamental frame";
 }
 
 /** Returns undefined (keep the user's words) unless one of the fixed rules applies. */
@@ -201,7 +223,8 @@ Deno.serve(async (req) => {
     held = reservation.id;
 
     const { words } = userWords(positivePrompt);
-    const rewritten = placeObjects(words);
+    const placed = placeObjects(words);
+    const rewritten = withoutLetters(placed ?? words) ?? placed;
     if (rewritten) console.log("rewritten:", words, "=>", rewritten);
     const prompt = buildPrompt(positivePrompt, rewritten, artStyle);
     // OpenAI's image model (the one behind ChatGPT Images) is used whenever an

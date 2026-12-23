@@ -48,6 +48,7 @@ export function GlyphPreview({
   maxPx = 240,
   rotation = 0,
   letterSpacing,
+  wordSpacing,
 }: {
   fontId: string | null;
   sample: string;
@@ -56,12 +57,13 @@ export function GlyphPreview({
   maxPx?: number;
   rotation?: Quarter;
   letterSpacing?: number;
+  wordSpacing?: number;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   useEffect(() => {
     const cv = canvasRef.current;
     if (!cv) return;
-    const grid = previewGrid(fontId, sample, rotation, letterSpacing);
+    const grid = previewGrid(fontId, sample, rotation, letterSpacing, wordSpacing);
     const h = grid.length;
     const w = grid[0]?.length ?? 1;
     if (!h || !w) return;
@@ -84,7 +86,7 @@ export function GlyphPreview({
         ctx.fillRect(c * cell, r * cell, cell, cell);
       }
     }
-  }, [fontId, sample, hex, shadowHex, maxPx, rotation, letterSpacing]);
+  }, [fontId, sample, hex, shadowHex, maxPx, rotation, letterSpacing, wordSpacing]);
   return <canvas ref={canvasRef} style={{ imageRendering: "pixelated" }} />;
 }
 

@@ -55,6 +55,13 @@ export type TextSpec = {
    *  Omit for the original default (1, same as the old hardcoded CHAR_SPACING)
    *  so any TextSpec that predates this field renders byte-identical to before. */
   letterSpacing?: number;
+  /** Stitches added to (or, below 0, taken off) the font's own gap between
+   *  words. Omit or 0 for the font's natural gap. */
+  wordSpacing?: number;
+  /** Stitches added to (or taken off) the gap between lines. Omit or 0 for
+   *  the usual one-stitch gap; below 0 lines move closer, into the empty
+   *  space a tall font leaves above and below its letters. */
+  lineSpacing?: number;
   /** What to do when the lettering is wider or taller than the space even at
    *  its smallest size. Omit to leave it as it is (it gets a warning):
    *  "shrink" redraws it smaller to fit, "wrap" lets a word carry on to the
@@ -148,8 +155,10 @@ type GlyphSource = {
   fixedW: number | null;
   /** Reference width used to size wrapping. */
   refW: number;
-  /** Advance used for a space when the font has no space glyph. */
+  /** Advance used for a space. */
   spaceW: number;
+  /** Rows between lines of lettering (may be below 0 to close them up). */
+  lineGap: number;
   colours: 1 | 2;
   /** Case forced on input, or null to leave it alone. */
   forceCase: "upper" | "lower" | null;
@@ -173,6 +182,7 @@ const LEGACY_SOURCE: GlyphSource = {
   fixedW: FONT_W,
   refW: FONT_W,
   spaceW: FONT_W,
+  lineGap: LINE_SPACING,
   colours: 1,
   forceCase: "upper",
   rows: (ch) => FONT[ch] || FONT[ch.toUpperCase()] || FONT["?"],
@@ -239,6 +249,7 @@ function handSource(font: HandFont): GlyphSource {
     // No hand-charted font includes a space glyph, so give the space a real
     // advance derived from the font's own scale rather than collapsing words.
     spaceW: Math.max(2, Math.round(maxW / 3)),
+    lineGap: LINE_SPACING,
     colours: font.colours,
     // An uppercase-only font must not receive lowercase input (and vice
     // versa) or every glyph would miss. Fonts covering both cases are left
@@ -255,6 +266,16 @@ function handSource(font: HandFont): GlyphSource {
   };
 }
 
+/** The font with the customer's word and line gaps applied. */
+function spacedSource(src: GlyphSource, wordSpacing?: number, lineSpacing?: number): GlyphSource {
+  if (!wordSpacing && !lineSpacing) return src;
+  return {
+    ...src,
+    spaceW: Math.max(1, src.spaceW + (wordSpacing ?? 0)),
+    lineGap: Math.max(-(src.boxH - 2), src.lineGap + (lineSpacing ?? 0)),
+  };
+}
+
 function sourceFor(fontId: string | null | undefined): GlyphSource {
   if (!fontId) return LEGACY_SOURCE;
   const f = findHandFont(fontId);
@@ -263,6 +284,9 @@ function sourceFor(fontId: string | null | undefined): GlyphSource {
 
 /** Advance width of one character. A glyph the font doesn't have takes no space. */
 function advanceFor(src: GlyphSource, ch: string): number {
+  // The built-in font's blank space glyph is as wide as spaceW, so this is
+  // the same width as before for it, and lets the word gap be changed.
+  if (ch === " ") return src.spaceW;
   const rows = src.rows(ch);
   if (rows) return src.fixedW ?? Math.max(1, src.inkWidthFor(ch) - src.kernAfterFor(ch));
   if (ch === " ") return src.spaceW;
@@ -325,8 +349,9 @@ export function previewGrid(
   sample: string,
   rotation: Quarter = 0,
   letterSpacing?: number,
+  wordSpacing?: number,
 ): string[][] {
-  const src = sourceFor(fontId);
+  const src = spacedSource(sourceFor(fontId), wordSpacing);
   const str =
     src.forceCase === "upper" ? sample.toUpperCase()
     : src.forceCase === "lower" ? sample.toLowerCase()
@@ -379,7 +404,7 @@ function chooseBlockLayout(
   while (scale >= 1) {
     const nativeMaxW = Math.max(src.refW, Math.floor(boxWidthCells / scale));
     const lines = wrapWords(str, nativeMaxW, spacing, src, breakWords);
-    const blockH = lines.length * src.boxH * scale + Math.max(0, lines.length - 1) * LINE_SPACING * scale;
+    const blockH = lines.length * src.boxH * scale + Math.max(0, lines.length - 1) * src.lineGap * scale;
     if (blockH <= maxCanvasH || scale === 1) return { lines, scale, nativeRefW: nativeMaxW };
     scale--;
   }
@@ -397,7 +422,7 @@ function rasterizeBlock(
   src: GlyphSource,
   secondary: string | null,
 ): { cells: string[][]; width: number; height: number } {
-  const totalH = lines.length * src.boxH + Math.max(0, lines.length - 1) * LINE_SPACING;
+  const totalH = lines.length * src.boxH + Math.max(0, lines.length - 1) * src.lineGap;
   const width = Math.max(1, nativeRefW);
   const cells: string[][] = Array.from(
     { length: Math.max(1, totalH) },
@@ -438,7 +463,7 @@ function rasterizeBlock(
       }
       cx += advanceFor(src, ch) + spacing;
     }
-    rowOffset += src.boxH + LINE_SPACING;
+    rowOffset += src.boxH + src.lineGap;
   });
   return { cells, width, height: cells.length };
 }
@@ -509,7 +534,7 @@ function planTextLayout(
   gridH: number,
   preferredScale: number = canvasScaleFor(gridW, gridH),
 ): { src: GlyphSource; str: string; lines: string[]; scale: number; nativeRefW: number; spacing: number; shrink: number } {
-  const src = sourceFor(text.fontId);
+  const src = spacedSource(sourceFor(text.fontId), text.wordSpacing, text.lineSpacing);
   const str =
     src.forceCase === "upper" ? text.text.toUpperCase()
     : src.forceCase === "lower" ? text.text.toLowerCase()
@@ -524,7 +549,7 @@ function planTextLayout(
     let shrink = 1;
     if (text.fit === "shrink" && scale === 1) {
       const blockW = Math.max(nativeRefW, ...lines.map((l) => measureWidth(l, 1, spacing, src)));
-      const blockH = lines.length * src.boxH + Math.max(0, lines.length - 1) * LINE_SPACING;
+      const blockH = lines.length * src.boxH + Math.max(0, lines.length - 1) * src.lineGap;
       const rot = text.rotation ?? 0;
       const [w, h] = rot === 90 || rot === 270 ? [blockH, blockW] : [blockW, blockH];
       shrink = Math.min(1, Math.floor(gridW * 0.95) / w, Math.floor(gridH * 0.9) / h);
@@ -605,7 +630,7 @@ export function measureTextOnCanvas(
   if (!text || !text.text.trim() || !text.color) return null;
   const a = areaOr(area, gridW, gridH);
   const { src, lines, scale, nativeRefW, shrink } = planTextLayout(text, a.w, a.h, canvasScaleFor(gridW, gridH));
-  const nativeH = lines.length * src.boxH + Math.max(0, lines.length - 1) * LINE_SPACING;
+  const nativeH = lines.length * src.boxH + Math.max(0, lines.length - 1) * src.lineGap;
   const w = (shrink < 1 ? Math.max(1, Math.round(nativeRefW * shrink)) : nativeRefW) * scale;
   const h = (shrink < 1 ? Math.max(1, Math.round(nativeH * shrink)) : nativeH) * scale;
   // Rotation is lossless reindexing; for 90/270 the reported footprint swaps

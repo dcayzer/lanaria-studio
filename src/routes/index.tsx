@@ -430,6 +430,10 @@ function Index() {
   // charted cells and could not be stitched cleanly.
   const [textRotation, setTextRotation] = useState<Quarter>(0);
   const [textLetterSpacing, setTextLetterSpacing] = useState<number>(1);
+  // Stitches added to or taken off the font's own gaps between words and
+  // between lines; 0 is the font's natural spacing.
+  const [textWordSpacing, setTextWordSpacing] = useState<number>(0);
+  const [textLineSpacing, setTextLineSpacing] = useState<number>(0);
   // What to do when the lettering is too big for the space at its smallest size.
   const [textFit, setTextFit] = useState<"none" | "shrink" | "wrap">("none");
   const [monogramRotation, setMonogramRotation] = useState<Quarter>(0);
@@ -1052,6 +1056,8 @@ function Index() {
           shadowColor: textShadowColor,
           rotation: textRotation,
           letterSpacing: textLetterSpacing,
+          wordSpacing: textWordSpacing,
+          lineSpacing: textLineSpacing,
           fit: textFit === "none" ? undefined : textFit,
         },
         previewGridW, previewGridH, palette, LAYER_SENTINEL, opts.textPos, previewLetterArea,
@@ -1168,6 +1174,8 @@ function Index() {
     setTextFontId(TEXT_FONTS[0].id);
     setTextColor(null);
     setTextLetterSpacing(1);
+    setTextWordSpacing(0);
+    setTextLineSpacing(0);
 
     // Monogram
     setInitials(["", "", ""]);
@@ -1373,6 +1381,8 @@ function Index() {
       if (d.monogramShadowColor !== undefined) setMonogramShadowColor(d.monogramShadowColor);
       if (d.textRotation !== undefined) setTextRotation(d.textRotation as Quarter);
       if (d.textLetterSpacing !== undefined) setTextLetterSpacing(d.textLetterSpacing as number);
+    setTextWordSpacing(typeof d.textWordSpacing === "number" ? d.textWordSpacing : 0);
+    setTextLineSpacing(typeof d.textLineSpacing === "number" ? d.textLineSpacing : 0);
       setTextFit(d.textFit === "shrink" || d.textFit === "wrap" ? d.textFit : "none");
       if (d.monogramRotation !== undefined) setMonogramRotation(d.monogramRotation as Quarter);
 
@@ -1432,7 +1442,7 @@ function Index() {
         const draft = {
           savedAt: Date.now(),
           openStep, activeTab, threadBrand,
-          textValue, textFontId, textColor, textShadowColor, textRotation, textLetterSpacing, textFit,
+          textValue, textFontId, textColor, textShadowColor, textRotation, textLetterSpacing, textWordSpacing, textLineSpacing, textFit,
           initials, initialColors, monogramCount, monogramStyle, monogramShadowColor, monogramRotation,
 
           textPos, monogramPos, textAlign, textWrapEnabled, textBoxWidthFrac, lettersOverBorder, placedMotifs, letterPlace, overlayOrder,
@@ -1460,7 +1470,7 @@ function Index() {
     return () => clearTimeout(t);
   }, [
     openStep, activeTab, threadBrand,
-    textValue, textFontId, textColor, textShadowColor, textRotation, textLetterSpacing, textFit,
+    textValue, textFontId, textColor, textShadowColor, textRotation, textLetterSpacing, textWordSpacing, textLineSpacing, textFit,
     initials, initialColors, monogramCount, monogramStyle, monogramShadowColor, monogramRotation,
 
     textPos, monogramPos, textAlign, textWrapEnabled, textBoxWidthFrac, lettersOverBorder, placedMotifs, letterPlace, overlayOrder,
@@ -1705,6 +1715,8 @@ function Index() {
     textBoxWidthFrac,
     textRotation,
     textLetterSpacing,
+    textWordSpacing,
+    textLineSpacing,
     textFit,
     textShadowColor,
     monogramRotation,
@@ -1840,7 +1852,7 @@ function Index() {
   function buildDesignSnapshot() {
     return {
       openStep, activeTab, threadBrand,
-      textValue, textFontId, textColor, textShadowColor, textRotation, textLetterSpacing, textFit,
+      textValue, textFontId, textColor, textShadowColor, textRotation, textLetterSpacing, textWordSpacing, textLineSpacing, textFit,
       initials, initialColors, monogramCount, monogramStyle, monogramShadowColor, monogramRotation,
 
       textPos, monogramPos, textAlign, textWrapEnabled, textBoxWidthFrac, lettersOverBorder, placedMotifs, letterPlace, overlayOrder,
@@ -1870,6 +1882,8 @@ function Index() {
     if (d.monogramShadowColor !== undefined) setMonogramShadowColor(d.monogramShadowColor as string | null);
     if (d.textRotation !== undefined) setTextRotation(d.textRotation as Quarter);
     if (d.textLetterSpacing !== undefined) setTextLetterSpacing(d.textLetterSpacing as number);
+    setTextWordSpacing(typeof d.textWordSpacing === "number" ? d.textWordSpacing : 0);
+    setTextLineSpacing(typeof d.textLineSpacing === "number" ? d.textLineSpacing : 0);
     setTextFit(d.textFit === "shrink" || d.textFit === "wrap" ? d.textFit : "none");
     if (d.monogramRotation !== undefined) setMonogramRotation(d.monogramRotation as Quarter);
 
@@ -2175,6 +2189,9 @@ function Index() {
   // run against THESE, not freshly-rebuilt layers -- a rebuild would already
   // reflect the new positions and would mis-attribute every moved cell.
   const lastLayersRef = useRef<Layer[] | null>(null);
+  // Lettering left off the chart while the Background tool fills, so it can
+  // still be shown faintly and act as a wall for taps.
+  const liftedLetteringRef = useRef<Layer[]>([]);
   const maxColoursBeforeEditRef = useRef<number | null>(null);
   const lastCompositeRef = useRef<ChartData | null>(null);
   const chartDataRef = useRef<ChartData | null>(null);
@@ -2354,11 +2371,15 @@ function Index() {
         shadowColor: textShadowColor,
         rotation: textRotation,
         letterSpacing: textLetterSpacing,
+          wordSpacing: textWordSpacing,
+          lineSpacing: textLineSpacing,
           fit: textFit === "none" ? undefined : textFit,
 
       },
       gridW, gridH, palette, LAYER_SENTINEL, textPos, letterArea,
     );
+    const lifted: Layer[] = [];
+    if (tl && fillingBackground && !bakedLetteringRef.current.text) lifted.push(placeLettering(tl, letterPlace.text));
     if (tl && !fillingBackground && !bakedLetteringRef.current.text) stack.push(placeLettering(tl, letterPlace.text));
     const ml = monogramToLayer(
       "mono",
@@ -2371,6 +2392,8 @@ function Index() {
 
       gridW, gridH, palette, LAYER_SENTINEL, monogramPos, letterArea,
     );
+    if (ml && fillingBackground && !bakedLetteringRef.current.mono) lifted.push(placeLettering(ml, letterPlace.mono));
+    liftedLetteringRef.current = lifted;
     if (ml && !fillingBackground && !bakedLetteringRef.current.mono) stack.push(placeLettering(ml, letterPlace.mono));
     layers.push(...orderOverlay(stack));
     return layers;
@@ -2750,6 +2773,16 @@ function Index() {
                 <span className="w-9 shrink-0 text-right tabular-nums text-[11px]">{Math.round(textBoxWidthFrac * 100)}%</span>
               </div>
             )}
+            {([
+              ["Word spacing", textWordSpacing, setTextWordSpacing, -6, 12],
+              ["Line spacing", textLineSpacing, setTextLineSpacing, -12, 12],
+            ] as const).map(([label, value, set, min, max]) => (
+              <div key={label} className="flex items-center gap-3">
+                <span className="w-24 shrink-0 text-[11px] text-muted-foreground">{label}</span>
+                <Slider value={[value]} min={min} max={max} step={1} onValueChange={([v]) => set(v)} aria-label={label} />
+                <span className="w-9 shrink-0 text-right tabular-nums text-[11px]">{value > 0 ? `+${value}` : value}</span>
+              </div>
+            ))}
           </>
         )}
         <label className="flex items-center justify-between gap-2">
@@ -2930,7 +2963,7 @@ function Index() {
   // motif stacking order sit, so Undo can put a layer change back exactly.
   function layerSettingsNow() {
     return {
-      letterPlace, textValue, textColor, textShadowColor, textRotation, textLetterSpacing, textFit, textPos,
+      letterPlace, textValue, textColor, textShadowColor, textRotation, textLetterSpacing, textWordSpacing, textLineSpacing, textFit, textPos,
       textAlign, textWrapEnabled, textBoxWidthFrac, lettersOverBorder, initials, initialColors, monogramCount,
       monogramShadowColor, monogramRotation, monogramPos, borderStyle, borderColors, overlayOrder,
     };
@@ -3007,7 +3040,7 @@ function Index() {
       if ((Object.keys(st) as (keyof LayerSettings)[]).some((k) => st[k] !== now[k])) {
         changed = true;
         setLetterPlace(st.letterPlace); setTextValue(st.textValue); setTextColor(st.textColor);
-        setTextShadowColor(st.textShadowColor); setTextRotation(st.textRotation); setTextLetterSpacing(st.textLetterSpacing);
+        setTextShadowColor(st.textShadowColor); setTextRotation(st.textRotation); setTextLetterSpacing(st.textLetterSpacing); setTextWordSpacing(st.textWordSpacing); setTextLineSpacing(st.textLineSpacing);
         setTextFit(st.textFit); setTextPos(st.textPos); setTextAlign(st.textAlign); setTextWrapEnabled(st.textWrapEnabled);
         setTextBoxWidthFrac(st.textBoxWidthFrac); setLettersOverBorder(st.lettersOverBorder); setInitials(st.initials);
         setInitialColors(st.initialColors); setMonogramCount(st.monogramCount); setMonogramShadowColor(st.monogramShadowColor);
@@ -3207,7 +3240,7 @@ function Index() {
     showLayerChange(next, folded.motifs);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
-    textValue, textColor, textShadowColor, textRotation, textLetterSpacing, textFit, textPos, textAlign, textWrapEnabled, textBoxWidthFrac, lettersOverBorder,
+    textValue, textColor, textShadowColor, textRotation, textLetterSpacing, textWordSpacing, textLineSpacing, textFit, textPos, textAlign, textWrapEnabled, textBoxWidthFrac, lettersOverBorder,
     initials, initialColors, monogramCount, monogramShadowColor, monogramRotation, monogramPos,
     borderStyle, borderColors[borderStyle], placedMotifs, letterPlace, overlayOrder, fillingBackground,
   ]);
@@ -3919,6 +3952,7 @@ function Index() {
                                         shadowHex={textShadowColor}
                                         maxPx={200}
                                         letterSpacing={textLetterSpacing}
+                                        wordSpacing={textWordSpacing}
                                       />
                                     </span>
 
@@ -3949,6 +3983,31 @@ function Index() {
                               </div>
                             </div>
 
+                            {([
+                              ["Word spacing", textWordSpacing, setTextWordSpacing, -6, 12, "Gap between words, in stitches more or less than the font's own."],
+                              ["Line spacing", textLineSpacing, setTextLineSpacing, -12, 12, "Gap between lines when the wording runs onto more than one, in stitches more or less than usual."],
+                            ] as const).map(([label, value, set, min, max, help]) => (
+                              <div key={label} className="space-y-2">
+                                <Label className="font-serif text-base">{label}</Label>
+                                <div className="flex items-center gap-3">
+                                  <input
+                                    type="range"
+                                    min={min}
+                                    max={max}
+                                    step={1}
+                                    value={value}
+                                    onChange={(e) => set(Number(e.target.value) || 0)}
+                                    className="w-40"
+                                    aria-label={label}
+                                  />
+                                  <span className="w-6 text-center text-xs font-medium tabular-nums">
+                                    {value > 0 ? `+${value}` : value}
+                                  </span>
+                                  <span className="text-xs text-muted-foreground">{help}</span>
+                                </div>
+                              </div>
+                            ))}
+
 
 
                             {textValue && textColor && (() => {
@@ -3965,6 +4024,8 @@ function Index() {
                                   shadowColor: textShadowColor,
                                   rotation: textRotation,
                                   letterSpacing: textLetterSpacing,
+          wordSpacing: textWordSpacing,
+          lineSpacing: textLineSpacing,
           fit: textFit === "none" ? undefined : textFit,
                                 };
                               const footprint = measureTextOnCanvas(textSpec, gw, gh, area);
@@ -4030,6 +4091,7 @@ function Index() {
                                       maxPx={280}
                                       rotation={textRotation}
                                       letterSpacing={textLetterSpacing}
+                                        wordSpacing={textWordSpacing}
                                     />
                                   </div>
                                 </>
@@ -5697,7 +5759,7 @@ function Index() {
                       sizeStep: shrink > 1 ? 2 - shrink : m.scale,
                       keepBackground: !!m.keepBackground,
                     };
-                  }).concat((lastLayersRef.current ?? [])
+                  }).concat([...(lastLayersRef.current ?? []), ...(fillingBackground ? liftedLetteringRef.current : [])]
                     .filter((l) => l.id === "text" || l.id === "mono")
                     .map((l) => {
                       const place = letterPlace[l.id as "text" | "mono"];

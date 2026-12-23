@@ -13,6 +13,7 @@ import {
   type ProgressGrid,
 } from "@/lib/progress-tracking";
 import { regionAt } from "@/lib/flood-fill";
+import { visibleAreaAt } from "@/lib/visible-area";
 import {
   resolveSymbols,
   cellRender,
@@ -493,6 +494,29 @@ export function StitchChart({
 
   // Modes
   const [mode, setMode] = useState<Mode>(progressOnly ? "progress" : "none");
+  // Background tool: the stitches motifs and lettering cover. They are lifted
+  // off while filling, so they are drawn faintly on top and act as walls when
+  // an area is tapped, so the tap takes only the area that can be seen.
+  const coverCodes = useMemo(() => {
+    const out = new Map<number, string>();
+    if (mode !== "background" || !placedMotifs?.length) return out;
+    const W = chart.width, H = chart.height;
+    for (const pm of placedMotifs) {
+      for (let r = 0; r < pm.height; r++) for (let c = 0; c < pm.width; c++) {
+        const code = pm.cells[r]?.[c];
+        if (!code || code === motifSentinel) continue;
+        for (let dy = 0; dy < pm.scale; dy++) {
+          const y = pm.offset.y + r * pm.scale + dy;
+          if (y < 0 || y >= H) continue;
+          for (let dx = 0; dx < pm.scale; dx++) {
+            const x = pm.offset.x + c * pm.scale + dx;
+            if (x >= 0 && x < W) out.set(y * W + x, code);
+          }
+        }
+      }
+    }
+    return out;
+  }, [mode, placedMotifs, motifSentinel, chart.width, chart.height]);
   useEffect(() => { onModeChange?.(mode); }, [mode, onModeChange]);
   // Display-only View panel (view mode + guides). Independent of `mode` so the
   // editing state machine is untouched.
@@ -1663,6 +1687,19 @@ export function StitchChart({
         ctx.fillRect(x * cellSize, y * cellSize, cellSize, cellSize);
       }
     }
+    if (mode === "background" && coverCodes.size > 0) {
+      const hexById = new Map<string, string>();
+      for (const p of chart.palette) hexById.set(p.id, p.hex);
+      ctx.save();
+      ctx.globalAlpha = 0.6;
+      for (const [idx, code] of coverCodes) {
+        const hex = hexById.get(code);
+        if (!hex) continue;
+        ctx.fillStyle = hex;
+        ctx.fillRect((idx % chart.width) * cellSize, Math.floor(idx / chart.width) * cellSize, cellSize, cellSize);
+      }
+      ctx.restore();
+    }
 
     // tile-fill-mode flood-selected region
     if (mode === "tileFill" && tileFillSelection.size > 0) {
@@ -2159,6 +2196,7 @@ export function StitchChart({
     shapeThickness,
     paintColor,
     placedMotifs,
+    coverCodes,
     selectedMotifId,
     motifDrag,
     motifSentinel,
@@ -2667,13 +2705,15 @@ export function StitchChart({
       const area = new Set<number>();
       for (const seed of withMirror([cell.idx])) {
         if (area.has(seed)) continue;
-        for (const i of regionAt(
-          { cells: pixels, width: chart.width, height: chart.height },
-          seed % chart.width,
-          (seed / chart.width) | 0,
-          notStitchableBg >= 0 ? { sentinel: notStitchableBg } : {},
-        ))
-          if (bgAllowed(i)) area.add(i);
+        const region = coverCodes.size
+          ? visibleAreaAt(pixels, chart.width, chart.height, seed, coverCodes, notStitchableBg)
+          : regionAt(
+              { cells: pixels, width: chart.width, height: chart.height },
+              seed % chart.width,
+              (seed / chart.width) | 0,
+              notStitchableBg >= 0 ? { sentinel: notStitchableBg } : {},
+            );
+        for (const i of region) if (bgAllowed(i)) area.add(i);
       }
       const add = !selection.has(cell.idx);
       setSelection((prev) => {
@@ -5739,7 +5779,7 @@ export function StitchChart({
           </button>
           {placedMotifs && placedMotifs.length > 0 && (
             <p className="w-full text-[11px] text-muted-foreground">
-              Lettering and motifs are lifted off while you fill, so the background goes underneath them. They come back on top when you leave Background.
+              Lettering and motifs show faintly while you fill. Tapping takes only the area you can see, such as the space inside a frame, and the colour goes underneath them too. They come back on top when you leave Background.
             </p>
           )}
           {insideBorder && (
