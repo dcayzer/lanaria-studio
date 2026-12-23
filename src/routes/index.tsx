@@ -111,6 +111,7 @@ import { applyBackgroundFill, backgroundFillFromChart, type FillSpec } from "@/l
 import { liftPicture } from "@/lib/lift-picture";
 import { fillUnderLayers, hiddenMask, uncoverBase } from "@/lib/fill-under-layers";
 import { LengthInput, formatLength, unitLabel, type SizeUnit } from "@/components/LengthInput";
+import { parseTuning, tuneCanvas, tunedCopy } from "@/lib/image-tuning";
 import { bakeEditedLettering, editsUnderLettering, letteringRecolours, letteringCopiedElsewhere } from "@/lib/bake-lettering";
 import { useAuth } from "@/lib/auth-context";
 import { buildChartPdf } from "@/lib/chart-pdf";
@@ -775,8 +776,10 @@ function Index() {
     ctx.fillRect(0, 0, w, h);
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = "source-over";
-    ctx.filter = filter;
     ctx.drawImage(img, 0, 0, w, h);
+    // On the pixels, not ctx.filter, which Safari ignores (image-tuning.ts).
+    const t = parseTuning(filter);
+    if (t) tuneCanvas(canvas, t);
     return canvas;
   }
 
@@ -880,7 +883,7 @@ function Index() {
       try {
         const img = await loadImage(opts.baseImageUrl, true);
         const r = opts.imageRect;
-        if (opts.imageFilter) ctx.filter = opts.imageFilter;
+        const tune = parseTuning(opts.imageFilter);
         let dx = r.x, dy = r.y, dw = r.w, dh = r.h;
         if (opts.shapeSafeRect) {
           const scan = await detectSubject(opts.baseImageUrl);
@@ -893,8 +896,7 @@ function Index() {
           }
           ({ dx, dy, dw, dh } = fitted);
         }
-        ctx.drawImage(img, dx * W, dy * H, dw * W, dh * H);
-        ctx.filter = "none";
+        ctx.drawImage(tune ? tunedCopy(img, tune) : img, dx * W, dy * H, dw * W, dh * H);
       } catch (e) {
         console.warn("Could not draw base image", e);
       }
@@ -941,9 +943,8 @@ function Index() {
           }
           dxN = fitted.dx * W; dyN = fitted.dy * H; dwN = fitted.dw * W; dhN = fitted.dh * H;
         }
-        if (opts.imageFilter) ctx.filter = opts.imageFilter;
-        ctx.drawImage(img, dxN, dyN, dwN, dhN);
-        ctx.filter = "none";
+        const tune = parseTuning(opts.imageFilter);
+        ctx.drawImage(tune ? tunedCopy(img, tune) : img, dxN, dyN, dwN, dhN);
       } catch (e) {
         console.warn("Could not draw base image", e);
       }

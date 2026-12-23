@@ -201,22 +201,31 @@ export function BorderPreview({
       {(() => {
         const hb = HAND_BORDERS.find((b) => b.id === styleId);
         if (!hb) return null;
-        const grid = tileHandBorder(hb, 40);
-        const n = grid.length;
-        const cell = IW / n;
+        // Tile it on a frame the shape of the preview, large enough for the
+        // border's corners to sit apart (deep borders such as Oak and Acorn
+        // filled a small square frame solid, and a square frame ran past the
+        // bottom of the oblong preview).
+        const depth = hb.corner?.height ?? 8;
+        const tw = Math.max(40, depth * 7);
+        const th = Math.max(Math.round((tw * IH) / IW), depth * 4);
+        const grid = tileHandBorder(hb, tw, th);
+        const rows = grid.length, cols = grid[0]?.length ?? 0;
+        if (!rows || !cols) return null;
+        const cell = Math.min(IW / cols, IH / rows);
+        const ox = IX1 + (IW - cols * cell) / 2, oy = IY1 + (IH - rows * cell) / 2;
         const roleColors = [c1, c2, c3];
         const rects: ReactElement[] = [];
-        for (let r = 0; r < n; r++) {
-          for (let c = 0; c < n; c++) {
+        for (let r = 0; r < rows; r++) {
+          for (let c = 0; c < cols; c++) {
             const role = grid[r][c];
             if (!role) continue;
             rects.push(
               <rect
                 key={`${r}-${c}`}
-                x={IX1 + c * cell}
-                y={IY1 + r * cell}
-                width={cell + 0.5}
-                height={cell + 0.5}
+                x={ox + c * cell}
+                y={oy + r * cell}
+                width={cell + 0.3}
+                height={cell + 0.3}
                 fill={roleColors[role - 1] ?? c1}
               />,
             );
