@@ -22,6 +22,12 @@ export function keepPaleSubject(
   rw: number, rh: number, ox: number, oy: number,
   bgSet: Set<number>,
   threadFor: (rgb: Rgb) => number, // a thread for this colour that is not the background's
+  // Stitches that must stay background: just outside shapes whose edges were
+  // evened (mirror-parts.ts), so the picture's own uneven edge is not drawn back.
+  locked?: Uint8Array,
+  // Where each stitch's picture now comes from: a shape stood up straight by
+  // mirror-parts.ts moved its stitches.
+  sourceOf?: Int32Array,
 ): { components: number; cells: number } {
   const n = srcW * srcH;
   // Background colour: the artwork under the background thread's stitches.
@@ -134,7 +140,7 @@ export function keepPaleSubject(
       const gx = colOf[x];
       if (gx < 0 || gx >= gridW) continue;
       const cell = gy * gridW + gx;
-      if (!bgSet.has(grid[cell])) continue;
+      if (!sourceOf && !bgSet.has(grid[cell])) continue;
       const i = y * srcW + x;
       vAll[cell]++;
       if (near[i] && !reached[i]) { vIn[cell]++; vR[cell] += src[i * 3]; vG[cell] += src[i * 3 + 1]; vB[cell] += src[i * 3 + 2]; }
@@ -143,9 +149,11 @@ export function keepPaleSubject(
   let cells = 0;
   const cache = new Map<number, number>();
   for (let cell = 0; cell < G; cell++) {
-    if (!vAll[cell]) continue;
-    if (vIn[cell] < vAll[cell] * 0.6) continue;
-    const rgb: Rgb = [vR[cell] / vIn[cell], vG[cell] / vIn[cell], vB[cell] / vIn[cell]];
+    if (locked?.[cell] || !bgSet.has(grid[cell])) continue;
+    const from = sourceOf ? sourceOf[cell] : cell;
+    if (!vAll[from]) continue;
+    if (vIn[from] < vAll[from] * 0.6) continue;
+    const rgb: Rgb = [vR[from] / vIn[from], vG[from] / vIn[from], vB[from] / vIn[from]];
     const key = ((rgb[0] >> 3) << 10) | ((rgb[1] >> 3) << 5) | (rgb[2] >> 3);
     let t = cache.get(key);
     if (t === undefined) { t = threadFor(rgb); cache.set(key, t); }

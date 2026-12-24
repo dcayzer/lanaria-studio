@@ -16,9 +16,16 @@ export function traceInteriorLines(
   grid: Uint16Array, gridW: number, gridH: number,
   rw: number, rh: number, ox: number, oy: number,
   paletteRgb: ([number, number, number] | null)[],
+  // Stitches not to draw on: round shapes evened by mirror-parts.ts, so the
+  // picture's uneven edge is not drawn back.
+  locked?: Uint8Array,
+  // Where each stitch's picture now comes from: a shape stood up straight by
+  // mirror-parts.ts moved its stitches, and its lines are read from where
+  // the stitches were.
+  sourceOf?: Int32Array,
 ): number {
   const N = gridW * gridH;
-  const frac = new Float32Array(N), sum = new Float32Array(N * 3);
+  let frac = new Float32Array(N), sum = new Float32Array(N * 3);
   const sx = srcW / rw, sy = srcH / rh;
   for (let gy = 0; gy < rh; gy++) for (let gx = 0; gx < rw; gx++) {
     const x0 = Math.floor(gx * sx), x1 = Math.max(x0 + 1, Math.floor((gx + 1) * sx));
@@ -32,12 +39,22 @@ export function traceInteriorLines(
     }
     frac[c] = all ? dark / all : 0;
   }
+  if (sourceOf) {
+    const f2 = new Float32Array(N), s2 = new Float32Array(N * 3);
+    for (let i = 0; i < N; i++) {
+      const j = sourceOf[i];
+      f2[i] = frac[j];
+      s2[i * 3] = sum[j * 3]; s2[i * 3 + 1] = sum[j * 3 + 1]; s2[i * 3 + 2] = sum[j * 3 + 2];
+    }
+    frac = f2; sum = s2;
+  }
   const darkIdx: number[] = [];
   paletteRgb.forEach((p, i) => { if (p && lum(...p) < 60) darkIdx.push(i); });
   if (!darkIdx.length) return 0;
   const cand = new Uint8Array(N);
   for (let y = 1; y < gridH - 1; y++) for (let x = 1; x < gridW - 1; x++) {
     const i = y * gridW + x, p = paletteRgb[grid[i]];
+    if (locked?.[i]) continue;
     if (!p || darkIdx.includes(grid[i]) || lum(...p) < 70 || frac[i] < 0.2 || frac[i] > 0.75) continue;
     // Not a light detail on a darker ground (lettering, highlights): the
     // stitches round it must be about as light as it, or lighter.

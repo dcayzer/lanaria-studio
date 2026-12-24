@@ -12,6 +12,7 @@ import { exactRepeats } from "./geometric-repeat.ts";
 import { decode, Image } from "https://deno.land/x/imagescript@1.2.17/mod.ts";
 import { runStructuralPass, identifyOutermostRegion } from "./structural-model.ts";
 import { regularizeSymmetricShapes } from "./subject-symmetry.ts";
+import { mirrorSymmetricParts, type MirrorReport } from "./mirror-parts.ts";
 import { tidyStrayStitches } from "./stray-tidy.ts";
 import { tidyShading } from "./shade-tidy.ts";
 import { redrawSmallLettering } from "./lettering.ts";
@@ -2368,8 +2369,13 @@ Deno.serve(async (req) => {
 
     // Even up shapes that are meant to be symmetrical. Photographs are left
     // alone, as is the brick (five separate panels on one canvas).
+    let mirrored: MirrorReport | null = null;
     if (inputType !== "photo" && shape !== "brick") {
-      const symmetry = regularizeSymmetricShapes(remapped, gridW, gridH, outPalette, outUsage);
+      // The symmetrical parts of each shape first (a carrot's body, not its
+      // leaves), at any of the four mirror lines a grid allows.
+      mirrored = mirrorSymmetricParts(remapped, gridW, gridH, outPalette, outUsage);
+      console.log("mirrored parts:", JSON.stringify(mirrored.parts));
+      const symmetry = regularizeSymmetricShapes(remapped, gridW, gridH, outPalette, outUsage, mirrored.evened);
       console.log("symmetric shapes:", JSON.stringify(symmetry.shapes));
     }
 
@@ -2484,6 +2490,8 @@ Deno.serve(async (req) => {
             symMap[String(newIdx)] = SYMBOLS[newIdx % SYMBOLS.length];
             return newIdx;
           },
+          mirrored?.outsideEvened,
+          mirrored?.sourceOf,
         );
         if (kept.cells) {
           // Usage counts follow the grid.
@@ -2497,7 +2505,13 @@ Deno.serve(async (req) => {
     // Eyes: make each one at least a stitch (eyes.ts). After every tidy pass,
     // so nothing folds it away again.
     {
-      const eyePoints = await eyePointsPromise;
+      // A shape stood up straight (mirror-parts.ts) no longer lines up with
+      // the picture, so its eyes are left as charted.
+      const eyePoints = (await eyePointsPromise).filter((p) => {
+        if (!mirrored) return true;
+        const gx = Math.floor(p.x * rw) + ox, gy = Math.floor(p.y * rh) + oy;
+        return !(gx >= 0 && gy >= 0 && gx < gridW && gy < gridH && mirrored.straightened[gy * gridW + gx]);
+      });
       if (eyePoints.length) {
         const placedEyes = placeEyes(
           eyePoints, srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy,
@@ -2525,7 +2539,7 @@ Deno.serve(async (req) => {
     // Interior line work: dark lines thinner than a stitch (interior-lines.ts).
     if (inputType !== "photo") {
       const prgb = outPalette.map((p) => (!p || p.id === "BG" || String(p.id).includes("NOT_STITCHABLE") ? null : hexToRgb(p.hex)));
-      const n = traceInteriorLines(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, prgb);
+      const n = traceInteriorLines(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, prgb, mirrored?.outsideEvened, mirrored?.sourceOf);
       console.log("interior lines:", n);
       console.log("one outline:", unifyOutline(remapped, gridW, gridH, prgb));
     }

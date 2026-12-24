@@ -49,6 +49,9 @@ export function regularizeSymmetricShapes(
   gridH: number,
   palette: Array<{ hex: string }>,
   usage: Record<string, number>,
+  // Stitches whose edges mirror-parts.ts has already evened: their edges are
+  // left as they are (the outline colour and halo are still tidied here).
+  evened?: Uint8Array,
 ): SymmetryReport {
   const report: SymmetryReport = { shapes: [] };
   const N = gridW * gridH;
@@ -134,7 +137,9 @@ export function regularizeSymmetricShapes(
       grid[i] = colour;
       moved++;
     };
+    const alreadyEven = !!evened && cells.filter((i) => evened[i]).length >= cells.length * 0.5;
     ys.forEach((y, n) => {
+      if (alreadyEven) return;
       const { l, r } = rows.get(y)!;
       const nl = Math.round(axis - parity / 2 - half[n]), nr = Math.round(axis + parity / 2 + half[n]);
       if (nl < 0 || nr >= gridW || nr <= nl) return;
