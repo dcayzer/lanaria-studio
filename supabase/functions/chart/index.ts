@@ -20,6 +20,7 @@ import { foldRareShades } from "./rare-shades.ts";
 import { tidyLoneStitches } from "./lone-stitches.ts";
 import { traceSoftLines } from "./pale-lines.ts";
 import { traceDrawnLines } from "./drawn-lines.ts";
+import { closeOutlines } from "./outline-close.ts";
 import { holeFill, gapBridge } from "./cleanup-passes.ts";
 import { mergeNearDuplicatePaletteEntries, cullTinyEntries } from "./palette-merge.ts";
 import { ciede2000 } from "./chartability.ts";
@@ -2458,6 +2459,9 @@ Deno.serve(async (req) => {
       if (edgeBg !== undefined) {
         const soft = traceSoftLines(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, prgb, edgeBg, threadFor, outUsage, structuralProtected);
         console.log("heritage soft lines:", JSON.stringify(soft));
+        // An outline the picture draws round a shape runs unbroken (outline-close.ts).
+        const closed = closeOutlines(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, prgb, edgeBg, palRgb, (bi) => threadFor(palRgb[bi]), outUsage, structuralProtected);
+        console.log("heritage outlines closed:", JSON.stringify(closed));
       }
     }
 

@@ -12,8 +12,10 @@
 //  - the stitch is not already in a colour as dark as the line.
 // Each line takes the thread nearest its own colour (the darker middle of the
 // stroke) that is still clearly darker than the stitches it crosses, so it
-// reads: one already in the chart when close, otherwise from the brand,
-// shared by every line of about the same colour.
+// reads, and that keeps to the line's hue or is a dark neutral (a dark green
+// line never becomes navy or brown): one already in the chart when close,
+// otherwise from the brand, shared by every line of about the same colour.
+// One-stitch gaps in a line are closed.
 
 const lum = (r: number, g: number, b: number) => 0.299 * r + 0.587 * g + 0.114 * b;
 
@@ -33,7 +35,9 @@ const CONTRAST = 28;       // ...and darker than the picture either side of it b
 const MIN_SHARE = 0.16;    // a stitch needs this share of stroke pixels
 const MIN_RUN = 5;         // a line runs through at least this many stitches
 const DARKER = 18;         // the line must be this much darker (0-255) than the stitch it replaces
-const SAME_INK = 15;       // CIELAB: lines this close in colour share a thread
+const SAME_INK = 25;       // CIELAB: lines this close in colour share a thread
+const LINE_HUE = 35;       // degrees: a line's thread keeps to the line's own hue...
+const NEUTRAL = 10;        // ...or is a neutral (chroma below this): never a blue line on a green boot
 const REUSE = 12;          // CIELAB: a thread already in the chart this close to the line is used
 const LINE_CONTRAST = 25;  // a line's thread is at least this much darker (0-255) than the stitches it crosses
 
@@ -129,20 +133,30 @@ export function traceDrawnLines(
     // A line must read against what it crosses: its thread is clearly darker
     // than the stitches under it, as near the line's own colour as allows.
     const maxLum = Math.min(lum(...rgb) + DARKER, fill - LINE_CONTRAST);
-    const darkEnough = (c: [number, number, number]) => lum(...c) <= maxLum;
+    const chroma = (l: [number, number, number]) => Math.hypot(l[1], l[2]);
+    const hue = (l: [number, number, number]) => (Math.atan2(l[2], l[1]) * 180) / Math.PI;
+    const wantNeutral = chroma(want) < NEUTRAL;
+    const fits = (c: [number, number, number]) => {
+      if (lum(...c) > maxLum) return false;
+      const l = lab(...c);
+      if (chroma(l) < NEUTRAL) return true;
+      if (wantNeutral) return false;
+      const d = Math.abs(hue(l) - hue(want)) % 360;
+      return (d > 180 ? 360 - d : d) <= LINE_HUE;
+    };
     // One thread per ink: a line of about the same colour as one already
     // drawn shares its thread; otherwise a close thread in the chart, or the
     // nearest dark enough thread in the brand.
     let thread = -1;
     for (const ink of inks) {
       const p = paletteRgb[ink.thread];
-      if (p && darkEnough(p) && dE(ink.lab, want) < SAME_INK) { thread = ink.thread; break; }
+      if (p && fits(p) && dE(ink.lab, want) < SAME_INK) { thread = ink.thread; break; }
     }
     if (thread < 0) {
       let best = REUSE;
       for (const t of used) {
         const p = paletteRgb[t];
-        if (!p || !darkEnough(p)) continue;
+        if (!p || !fits(p)) continue;
         const d = dE(lab(...p), want);
         if (d < best) { best = d; thread = t; }
       }
@@ -150,8 +164,9 @@ export function traceDrawnLines(
         let bi = -1, bd = Infinity, darkest = 0, dl = Infinity;
         brandRgb.forEach((c, i) => {
           const l = lum(...c);
-          if (l < dl) { dl = l; darkest = i; }
-          if (l > maxLum) return;
+          // Fallback: the darkest neutral.
+          if (chroma(lab(...c)) < NEUTRAL && l < dl) { dl = l; darkest = i; }
+          if (!fits(c)) return;
           const d = dE(lab(...c), want);
           if (d < bd) { bd = d; bi = i; }
         });
@@ -170,6 +185,29 @@ export function traceDrawnLines(
       out.stitches++;
     }
     out.lines++;
+  }
+
+  // One-stitch gaps in a drawn line are closed: a stitch with the same line
+  // thread on two opposite sides (across, down or corner to corner) that has
+  // some stroke of its own.
+  const lineThreads = new Set(inks.map((k) => k.thread));
+  if (lineThreads.size) {
+    const snap = grid.slice();
+    const opposite = [[-1, 0, 1, 0], [0, -1, 0, 1], [-1, -1, 1, 1], [1, -1, -1, 1], [-1, 0, 1, 1], [-1, 0, 1, -1], [0, -1, 1, 1], [0, -1, -1, 1]];
+    for (let y = 1; y < gridH - 1; y++) for (let x = 1; x < gridW - 1; x++) {
+      const i = y * gridW + x;
+      if (lineThreads.has(snap[i]) || locked?.has(i) || share[i] < MIN_SHARE / 3) continue;
+      for (const [ax, ay, bx, by] of opposite) {
+        const a = (y + ay) * gridW + x + ax, b = (y + by) * gridW + x + bx;
+        if (snap[a] === snap[b] && lineThreads.has(snap[a])) {
+          usage[String(grid[i])] = Math.max(0, (usage[String(grid[i])] ?? 0) - 1);
+          usage[String(snap[a])] = (usage[String(snap[a])] ?? 0) + 1;
+          grid[i] = snap[a];
+          out.stitches++;
+          break;
+        }
+      }
+    }
   }
   return out;
 }

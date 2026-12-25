@@ -53,3 +53,15 @@ Deno.test("drawn lines: a plain picture is left alone", () => {
   assertEquals(res.stitches, 0);
   assertEquals([...grid].filter((v) => v === 1).length, 24 * 24);
 });
+
+Deno.test("drawn lines: a dark green line never takes a blue or brown thread", () => {
+  const src = canvas((x, y) => (inSquare(x, y) ? (Math.abs(y - 200) <= 1 ? INK : GREEN) : WHITE));
+  const grid = new Uint16Array(G * G).fill(0);
+  for (let y = 8; y < 32; y++) for (let x = 8; x < 32; x++) grid[y * G + x] = 1;
+  const pal: (Rgb | null)[] = [WHITE, GREEN];
+  // A brand with only a navy, a brown and a charcoal dark enough for the line.
+  const brand: Rgb[] = [WHITE, GREEN, [22, 39, 89], [69, 41, 22], [47, 49, 54]];
+  traceDrawnLines(src, S, S, grid, G, G, G, G, 0, 0, pal, brand, (bi) => { pal.push(brand[bi]); return pal.length - 1; }, {});
+  const used = new Set([...grid].filter((v) => v >= 2).map((v) => pal[v]!.join(",")));
+  assertEquals([...used], ["47,49,54"]);
+});
