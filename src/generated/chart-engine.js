@@ -11842,7 +11842,7 @@ var MIN_PART = 0.4;
 var NEUTRAL2 = 10;
 var LINE_HUE2 = 35;
 function closeOutlines(src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy, paletteRgb, ground, brandRgb, indexFor, usage, locked) {
-  const out = { shapes: 0, stitches: 0 };
+  const out = { shapes: 0, stitches: 0, outlined: new Uint8Array(gridW * gridH) };
   const N = gridW * gridH;
   const sx = srcW / rw, sy = srcH / rh;
   const n4 = (i) => {
@@ -11991,7 +11991,13 @@ function closeOutlines(src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy, pale
         usage[String(thread)] = (usage[String(thread)] ?? 0) + 1;
         grid[j] = thread;
         out.stitches++;
+        inShape.add(j);
+        shape.push(j);
       }
+      edge.length = 0;
+      for (const i of shape) if (n4(i).length < 4 || n4(i).some((j) => grid[j] === ground)) edge.push(i);
+      edgeSet.clear();
+      for (const i of edge) edgeSet.add(i);
     }
     const depth = /* @__PURE__ */ new Map();
     let front = edge.slice();
@@ -12037,6 +12043,136 @@ function closeOutlines(src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy, pale
     if (changed) {
       out.shapes++;
       out.stitches += changed;
+    }
+    for (const i of shape) out.outlined[i] = 1;
+  }
+  return out;
+}
+
+// ../../supabase/functions/chart/silhouette-steps.ts
+var MIN_SHAPE2 = 60;
+var JUMP = 3;
+var MIN_STRETCH = 5;
+function balancedStaircase(a, b, n) {
+  const levels = Math.abs(b - a) + 1, dir = Math.sign(b - a);
+  if (levels > n) return uniformStaircase(a, b, n);
+  const base = Math.floor(n / levels), extra = n - base * levels;
+  const runs = new Array(levels).fill(base);
+  for (let k = 0; k < extra; k++) runs[Math.floor((k + 0.5) * levels / extra)]++;
+  const out = [];
+  runs.forEach((r, k) => {
+    for (let i = 0; i < r; i++) out.push(a + dir * k);
+  });
+  return out;
+}
+function evenStretch(orig) {
+  const n = orig.length;
+  const fit = regularizeEdge(orig, { tol: 1, minLen: MIN_STRETCH });
+  const straight = uniformStaircase(orig[0], orig[n - 1], n);
+  if (fit.every((v, i) => v === straight[i])) {
+    const even = balancedStaircase(orig[0], orig[n - 1], n);
+    if (even.every((v, i) => Math.abs(v - orig[i]) <= 1)) return even;
+  }
+  return fit;
+}
+function evenSilhouettes(grid, W, H, ground, usage, locked, only) {
+  const out = { shapes: 0, moved: 0 };
+  const N = W * H;
+  const set = (i, c) => {
+    if (grid[i] === c || locked?.has(i)) return false;
+    usage[String(grid[i])] = Math.max(0, (usage[String(grid[i])] ?? 0) - 1);
+    usage[String(c)] = (usage[String(c)] ?? 0) + 1;
+    grid[i] = c;
+    return true;
+  };
+  const seen = new Uint8Array(N);
+  for (let s = 0; s < N; s++) {
+    if (seen[s] || grid[s] === ground) continue;
+    const shape = [s];
+    seen[s] = 1;
+    for (let k = 0; k < shape.length; k++) {
+      const i = shape[k], x = i % W, y = i / W | 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const X = x + dx, Y = y + dy;
+        if (!dx && !dy || X < 0 || Y < 0 || X >= W || Y >= H) continue;
+        const j = Y * W + X;
+        if (!seen[j] && grid[j] !== ground) {
+          seen[j] = 1;
+          shape.push(j);
+        }
+      }
+    }
+    if (shape.length < MIN_SHAPE2) continue;
+    if (only && !shape.some((i) => only[i])) continue;
+    const inShape = new Uint8Array(N);
+    for (const i of shape) inShape[i] = 1;
+    let moved = 0;
+    const side = (byRow, far) => {
+      const lenA = byRow ? H : W, lenB = byRow ? W : H;
+      const at = (a2, b) => byRow ? a2 * W + b : b * W + a2;
+      const edge = new Array(lenA).fill(-1);
+      for (let a2 = 0; a2 < lenA; a2++) {
+        if (far) {
+          for (let b = lenB - 1; b >= 0; b--) if (inShape[at(a2, b)]) {
+            edge[a2] = b;
+            break;
+          }
+        } else {
+          for (let b = 0; b < lenB; b++) if (inShape[at(a2, b)]) {
+            edge[a2] = b;
+            break;
+          }
+        }
+      }
+      let a = 0;
+      while (a < lenA) {
+        if (edge[a] < 0) {
+          a++;
+          continue;
+        }
+        let e = a;
+        while (e + 1 < lenA && edge[e + 1] >= 0 && Math.abs(edge[e + 1] - edge[e]) < JUMP) e++;
+        if (e - a + 1 >= MIN_STRETCH) {
+          const orig = edge.slice(a, e + 1);
+          const even = evenStretch(orig);
+          for (let k = 0; k < orig.length; k++) {
+            const from = orig[k], to = even[k];
+            if (from === to) continue;
+            const row = a + k;
+            const out2 = far ? 1 : -1;
+            if ((to - from) * out2 > 0) {
+              const edgeCell = at(row, from), newCell = at(row, to);
+              const innerB = from - out2;
+              const inner = innerB >= 0 && innerB < lenB && inShape[at(row, innerB)] ? grid[at(row, innerB)] : grid[edgeCell];
+              if (grid[newCell] !== ground || locked?.has(newCell) || locked?.has(edgeCell)) continue;
+              const before = row > 0 ? inShape[at(row - 1, to)] : 0, after = row + 1 < lenA ? inShape[at(row + 1, to)] : 0;
+              if (!before && !after) continue;
+              const edgeColour = grid[edgeCell];
+              set(newCell, edgeColour);
+              set(edgeCell, inner);
+              inShape[newCell] = 1;
+              moved++;
+            } else {
+              const edgeCell = at(row, from), newEdge = at(row, to);
+              if (!inShape[newEdge] || locked?.has(newEdge) || locked?.has(edgeCell)) continue;
+              const edgeColour = grid[edgeCell];
+              set(edgeCell, ground);
+              set(newEdge, edgeColour);
+              inShape[edgeCell] = 0;
+              moved++;
+            }
+          }
+        }
+        a = e + 1;
+      }
+    };
+    side(true, true);
+    side(true, false);
+    side(false, true);
+    side(false, false);
+    if (moved) {
+      out.shapes++;
+      out.moved += moved;
     }
   }
   return out;
@@ -12988,11 +13124,11 @@ function evenStroke(grid, W, H, stroke, thread, isProtected, tol = 1) {
     }
     let j = i;
     while (j + 1 < steps.length && simple[j + 1]) j++;
-    if (j - i + 1 >= MIN_STEPS) evenStretch(i, j);
+    if (j - i + 1 >= MIN_STEPS) evenStretch2(i, j);
     i = j + 1;
   }
   return res;
-  function evenStretch(a, b) {
+  function evenStretch2(a, b) {
     const orig = [];
     let jogs = 0;
     for (let k = a; k <= b; k++) {
@@ -18695,7 +18831,13 @@ Deno.serve(async (req) => {
         const soft = traceSoftLines(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, prgb, edgeBg, threadFor, outUsage, structuralProtected);
         console.log("heritage soft lines:", JSON.stringify(soft));
         const closed = closeOutlines(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, prgb, edgeBg, palRgb, (bi) => threadFor(palRgb[bi]), outUsage, structuralProtected);
-        console.log("heritage outlines closed:", JSON.stringify(closed));
+        console.log("heritage outlines closed:", JSON.stringify({ shapes: closed.shapes, stitches: closed.stitches }));
+        if (closed.shapes) {
+          const evened = evenSilhouettes(remapped, gridW, gridH, edgeBg, outUsage, structuralProtected, closed.outlined);
+          console.log("heritage edges evened:", JSON.stringify(evened));
+          const again = closeOutlines(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, prgb, edgeBg, palRgb, (bi) => threadFor(palRgb[bi]), outUsage, structuralProtected);
+          console.log("heritage outlines redrawn:", JSON.stringify({ shapes: again.shapes, stitches: again.stitches }));
+        }
       }
     }
     {

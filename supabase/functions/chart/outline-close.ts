@@ -41,8 +41,8 @@ export function closeOutlines(
   indexFor: (brandIdx: number) => number,
   usage: Record<string, number>,
   locked?: Set<number>,
-): { shapes: number; stitches: number } {
-  const out = { shapes: 0, stitches: 0 };
+): { shapes: number; stitches: number; outlined: Uint8Array } {
+  const out = { shapes: 0, stitches: 0, outlined: new Uint8Array(gridW * gridH) };
   const N = gridW * gridH;
   const sx = srcW / rw, sy = srcH / rh;
   const n4 = (i: number) => {
@@ -174,7 +174,14 @@ export function closeOutlines(
         usage[String(thread)] = (usage[String(thread)] ?? 0) + 1;
         grid[j] = thread;
         out.stitches++;
+        inShape.add(j);
+        shape.push(j);
       }
+      // The edge, again, now the notches are filled.
+      edge.length = 0;
+      for (const i of shape) if (n4(i).length < 4 || n4(i).some((j) => grid[j] === ground)) edge.push(i);
+      edgeSet.clear();
+      for (const i of edge) edgeSet.add(i);
     }
     // Every edge stitch becomes outline, except in parts only one or two
     // stitches wide: no stitch two or more in from the edge touches it,
@@ -217,6 +224,7 @@ export function closeOutlines(
       changed++;
     }
     if (changed) { out.shapes++; out.stitches += changed; }
+    for (const i of shape) out.outlined[i] = 1;
   }
   return out;
 }
