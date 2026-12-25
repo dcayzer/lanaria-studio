@@ -3434,6 +3434,9 @@ function Index() {
         inputType,
         geometric: geometricDesign,
       };
+      // A Heritage picture is charted with only the shades a stitcher can tell
+      // apart, a few of each colour in clean bands (chart/tone-budget.ts).
+      if (inputType === "photo" && imageMode !== "upload" && imageArtStyle === "heritage") chartPayload.artStyle = "heritage";
       if (maxColoursTouched) chartPayload.maxColours = Math.min(MAX_COLOURS, Math.max(2, Number(maxColours) || 2));
       // Pattern: chart the motif alone, small and square, then repeat it
       // across the whole canvas in the chosen layout (repeat-pattern.ts).

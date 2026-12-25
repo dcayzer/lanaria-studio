@@ -11330,6 +11330,155 @@ function foldRareShades(grid, palette, usage) {
   return folded;
 }
 
+// ../../supabase/functions/chart/lone-stitches.ts
+var SPECK_GAP = 20;
+var DOT_GAP = 30;
+function lab4(hex) {
+  const [r, g, b] = [1, 3, 5].map((i) => {
+    const v = parseInt(hex.slice(i, i + 2), 16) / 255;
+    return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  });
+  const f = (t) => t > 8856e-6 ? Math.cbrt(t) : 7.787 * t + 16 / 116;
+  const x = f((0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.95047);
+  const y = f(0.2126 * r + 0.7152 * g + 0.0722 * b);
+  const z = f((0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.08883);
+  return [116 * y - 16, 500 * (x - y), 200 * (y - z)];
+}
+function tidyLoneStitches(grid, W, H, palette, usage, protectedCells, background) {
+  const report = { fringe: 0, folded: 0 };
+  const N = W * H;
+  const labs = palette.map((p) => lab4(p.hex));
+  const gap = (a, b) => Math.hypot(labs[a][0] - labs[b][0], labs[a][1] - labs[b][1], labs[a][2] - labs[b][2]);
+  const move = (i, to) => {
+    const from = grid[i];
+    if (from === to) return;
+    grid[i] = to;
+    usage[String(from)] = Math.max(0, (usage[String(from)] ?? 0) - 1);
+    usage[String(to)] = (usage[String(to)] ?? 0) + 1;
+  };
+  const bg = background ?? -1;
+  const n4 = (i) => {
+    const x = i % W;
+    return [x > 0 ? i - 1 : -1, x < W - 1 ? i + 1 : -1, i >= W ? i - W : -1, i + W < N ? i + W : -1].filter((j) => j >= 0);
+  };
+  if (bg >= 0) {
+    const edgeUse = /* @__PURE__ */ new Map(), allUse = /* @__PURE__ */ new Map();
+    for (let i = 0; i < N; i++) {
+      const c = grid[i];
+      if (c === bg) continue;
+      allUse.set(c, (allUse.get(c) ?? 0) + 1);
+      if (n4(i).some((j) => grid[j] === bg)) edgeUse.set(c, (edgeUse.get(c) ?? 0) + 1);
+    }
+    const fringeColour = (c) => (edgeUse.get(c) ?? 0) >= (allUse.get(c) ?? 1) * 0.7;
+    const snap = grid.slice();
+    for (let i = 0; i < N; i++) {
+      const c = snap[i];
+      if (c === bg || protectedCells?.has(i)) continue;
+      const nb = n4(i);
+      if (!nb.some((j) => snap[j] === bg)) continue;
+      const lone = !nb.some((j) => snap[j] === c);
+      if (!lone && !fringeColour(c)) continue;
+      const tally = /* @__PURE__ */ new Map();
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const x = i % W + dx, y = (i / W | 0) + dy;
+        if (!dx && !dy || x < 0 || y < 0 || x >= W || y >= H) continue;
+        const v = snap[y * W + x];
+        if (v !== bg && v !== c) tally.set(v, (tally.get(v) ?? 0) + 1);
+      }
+      let inner = -1, top = 0;
+      for (const [v, n] of tally) if (n > top) {
+        top = n;
+        inner = v;
+      }
+      if (inner < 0) {
+        if (lone) {
+          move(i, bg);
+          report.fringe++;
+        }
+        continue;
+      }
+      const between = gap(bg, c) + gap(c, inner) <= gap(bg, inner) * 1.2 + 4;
+      let stray = lone;
+      for (let dy = -1; dy <= 1 && stray; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const x = i % W + dx, y = (i / W | 0) + dy;
+        if ((dx || dy) && x >= 0 && y >= 0 && x < W && y < H && snap[y * W + x] === c) {
+          stray = false;
+          break;
+        }
+      }
+      if (!between && !stray) continue;
+      move(i, gap(c, bg) < gap(c, inner) ? bg : inner);
+      report.fringe++;
+    }
+  }
+  {
+    const snap = grid.slice();
+    for (let i = 0; i < N; i++) {
+      const c = snap[i];
+      if (c === bg || protectedCells?.has(i)) continue;
+      const x = i % W, y = i / W | 0;
+      const tally = /* @__PURE__ */ new Map();
+      let alone = true, around = 0;
+      for (let dy = -1; dy <= 1 && alone; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const X = x + dx, Y = y + dy;
+        if (!dx && !dy || X < 0 || Y < 0 || X >= W || Y >= H) continue;
+        const v = snap[Y * W + X];
+        if (v === c) {
+          alone = false;
+          break;
+        }
+        tally.set(v, (tally.get(v) ?? 0) + 1);
+        around++;
+      }
+      if (!alone || !around) continue;
+      let top = -1, topN = 0;
+      for (const [v, n] of tally) if (n > topN || n === topN && top >= 0 && gap(c, v) < gap(c, top)) {
+        top = v;
+        topN = n;
+      }
+      if (top < 0) continue;
+      if (topN >= around * 0.75 && top !== bg && gap(c, top) >= DOT_GAP) continue;
+      move(i, top);
+      report.folded++;
+    }
+  }
+  const seen = new Uint8Array(N);
+  for (let s = 0; s < N; s++) {
+    if (seen[s]) continue;
+    const id = grid[s], region = [s];
+    seen[s] = 1;
+    for (let k = 0; k < region.length; k++) {
+      const i = region[k], x = i % W, y = i / W | 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const X = x + dx, Y = y + dy;
+        if (!dx && !dy || X < 0 || Y < 0 || X >= W || Y >= H) continue;
+        const j = Y * W + X;
+        if (!seen[j] && grid[j] === id) {
+          seen[j] = 1;
+          region.push(j);
+        }
+      }
+    }
+    if (id === bg || region.length > 2 || region.some((i) => protectedCells?.has(i))) continue;
+    const inRegion = new Set(region);
+    const tally = /* @__PURE__ */ new Map();
+    let edge = 0;
+    for (const i of region) for (const j of n4(i)) if (!inRegion.has(j)) {
+      tally.set(grid[j], (tally.get(grid[j]) ?? 0) + 1);
+      edge++;
+    }
+    let top = -1, topN = 0;
+    for (const [c, n] of tally) if (n > topN) {
+      top = c;
+      topN = n;
+    }
+    if (top < 0 || top === bg || topN < edge * 0.75 || gap(id, top) > SPECK_GAP) continue;
+    for (const i of region) move(i, top);
+    report.folded++;
+  }
+  return report;
+}
+
 // ../../supabase/functions/chart/cleanup-passes.ts
 function borderReachableBackground(grid, W, H, bgIds) {
   const mask = new Uint8Array(W * H);
@@ -11976,10 +12125,10 @@ function reserveNeutralTones(samples, alreadyUsed) {
   const bands = /* @__PURE__ */ new Map();
   for (let i = 0; i < samples.length; i++) {
     if (alreadyUsed.has(i)) continue;
-    const lab5 = rgbToLabLocal(samples[i][0], samples[i][1], samples[i][2]);
-    const chroma = Math.sqrt(lab5[1] * lab5[1] + lab5[2] * lab5[2]);
+    const lab6 = rgbToLabLocal(samples[i][0], samples[i][1], samples[i][2]);
+    const chroma = Math.sqrt(lab6[1] * lab6[1] + lab6[2] * lab6[2]);
     if (chroma > NEUTRAL_MAX_CHROMA) continue;
-    const band = Math.floor(lab5[0] / NEUTRAL_BAND_L);
+    const band = Math.floor(lab6[0] / NEUTRAL_BAND_L);
     let e = bands.get(band);
     if (!e) {
       e = { idx: [], r: 0, g: 0, b: 0 };
@@ -12567,7 +12716,7 @@ async function findEyePoints(imageDataUri) {
     clearTimeout(timer);
   }
 }
-function lab4(r, g, b) {
+function lab5(r, g, b) {
   const f = (v) => {
     v /= 255;
     return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
@@ -12585,11 +12734,11 @@ var EYE_STEP = 8;
 var GOOD_MATCH = 15;
 function placeEyes(points, src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy, palette, usage, excludeIds, addThread) {
   const pxPerCell = srcW / rw;
-  const L = (i) => lab4(src[i * 3], src[i * 3 + 1], src[i * 3 + 2])[0];
+  const L = (i) => lab5(src[i * 3], src[i * 3 + 1], src[i * 3 + 2])[0];
   const placed = [];
   const palLab = () => palette.map((p) => {
     const [r, g, b] = hexRgb(p.hex);
-    return lab4(r, g, b);
+    return lab5(r, g, b);
   });
   for (const p of points) {
     const px = Math.round(p.x * (srcW - 1)), py = Math.round(p.y * (srcH - 1));
@@ -12630,7 +12779,7 @@ function placeEyes(points, src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy, 
     }
     const ex = sx / core.length, ey = sy / core.length;
     const pupil = [cr / core.length, cg / core.length, cb / core.length];
-    const pupilLab = lab4(...pupil);
+    const pupilLab = lab5(...pupil);
     const gx = Math.floor(ex * rw / srcW) + ox, gy = Math.floor(ey * rh / srcH) + oy;
     if (gx < 0 || gy < 0 || gx >= gridW || gy >= gridH) continue;
     const cell = gy * gridW + gx;
@@ -14743,10 +14892,10 @@ function rgbToLab2(r, g, b) {
     const key = r << 16 | g << 8 | b;
     const hit = LAB_CACHE.get(key);
     if (hit) return [hit[0], hit[1], hit[2]];
-    const lab5 = rgbToLabExact(r, g, b);
+    const lab6 = rgbToLabExact(r, g, b);
     if (LAB_CACHE.size > 2e5) LAB_CACHE.clear();
-    LAB_CACHE.set(key, lab5);
-    return [lab5[0], lab5[1], lab5[2]];
+    LAB_CACHE.set(key, lab6);
+    return [lab6[0], lab6[1], lab6[2]];
   }
   return rgbToLabExact(r, g, b);
 }
@@ -14897,12 +15046,12 @@ function enforceColourCeiling(colours, ceiling) {
 }
 var labCache = /* @__PURE__ */ new WeakMap();
 function getLabs(colours) {
-  let lab5 = labCache.get(colours);
-  if (!lab5) {
-    lab5 = colours.map((c) => rgbToLab2(c[0], c[1], c[2]));
-    labCache.set(colours, lab5);
+  let lab6 = labCache.get(colours);
+  if (!lab6) {
+    lab6 = colours.map((c) => rgbToLab2(c[0], c[1], c[2]));
+    labCache.set(colours, lab6);
   }
-  return lab5;
+  return lab6;
 }
 function nearestRgbIndex(rgb4, colours) {
   const labs = getLabs(colours);
@@ -15977,10 +16126,10 @@ function areaAverageResize(src, rw, rh) {
           pxG[i] = pg;
           pxB[i] = pb;
           pxA[i] = pa;
-          const lab5 = rgbToLab2(pr, pg, pb);
-          pxL[i] = lab5[0];
-          pxLa[i] = lab5[1];
-          pxLb[i] = lab5[2];
+          const lab6 = rgbToLab2(pr, pg, pb);
+          pxL[i] = lab6[0];
+          pxLa[i] = lab6[1];
+          pxLb[i] = lab6[2];
           rSum += pr;
           gSum += pg;
           bSum += pb;
@@ -16427,7 +16576,11 @@ Deno.serve(async (req) => {
       inputType = "generated",
       // Geometric designs (patchwork, stars, checks): straighten edges and
       // clear specks inside solid patches.
-      geometric = false
+      geometric = false,
+      // The drawing style the picture was made in. "heritage" (a painted,
+      // shaded picture) keeps all its shades and has its lone stitches tidied
+      // (lone-stitches.ts).
+      artStyle = null
     } = body ?? {};
     let geometricAdvice;
     const requestedColours = Number(body?.maxColours);
@@ -17939,6 +18092,28 @@ Deno.serve(async (req) => {
     if (confettiMin > 0) {
       const folded = foldRareShades(remapped, outPalette, outUsage);
       console.log("rare shades folded:", JSON.stringify(folded));
+    }
+    if (artStyle === "heritage") {
+      const edgeTally = /* @__PURE__ */ new Map();
+      for (let x = 0; x < gridW; x++) for (const y of [0, gridH - 1]) {
+        const v = remapped[y * gridW + x];
+        edgeTally.set(v, (edgeTally.get(v) ?? 0) + 1);
+      }
+      for (let y = 0; y < gridH; y++) for (const x of [0, gridW - 1]) {
+        const v = remapped[y * gridW + x];
+        edgeTally.set(v, (edgeTally.get(v) ?? 0) + 1);
+      }
+      const edgeBg = [...edgeTally].sort((a, b) => b[1] - a[1])[0]?.[0];
+      const lone = tidyLoneStitches(remapped, gridW, gridH, outPalette, outUsage, structuralProtected, edgeBg);
+      console.log("heritage lone stitches:", JSON.stringify(lone));
+      if (!mirrored && shape !== "brick") {
+        mirrored = mirrorSymmetricParts(remapped, gridW, gridH, outPalette, outUsage);
+        console.log("heritage mirrored parts:", JSON.stringify(mirrored.parts));
+        const symmetry = regularizeSymmetricShapes(remapped, gridW, gridH, outPalette, outUsage, mirrored.evened);
+        console.log("heritage symmetric shapes:", JSON.stringify(symmetry.shapes));
+        const after = tidyLoneStitches(remapped, gridW, gridH, outPalette, outUsage, structuralProtected, edgeBg);
+        console.log("heritage lone stitches after evening:", JSON.stringify(after));
+      }
     }
     {
       const tally = /* @__PURE__ */ new Map();

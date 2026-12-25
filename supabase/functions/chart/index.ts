@@ -17,6 +17,7 @@ import { tidyStrayStitches } from "./stray-tidy.ts";
 import { tidyShading } from "./shade-tidy.ts";
 import { redrawSmallLettering } from "./lettering.ts";
 import { foldRareShades } from "./rare-shades.ts";
+import { tidyLoneStitches } from "./lone-stitches.ts";
 import { holeFill, gapBridge } from "./cleanup-passes.ts";
 import { mergeNearDuplicatePaletteEntries, cullTinyEntries } from "./palette-merge.ts";
 import { ciede2000 } from "./chartability.ts";
@@ -393,6 +394,10 @@ Deno.serve(async (req) => {
       // Geometric designs (patchwork, stars, checks): straighten edges and
       // clear specks inside solid patches.
       geometric = false,
+      // The drawing style the picture was made in. "heritage" (a painted,
+      // shaded picture) keeps all its shades and has its lone stitches tidied
+      // (lone-stitches.ts).
+      artStyle = null,
     } = body ?? {};
     let geometricAdvice: string | undefined;
     // Colour-limit default branches on input regime: generated flat art
@@ -2415,6 +2420,28 @@ Deno.serve(async (req) => {
     if (confettiMin > 0) {
       const folded = foldRareShades(remapped, outPalette, outUsage);
       console.log("rare shades folded:", JSON.stringify(folded));
+    }
+
+    // A painted (Heritage) picture keeps every shade it was charted with; only
+    // lone stitches and the soft fringe round each shape are tidied
+    // (lone-stitches.ts), before and after its symmetrical shapes are evened.
+    if (artStyle === "heritage") {
+      const edgeTally = new Map<number, number>();
+      for (let x = 0; x < gridW; x++) for (const y of [0, gridH - 1]) { const v = remapped[y * gridW + x]; edgeTally.set(v, (edgeTally.get(v) ?? 0) + 1); }
+      for (let y = 0; y < gridH; y++) for (const x of [0, gridW - 1]) { const v = remapped[y * gridW + x]; edgeTally.set(v, (edgeTally.get(v) ?? 0) + 1); }
+      const edgeBg = [...edgeTally].sort((a, b) => b[1] - a[1])[0]?.[0];
+      const lone = tidyLoneStitches(remapped, gridW, gridH, outPalette, outUsage, structuralProtected, edgeBg);
+      console.log("heritage lone stitches:", JSON.stringify(lone));
+      // A Heritage motif's symmetrical shapes get the same even steps as
+      // artwork (mirror-parts.ts).
+      if (!mirrored && shape !== "brick") {
+        mirrored = mirrorSymmetricParts(remapped, gridW, gridH, outPalette, outUsage);
+        console.log("heritage mirrored parts:", JSON.stringify(mirrored.parts));
+        const symmetry = regularizeSymmetricShapes(remapped, gridW, gridH, outPalette, outUsage, mirrored.evened);
+        console.log("heritage symmetric shapes:", JSON.stringify(symmetry.shapes));
+        const after = tidyLoneStitches(remapped, gridW, gridH, outPalette, outUsage, structuralProtected, edgeBg);
+        console.log("heritage lone stitches after evening:", JSON.stringify(after));
+      }
     }
 
     // Pale parts of the subject that the background thread swallowed get
