@@ -11221,8 +11221,8 @@ function redrawSmallLettering(pixels, w2, h2, grid, gridW, gridH, palette, usage
       }
       if (!inkIdx.length || !restIdx.length) continue;
       const ink = median3(inkIdx), ground = median3(restIdx);
-      const lum4 = (c) => 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
-      if ((lum4(ink) - lum4(ground)) * sign < MIN_LUMA_GAP) continue;
+      const lum5 = (c) => 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+      if ((lum5(ink) - lum5(ground)) * sign < MIN_LUMA_GAP) continue;
       const px = (i) => [pixels[i * 3], pixels[i * 3 + 1], pixels[i * 3 + 2]];
       const half = dist(ink, ground) / 2;
       const plain = restIdx.filter((i) => dist(px(i), ground) <= half * 0.6).length / restIdx.length;
@@ -11627,6 +11627,166 @@ function traceSoftLines(src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy, pal
   return out;
 }
 
+// ../../supabase/functions/chart/drawn-lines.ts
+var lum2 = (r, g, b) => 0.299 * r + 0.587 * g + 0.114 * b;
+function lab6(r, g, b) {
+  const f = (v) => {
+    v /= 255;
+    return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  };
+  const [R, G, B] = [f(r), f(g), f(b)];
+  const t = (v) => v > 8856e-6 ? Math.cbrt(v) : 7.787 * v + 16 / 116;
+  const x = t((0.4124 * R + 0.3576 * G + 0.1805 * B) / 0.95047);
+  const y = t(0.2126 * R + 0.7152 * G + 0.0722 * B);
+  const z = t((0.0193 * R + 0.1192 * G + 0.9505 * B) / 1.08883);
+  return [116 * y - 16, 500 * (x - y), 200 * (y - z)];
+}
+var dE2 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+var REACH = 0.6;
+var CONTRAST2 = 28;
+var MIN_SHARE2 = 0.16;
+var MIN_RUN2 = 5;
+var DARKER = 18;
+var SAME_INK = 15;
+var REUSE2 = 12;
+var LINE_CONTRAST = 25;
+function traceDrawnLines(src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy, paletteRgb, brandRgb, indexFor, usage, locked) {
+  const out = { lines: 0, stitches: 0, threads: 0 };
+  const N = gridW * gridH;
+  const P = srcW * srcH;
+  const L = new Float32Array(P);
+  for (let i = 0; i < P; i++) L[i] = lum2(src[i * 3], src[i * 3 + 1], src[i * 3 + 2]);
+  const sx = srcW / rw, sy = srcH / rh;
+  const R = Math.max(3, Math.round(Math.min(sx, sy) * REACH));
+  const stroke = new Uint8Array(P);
+  for (let y = 0; y < srcH; y++) for (let x = 0; x < srcW; x++) {
+    const i = y * srcW + x, v = L[i] + CONTRAST2;
+    let a = false, b = false;
+    for (let k = 1; k <= R && !a; k++) if (x - k >= 0 && L[i - k] >= v) a = true;
+    for (let k = 1; k <= R && !b; k++) if (x + k < srcW && L[i + k] >= v) b = true;
+    if (a && b) {
+      stroke[i] = 1;
+      continue;
+    }
+    a = false;
+    b = false;
+    for (let k = 1; k <= R && !a; k++) if (y - k >= 0 && L[i - k * srcW] >= v) a = true;
+    for (let k = 1; k <= R && !b; k++) if (y + k < srcH && L[i + k * srcW] >= v) b = true;
+    if (a && b) stroke[i] = 1;
+  }
+  const share = new Float32Array(N), coreN = new Float32Array(N), coreSum = new Float32Array(N * 3), lineLum = new Float32Array(N);
+  for (let gy = 0; gy < rh; gy++) for (let gx = 0; gx < rw; gx++) {
+    const x0 = Math.floor(gx * sx), x1 = Math.max(x0 + 1, Math.floor((gx + 1) * sx));
+    const y0 = Math.floor(gy * sy), y1 = Math.max(y0 + 1, Math.floor((gy + 1) * sy));
+    const c = (gy + oy) * gridW + gx + ox;
+    if (c < 0 || c >= N) continue;
+    let n = 0, all = 0, lsum = 0;
+    for (let y = y0; y < y1 && y < srcH; y++) for (let x = x0; x < x1 && x < srcW; x++) {
+      const i = y * srcW + x;
+      all++;
+      if (!stroke[i]) continue;
+      n++;
+      lsum += L[i];
+      coreSum[c * 3] += src[i * 3];
+      coreSum[c * 3 + 1] += src[i * 3 + 1];
+      coreSum[c * 3 + 2] += src[i * 3 + 2];
+    }
+    share[c] = all ? n / all : 0;
+    coreN[c] = n;
+    lineLum[c] = n ? lsum / n : 255;
+  }
+  const cand = new Uint8Array(N);
+  for (let i = 0; i < N; i++) {
+    if (share[i] < MIN_SHARE2 || locked?.has(i)) continue;
+    const p = paletteRgb[grid[i]];
+    if (!p || lum2(...p) < lineLum[i] + DARKER) continue;
+    cand[i] = 1;
+  }
+  const seen = new Uint8Array(N);
+  const inks = [];
+  const used = new Set(grid);
+  for (let s = 0; s < N; s++) {
+    if (!cand[s] || seen[s]) continue;
+    const run = [s];
+    seen[s] = 1;
+    for (let k = 0; k < run.length; k++) {
+      const i = run[k], x = i % gridW, y = i / gridW | 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const X = x + dx, Y = y + dy;
+        if (!dx && !dy || X < 0 || Y < 0 || X >= gridW || Y >= gridH) continue;
+        const j = Y * gridW + X;
+        if (cand[j] && !seen[j]) {
+          seen[j] = 1;
+          run.push(j);
+        }
+      }
+    }
+    if (run.length < MIN_RUN2) continue;
+    const m = [0, 0, 0];
+    let n = 0, fill = 0;
+    for (const i of run) {
+      for (let k = 0; k < 3; k++) m[k] += coreSum[i * 3 + k];
+      n += coreN[i];
+      fill += lum2(...paletteRgb[grid[i]] ?? [255, 255, 255]);
+    }
+    fill /= run.length;
+    const rgb4 = [m[0] / n, m[1] / n, m[2] / n];
+    const want = lab6(...rgb4);
+    const maxLum = Math.min(lum2(...rgb4) + DARKER, fill - LINE_CONTRAST);
+    const darkEnough = (c) => lum2(...c) <= maxLum;
+    let thread = -1;
+    for (const ink of inks) {
+      const p = paletteRgb[ink.thread];
+      if (p && darkEnough(p) && dE2(ink.lab, want) < SAME_INK) {
+        thread = ink.thread;
+        break;
+      }
+    }
+    if (thread < 0) {
+      let best = REUSE2;
+      for (const t of used) {
+        const p = paletteRgb[t];
+        if (!p || !darkEnough(p)) continue;
+        const d = dE2(lab6(...p), want);
+        if (d < best) {
+          best = d;
+          thread = t;
+        }
+      }
+      if (thread < 0) {
+        let bi = -1, bd = Infinity, darkest = 0, dl = Infinity;
+        brandRgb.forEach((c, i) => {
+          const l = lum2(...c);
+          if (l < dl) {
+            dl = l;
+            darkest = i;
+          }
+          if (l > maxLum) return;
+          const d = dE2(lab6(...c), want);
+          if (d < bd) {
+            bd = d;
+            bi = i;
+          }
+        });
+        thread = indexFor(bi >= 0 ? bi : darkest);
+        out.threads++;
+      }
+      if (thread < 0) continue;
+      inks.push({ lab: want, thread });
+      used.add(thread);
+    }
+    for (const i of run) {
+      if (grid[i] === thread) continue;
+      usage[String(grid[i])] = Math.max(0, (usage[String(grid[i])] ?? 0) - 1);
+      usage[String(thread)] = (usage[String(thread)] ?? 0) + 1;
+      grid[i] = thread;
+      out.stitches++;
+    }
+    out.lines++;
+  }
+  return out;
+}
+
 // ../../supabase/functions/chart/cleanup-passes.ts
 function borderReachableBackground(grid, W, H, bgIds) {
   const mask = new Uint8Array(W * H);
@@ -11839,15 +11999,15 @@ function mergeNearDuplicatePaletteEntries(remapped, outPalette, outUsage, symMap
   for (let i = 0; i < n; i++) {
     for (let j = i + 1; j < n; j++) {
       if (protectedIndices.has(i) || protectedIndices.has(j)) continue;
-      const dE2 = ciede2000(labs[i], labs[j]);
-      if (dE2 >= deCeiling) continue;
+      const dE3 = ciede2000(labs[i], labs[j]);
+      if (dE3 >= deCeiling) continue;
       const ui = usage[i], uj = usage[j];
       if (ui + uj === 0) continue;
       const minC = Math.min(ui, uj), majC = Math.max(ui, uj);
       const minFrac = minC / (minC + majC);
       if (!ignoreMinorityShare && minFrac >= minFracCeiling) continue;
       if (opts?.spatialGate && interleaveOf(i, j) < opts.spatialGate.minInterleave) continue;
-      cands.push({ i, j, dE: dE2, minFrac });
+      cands.push({ i, j, dE: dE3, minFrac });
     }
   }
   if (!cands.length) return { merged: false, merges: [], oldToSurvivor: Array.from({ length: n }, (_, i) => i) };
@@ -11939,9 +12099,9 @@ function cullTinyEntries(remapped, outPalette, outUsage, symMap, sections2, oldT
     let bestDE = Infinity;
     for (let j = 0; j < n; j++) {
       if (j === idx || removed.has(j) || protectedIndices.has(j)) continue;
-      const dE2 = ciede2000(labs[idx], labs[j]);
-      if (dE2 < bestDE) {
-        bestDE = dE2;
+      const dE3 = ciede2000(labs[idx], labs[j]);
+      if (dE3 < bestDE) {
+        bestDE = dE3;
         best = j;
       }
     }
@@ -12273,10 +12433,10 @@ function reserveNeutralTones(samples, alreadyUsed) {
   const bands = /* @__PURE__ */ new Map();
   for (let i = 0; i < samples.length; i++) {
     if (alreadyUsed.has(i)) continue;
-    const lab7 = rgbToLabLocal(samples[i][0], samples[i][1], samples[i][2]);
-    const chroma = Math.sqrt(lab7[1] * lab7[1] + lab7[2] * lab7[2]);
+    const lab8 = rgbToLabLocal(samples[i][0], samples[i][1], samples[i][2]);
+    const chroma = Math.sqrt(lab8[1] * lab8[1] + lab8[2] * lab8[2]);
     if (chroma > NEUTRAL_MAX_CHROMA) continue;
-    const band = Math.floor(lab7[0] / NEUTRAL_BAND_L);
+    const band = Math.floor(lab8[0] / NEUTRAL_BAND_L);
     let e = bands.get(band);
     if (!e) {
       e = { idx: [], r: 0, g: 0, b: 0 };
@@ -12650,7 +12810,7 @@ function evenStroke(grid, W, H, stroke, thread, isProtected, tol = 1) {
 }
 
 // ../../supabase/functions/chart/interior-lines.ts
-var lum2 = (r, g, b) => 0.299 * r + 0.587 * g + 0.114 * b;
+var lum3 = (r, g, b) => 0.299 * r + 0.587 * g + 0.114 * b;
 function traceInteriorLines(src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy, paletteRgb, locked, sourceOf) {
   const N = gridW * gridH;
   let frac = new Float32Array(N), sum = new Float32Array(N * 3);
@@ -12663,7 +12823,7 @@ function traceInteriorLines(src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy,
     for (let y = y0; y < y1 && y < srcH; y++) for (let x = x0; x < x1 && x < srcW; x++) {
       const o = (y * srcW + x) * 3;
       all++;
-      if (lum2(src[o], src[o + 1], src[o + 2]) < 55) {
+      if (lum3(src[o], src[o + 1], src[o + 2]) < 55) {
         dark++;
         sum[c * 3] += src[o];
         sum[c * 3 + 1] += src[o + 1];
@@ -12686,24 +12846,24 @@ function traceInteriorLines(src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy,
   }
   const darkIdx = [];
   paletteRgb.forEach((p, i) => {
-    if (p && lum2(...p) < 60) darkIdx.push(i);
+    if (p && lum3(...p) < 60) darkIdx.push(i);
   });
   if (!darkIdx.length) return 0;
   const cand = new Uint8Array(N);
   for (let y = 1; y < gridH - 1; y++) for (let x = 1; x < gridW - 1; x++) {
     const i = y * gridW + x, p = paletteRgb[grid[i]];
     if (locked?.[i]) continue;
-    if (!p || darkIdx.includes(grid[i]) || lum2(...p) < 70 || frac[i] < 0.2 || frac[i] > 0.75) continue;
+    if (!p || darkIdx.includes(grid[i]) || lum3(...p) < 70 || frac[i] < 0.2 || frac[i] > 0.75) continue;
     let nl = 0, nn = 0;
     for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
       if (!dx && !dy) continue;
       const q = paletteRgb[grid[(y + dy) * gridW + x + dx]];
       if (q && frac[(y + dy) * gridW + x + dx] < 0.2) {
-        nl += lum2(...q);
+        nl += lum3(...q);
         nn++;
       }
     }
-    if (nn < 3 || nl / nn < lum2(...p) - 30) continue;
+    if (nn < 3 || nl / nn < lum3(...p) - 30) continue;
     let edge = false;
     for (const [dx, dy] of [[1, 0], [0, 1], [-1, 0], [0, -1]]) {
       const a1 = (y + dy) * gridW + x + dx, a2 = (y - dy) * gridW + x - dx;
@@ -12760,7 +12920,7 @@ function traceInteriorLines(src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy,
     for (const k of darkIdx) {
       const p = paletteRgb[k];
       const pt = p[0] + p[1] + p[2] || 1;
-      const d = Math.hypot(p[0] / pt - shape[0], p[1] / pt - shape[1], p[2] / pt - shape[2]) * 3 + lum2(...p) / 255;
+      const d = Math.hypot(p[0] / pt - shape[0], p[1] / pt - shape[1], p[2] / pt - shape[2]) * 3 + lum3(...p) / 255;
       if (d < bd) {
         bd = d;
         best = k;
@@ -12775,11 +12935,11 @@ function traceInteriorLines(src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy,
 }
 
 // ../../supabase/functions/chart/one-outline.ts
-var lum3 = (p) => 0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2];
+var lum4 = (p) => 0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2];
 function unifyOutline(grid, W, H, rgb4) {
   const dark = /* @__PURE__ */ new Set();
   rgb4.forEach((p, i) => {
-    if (p && lum3(p) < 70) dark.add(i);
+    if (p && lum4(p) < 70) dark.add(i);
   });
   if (dark.size < 2) return 0;
   const count = /* @__PURE__ */ new Map(), edgeCount = /* @__PURE__ */ new Map();
@@ -12864,7 +13024,7 @@ async function findEyePoints(imageDataUri) {
     clearTimeout(timer);
   }
 }
-function lab6(r, g, b) {
+function lab7(r, g, b) {
   const f = (v) => {
     v /= 255;
     return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
@@ -12882,11 +13042,11 @@ var EYE_STEP = 8;
 var GOOD_MATCH = 15;
 function placeEyes(points, src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy, palette, usage, excludeIds, addThread) {
   const pxPerCell = srcW / rw;
-  const L = (i) => lab6(src[i * 3], src[i * 3 + 1], src[i * 3 + 2])[0];
+  const L = (i) => lab7(src[i * 3], src[i * 3 + 1], src[i * 3 + 2])[0];
   const placed = [];
   const palLab = () => palette.map((p) => {
     const [r, g, b] = hexRgb(p.hex);
-    return lab6(r, g, b);
+    return lab7(r, g, b);
   });
   for (const p of points) {
     const px = Math.round(p.x * (srcW - 1)), py = Math.round(p.y * (srcH - 1));
@@ -12927,7 +13087,7 @@ function placeEyes(points, src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy, 
     }
     const ex = sx / core.length, ey = sy / core.length;
     const pupil = [cr / core.length, cg / core.length, cb / core.length];
-    const pupilLab = lab6(...pupil);
+    const pupilLab = lab7(...pupil);
     const gx = Math.floor(ex * rw / srcW) + ox, gy = Math.floor(ey * rh / srcH) + oy;
     if (gx < 0 || gy < 0 || gx >= gridW || gy >= gridH) continue;
     const cell = gy * gridW + gx;
@@ -13188,7 +13348,7 @@ function runPass(src, w2, h2, r, horizontal, keep) {
 // ../../supabase/functions/chart/background.ts
 var BACKGROUND_CODE = "BG";
 var BACKGROUND_SYMBOL = "B";
-var MIN_SHARE2 = 0.08;
+var MIN_SHARE3 = 0.08;
 function findBackgroundCells(grid, W, H) {
   const N = W * H;
   const seen = new Uint8Array(N);
@@ -13220,7 +13380,7 @@ function findBackgroundCells(grid, W, H) {
   }
   let best = null;
   for (const [colour, rec] of byColour) {
-    if (rec.sides.size < 3 || rec.cells.length < N * MIN_SHARE2) continue;
+    if (rec.sides.size < 3 || rec.cells.length < N * MIN_SHARE3) continue;
     if (!best || rec.cells.length > best.cells.length) best = { colour, cells: rec.cells };
   }
   return best;
@@ -15040,10 +15200,10 @@ function rgbToLab2(r, g, b) {
     const key = r << 16 | g << 8 | b;
     const hit = LAB_CACHE.get(key);
     if (hit) return [hit[0], hit[1], hit[2]];
-    const lab7 = rgbToLabExact(r, g, b);
+    const lab8 = rgbToLabExact(r, g, b);
     if (LAB_CACHE.size > 2e5) LAB_CACHE.clear();
-    LAB_CACHE.set(key, lab7);
-    return [lab7[0], lab7[1], lab7[2]];
+    LAB_CACHE.set(key, lab8);
+    return [lab8[0], lab8[1], lab8[2]];
   }
   return rgbToLabExact(r, g, b);
 }
@@ -15069,8 +15229,8 @@ function weightedMergePair(a, b) {
   const wb = Math.max(1, b.population);
   const total = wa + wb;
   const isProtected = a.protected || b.protected;
-  const dE2 = ciede2000(rgbToLab2(a.rgb[0], a.rgb[1], a.rgb[2]), rgbToLab2(b.rgb[0], b.rgb[1], b.rgb[2]));
-  if (dE2 > CEILING_FUSION_DE) {
+  const dE3 = ciede2000(rgbToLab2(a.rgb[0], a.rgb[1], a.rgb[2]), rgbToLab2(b.rgb[0], b.rgb[1], b.rgb[2]));
+  if (dE3 > CEILING_FUSION_DE) {
     const dominant = wa >= wb ? a : b;
     return { rgb: [...dominant.rgb], population: a.population + b.population, protected: isProtected };
   }
@@ -15194,12 +15354,12 @@ function enforceColourCeiling(colours, ceiling) {
 }
 var labCache = /* @__PURE__ */ new WeakMap();
 function getLabs(colours) {
-  let lab7 = labCache.get(colours);
-  if (!lab7) {
-    lab7 = colours.map((c) => rgbToLab2(c[0], c[1], c[2]));
-    labCache.set(colours, lab7);
+  let lab8 = labCache.get(colours);
+  if (!lab8) {
+    lab8 = colours.map((c) => rgbToLab2(c[0], c[1], c[2]));
+    labCache.set(colours, lab8);
   }
-  return lab7;
+  return lab8;
 }
 function nearestRgbIndex(rgb4, colours) {
   const labs = getLabs(colours);
@@ -16274,10 +16434,10 @@ function areaAverageResize(src, rw, rh) {
           pxG[i] = pg;
           pxB[i] = pb;
           pxA[i] = pa;
-          const lab7 = rgbToLab2(pr, pg, pb);
-          pxL[i] = lab7[0];
-          pxLa[i] = lab7[1];
-          pxLb[i] = lab7[2];
+          const lab8 = rgbToLab2(pr, pg, pb);
+          pxL[i] = lab8[0];
+          pxLa[i] = lab8[1];
+          pxLb[i] = lab8[2];
           rSum += pr;
           gSum += pg;
           bSum += pb;
@@ -17813,9 +17973,9 @@ Deno.serve(async (req) => {
           const segLab = rgbToLab2(clusterColour[0], clusterColour[1], clusterColour[2]);
           for (let i = 0; i < outPalette.length; i++) {
             const [pr, pg, pb] = hexToRgb2(outPalette[i].hex);
-            const dE2 = ciede2000(segLab, rgbToLab2(pr, pg, pb));
-            if (dE2 < nearestDE) {
-              nearestDE = dE2;
+            const dE3 = ciede2000(segLab, rgbToLab2(pr, pg, pb));
+            if (dE3 < nearestDE) {
+              nearestDE = dE3;
               nearestIdx = i;
             }
           }
@@ -18254,51 +18414,30 @@ Deno.serve(async (req) => {
       const edgeBg = [...edgeTally].sort((a, b) => b[1] - a[1])[0]?.[0];
       const lone = tidyLoneStitches(remapped, gridW, gridH, outPalette, outUsage, structuralProtected, edgeBg);
       console.log("heritage lone stitches:", JSON.stringify(lone));
-      if (!mirrored && shape !== "brick") {
-        mirrored = mirrorSymmetricParts(remapped, gridW, gridH, outPalette, outUsage);
-        console.log("heritage mirrored parts:", JSON.stringify(mirrored.parts));
-        const symmetry = regularizeSymmetricShapes(remapped, gridW, gridH, outPalette, outUsage, mirrored.evened);
-        console.log("heritage symmetric shapes:", JSON.stringify(symmetry.shapes));
-        const after = tidyLoneStitches(remapped, gridW, gridH, outPalette, outUsage, structuralProtected, edgeBg);
-        console.log("heritage lone stitches after evening:", JSON.stringify(after));
-      }
+      const prgb = outPalette.map((p) => !p || p.id === "BG" || String(p.id).includes("NOT_STITCHABLE") ? null : hexToRgb2(p.hex));
+      const threadFor = (rgb4) => {
+        const palIdx = nearestPaletteIndex(rgb4, palRgb);
+        const existing = oldToNew.get(palIdx);
+        if (existing !== void 0) return existing;
+        const newIdx = outPalette.length;
+        const p = palette[palIdx];
+        outPalette.push({ id: p.id, name: p.n, family: p.f, hex: p.hex });
+        prgb.push(hexToRgb2(p.hex));
+        oldToNew.set(palIdx, newIdx);
+        let sec = sections2.find((sct) => sct.name === p.f);
+        if (!sec) {
+          sec = { name: p.f, paletteIndexes: [] };
+          sections2.push(sec);
+        }
+        sec.paletteIndexes.push(newIdx);
+        outUsage[String(newIdx)] = 0;
+        symMap[String(newIdx)] = SYMBOLS[newIdx % SYMBOLS.length];
+        return newIdx;
+      };
+      const drawn = traceDrawnLines(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, prgb, palRgb, (bi) => threadFor(palRgb[bi]), outUsage, structuralProtected);
+      console.log("heritage drawn lines:", JSON.stringify(drawn));
       if (edgeBg !== void 0) {
-        const prgb = outPalette.map((p) => !p || p.id === "BG" || String(p.id).includes("NOT_STITCHABLE") ? null : hexToRgb2(p.hex));
-        const soft = traceSoftLines(
-          srcPixelRgb,
-          srcW,
-          srcH,
-          remapped,
-          gridW,
-          gridH,
-          rw,
-          rh,
-          ox,
-          oy,
-          prgb,
-          edgeBg,
-          (rgb4) => {
-            const palIdx = nearestPaletteIndex(rgb4, palRgb);
-            const existing = oldToNew.get(palIdx);
-            if (existing !== void 0) return existing;
-            const newIdx = outPalette.length;
-            const p = palette[palIdx];
-            outPalette.push({ id: p.id, name: p.n, family: p.f, hex: p.hex });
-            prgb.push(hexToRgb2(p.hex));
-            oldToNew.set(palIdx, newIdx);
-            let sec = sections2.find((sct) => sct.name === p.f);
-            if (!sec) {
-              sec = { name: p.f, paletteIndexes: [] };
-              sections2.push(sec);
-            }
-            sec.paletteIndexes.push(newIdx);
-            outUsage[String(newIdx)] = 0;
-            symMap[String(newIdx)] = SYMBOLS[newIdx % SYMBOLS.length];
-            return newIdx;
-          },
-          outUsage,
-          structuralProtected
-        );
+        const soft = traceSoftLines(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, prgb, edgeBg, threadFor, outUsage, structuralProtected);
         console.log("heritage soft lines:", JSON.stringify(soft));
       }
     }

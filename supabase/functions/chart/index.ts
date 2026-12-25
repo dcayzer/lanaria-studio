@@ -19,6 +19,7 @@ import { redrawSmallLettering } from "./lettering.ts";
 import { foldRareShades } from "./rare-shades.ts";
 import { tidyLoneStitches } from "./lone-stitches.ts";
 import { traceSoftLines } from "./pale-lines.ts";
+import { traceDrawnLines } from "./drawn-lines.ts";
 import { holeFill, gapBridge } from "./cleanup-passes.ts";
 import { mergeNearDuplicatePaletteEntries, cullTinyEntries } from "./palette-merge.ts";
 import { ciede2000 } from "./chartability.ts";
@@ -2425,7 +2426,9 @@ Deno.serve(async (req) => {
 
     // A painted (Heritage) picture keeps every shade it was charted with; only
     // lone stitches and the soft fringe round each shape are tidied
-    // (lone-stitches.ts), before and after its symmetrical shapes are evened.
+    // (lone-stitches.ts). Its drawn lines, thinner than a stitch, are put
+    // back (drawn-lines.ts), and so is a soft outline round a pale subject on
+    // a pale ground (pale-lines.ts).
     if (artStyle === "heritage") {
       const edgeTally = new Map<number, number>();
       for (let x = 0; x < gridW; x++) for (const y of [0, gridH - 1]) { const v = remapped[y * gridW + x]; edgeTally.set(v, (edgeTally.get(v) ?? 0) + 1); }
@@ -2433,40 +2436,27 @@ Deno.serve(async (req) => {
       const edgeBg = [...edgeTally].sort((a, b) => b[1] - a[1])[0]?.[0];
       const lone = tidyLoneStitches(remapped, gridW, gridH, outPalette, outUsage, structuralProtected, edgeBg);
       console.log("heritage lone stitches:", JSON.stringify(lone));
-      // A Heritage motif's symmetrical shapes get the same even steps as
-      // artwork (mirror-parts.ts).
-      if (!mirrored && shape !== "brick") {
-        mirrored = mirrorSymmetricParts(remapped, gridW, gridH, outPalette, outUsage);
-        console.log("heritage mirrored parts:", JSON.stringify(mirrored.parts));
-        const symmetry = regularizeSymmetricShapes(remapped, gridW, gridH, outPalette, outUsage, mirrored.evened);
-        console.log("heritage symmetric shapes:", JSON.stringify(symmetry.shapes));
-        const after = tidyLoneStitches(remapped, gridW, gridH, outPalette, outUsage, structuralProtected, edgeBg);
-        console.log("heritage lone stitches after evening:", JSON.stringify(after));
-      }
-      // A pale subject on a pale ground (a cream goose on ivory) is held by
-      // its soft drawn outline, often thinner than a stitch (pale-lines.ts).
+      const prgb = outPalette.map((p) => (!p || p.id === "BG" || String(p.id).includes("NOT_STITCHABLE") ? null : hexToRgb(p.hex))) as ([number, number, number] | null)[];
+      const threadFor = (rgb: [number, number, number]) => {
+        const palIdx = nearestPaletteIndex(rgb, palRgb);
+        const existing = oldToNew.get(palIdx);
+        if (existing !== undefined) return existing;
+        const newIdx = outPalette.length;
+        const p = palette[palIdx];
+        outPalette.push({ id: p.id, name: p.n, family: p.f, hex: p.hex });
+        prgb.push(hexToRgb(p.hex));
+        oldToNew.set(palIdx, newIdx);
+        let sec = sections.find((sct) => sct.name === p.f);
+        if (!sec) { sec = { name: p.f, paletteIndexes: [] }; sections.push(sec); }
+        sec.paletteIndexes.push(newIdx);
+        outUsage[String(newIdx)] = 0;
+        symMap[String(newIdx)] = SYMBOLS[newIdx % SYMBOLS.length];
+        return newIdx;
+      };
+      const drawn = traceDrawnLines(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, prgb, palRgb, (bi) => threadFor(palRgb[bi]), outUsage, structuralProtected);
+      console.log("heritage drawn lines:", JSON.stringify(drawn));
       if (edgeBg !== undefined) {
-        const prgb = outPalette.map((p) => (!p || p.id === "BG" || String(p.id).includes("NOT_STITCHABLE") ? null : hexToRgb(p.hex))) as ([number, number, number] | null)[];
-        const soft = traceSoftLines(
-          srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, prgb, edgeBg,
-          (rgb) => {
-            const palIdx = nearestPaletteIndex(rgb, palRgb);
-            const existing = oldToNew.get(palIdx);
-            if (existing !== undefined) return existing;
-            const newIdx = outPalette.length;
-            const p = palette[palIdx];
-            outPalette.push({ id: p.id, name: p.n, family: p.f, hex: p.hex });
-            prgb.push(hexToRgb(p.hex));
-            oldToNew.set(palIdx, newIdx);
-            let sec = sections.find((sct) => sct.name === p.f);
-            if (!sec) { sec = { name: p.f, paletteIndexes: [] }; sections.push(sec); }
-            sec.paletteIndexes.push(newIdx);
-            outUsage[String(newIdx)] = 0;
-            symMap[String(newIdx)] = SYMBOLS[newIdx % SYMBOLS.length];
-            return newIdx;
-          },
-          outUsage, structuralProtected,
-        );
+        const soft = traceSoftLines(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, prgb, edgeBg, threadFor, outUsage, structuralProtected);
         console.log("heritage soft lines:", JSON.stringify(soft));
       }
     }
