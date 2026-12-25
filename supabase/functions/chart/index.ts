@@ -18,6 +18,7 @@ import { tidyShading } from "./shade-tidy.ts";
 import { redrawSmallLettering } from "./lettering.ts";
 import { foldRareShades } from "./rare-shades.ts";
 import { tidyLoneStitches } from "./lone-stitches.ts";
+import { traceSoftLines } from "./pale-lines.ts";
 import { holeFill, gapBridge } from "./cleanup-passes.ts";
 import { mergeNearDuplicatePaletteEntries, cullTinyEntries } from "./palette-merge.ts";
 import { ciede2000 } from "./chartability.ts";
@@ -2441,6 +2442,32 @@ Deno.serve(async (req) => {
         console.log("heritage symmetric shapes:", JSON.stringify(symmetry.shapes));
         const after = tidyLoneStitches(remapped, gridW, gridH, outPalette, outUsage, structuralProtected, edgeBg);
         console.log("heritage lone stitches after evening:", JSON.stringify(after));
+      }
+      // A pale subject on a pale ground (a cream goose on ivory) is held by
+      // its soft drawn outline, often thinner than a stitch (pale-lines.ts).
+      if (edgeBg !== undefined) {
+        const prgb = outPalette.map((p) => (!p || p.id === "BG" || String(p.id).includes("NOT_STITCHABLE") ? null : hexToRgb(p.hex))) as ([number, number, number] | null)[];
+        const soft = traceSoftLines(
+          srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, prgb, edgeBg,
+          (rgb) => {
+            const palIdx = nearestPaletteIndex(rgb, palRgb);
+            const existing = oldToNew.get(palIdx);
+            if (existing !== undefined) return existing;
+            const newIdx = outPalette.length;
+            const p = palette[palIdx];
+            outPalette.push({ id: p.id, name: p.n, family: p.f, hex: p.hex });
+            prgb.push(hexToRgb(p.hex));
+            oldToNew.set(palIdx, newIdx);
+            let sec = sections.find((sct) => sct.name === p.f);
+            if (!sec) { sec = { name: p.f, paletteIndexes: [] }; sections.push(sec); }
+            sec.paletteIndexes.push(newIdx);
+            outUsage[String(newIdx)] = 0;
+            symMap[String(newIdx)] = SYMBOLS[newIdx % SYMBOLS.length];
+            return newIdx;
+          },
+          outUsage, structuralProtected,
+        );
+        console.log("heritage soft lines:", JSON.stringify(soft));
       }
     }
 

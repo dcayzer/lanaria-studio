@@ -11221,8 +11221,8 @@ function redrawSmallLettering(pixels, w2, h2, grid, gridW, gridH, palette, usage
       }
       if (!inkIdx.length || !restIdx.length) continue;
       const ink = median3(inkIdx), ground = median3(restIdx);
-      const lum3 = (c) => 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
-      if ((lum3(ink) - lum3(ground)) * sign < MIN_LUMA_GAP) continue;
+      const lum4 = (c) => 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+      if ((lum4(ink) - lum4(ground)) * sign < MIN_LUMA_GAP) continue;
       const px = (i) => [pixels[i * 3], pixels[i * 3 + 1], pixels[i * 3 + 2]];
       const half = dist(ink, ground) / 2;
       const plain = restIdx.filter((i) => dist(px(i), ground) <= half * 0.6).length / restIdx.length;
@@ -11479,6 +11479,154 @@ function tidyLoneStitches(grid, W, H, palette, usage, protectedCells, background
   return report;
 }
 
+// ../../supabase/functions/chart/pale-lines.ts
+var lum = (r, g, b) => 0.299 * r + 0.587 * g + 0.114 * b;
+function lab5(r, g, b) {
+  const f = (v) => {
+    v /= 255;
+    return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  };
+  const [R, G, B] = [f(r), f(g), f(b)];
+  const t = (v) => v > 8856e-6 ? Math.cbrt(v) : 7.787 * v + 16 / 116;
+  const x = t((0.4124 * R + 0.3576 * G + 0.1805 * B) / 0.95047);
+  const y = t(0.2126 * R + 0.7152 * G + 0.0722 * B);
+  const z = t((0.0193 * R + 0.1192 * G + 0.9505 * B) / 1.08883);
+  return [116 * y - 16, 500 * (x - y), 200 * (y - z)];
+}
+var dE = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+var PALE_GROUND = 200;
+var LINE_DROP = 22;
+var PALE_STITCH = 22;
+var MIN_SHARE = 0.1;
+var MAX_SHARE = 0.8;
+var MIN_RUN = 5;
+var REUSE = 12;
+function traceSoftLines(src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy, paletteRgb, ground, threadFor, usage, locked) {
+  const out = { lines: 0, stitches: 0 };
+  const g = paletteRgb[ground];
+  if (!g || lum(...g) < PALE_GROUND) return out;
+  const groundLum = lum(...g);
+  const N = gridW * gridH;
+  const share = new Float32Array(N), count = new Float32Array(N), sum = new Float32Array(N * 3);
+  const coreN = new Float32Array(N), coreSum = new Float32Array(N * 3);
+  const sx = srcW / rw, sy = srcH / rh;
+  for (let gy = 0; gy < rh; gy++) for (let gx = 0; gx < rw; gx++) {
+    const x0 = Math.floor(gx * sx), x1 = Math.max(x0 + 1, Math.floor((gx + 1) * sx));
+    const y0 = Math.floor(gy * sy), y1 = Math.max(y0 + 1, Math.floor((gy + 1) * sy));
+    const c = (gy + oy) * gridW + gx + ox;
+    if (c < 0 || c >= N) continue;
+    let line = 0, all = 0;
+    for (let y = y0; y < y1 && y < srcH; y++) for (let x = x0; x < x1 && x < srcW; x++) {
+      const o = (y * srcW + x) * 3;
+      all++;
+      const l = lum(src[o], src[o + 1], src[o + 2]);
+      if (l < groundLum - LINE_DROP) {
+        line++;
+        sum[c * 3] += src[o];
+        sum[c * 3 + 1] += src[o + 1];
+        sum[c * 3 + 2] += src[o + 2];
+        if (l < groundLum - 2 * LINE_DROP) {
+          coreN[c]++;
+          coreSum[c * 3] += src[o];
+          coreSum[c * 3 + 1] += src[o + 1];
+          coreSum[c * 3 + 2] += src[o + 2];
+        }
+      }
+    }
+    share[c] = all ? line / all : 0;
+    count[c] = line;
+  }
+  const pale = (idx) => {
+    const p = paletteRgb[idx];
+    return !!p && lum(...p) >= groundLum - PALE_STITCH;
+  };
+  const cand = new Uint8Array(N);
+  for (let y = 1; y < gridH - 1; y++) for (let x = 1; x < gridW - 1; x++) {
+    const i = y * gridW + x;
+    if (locked?.has(i) || !pale(grid[i]) || share[i] < MIN_SHARE || share[i] > MAX_SHARE) continue;
+    let besideColour = false;
+    for (const j of [i - 1, i + 1, i - gridW, i + gridW]) if (!pale(grid[j])) {
+      besideColour = true;
+      break;
+    }
+    if (!besideColour) cand[i] = 1;
+  }
+  const seen = new Uint8Array(N), drawn = new Uint8Array(N);
+  const runs = [];
+  for (let s = 0; s < N; s++) {
+    if (!cand[s] || seen[s]) continue;
+    const run = [s];
+    seen[s] = 1;
+    for (let k = 0; k < run.length; k++) {
+      const i = run[k], x = i % gridW, y = i / gridW | 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const X = x + dx, Y = y + dy;
+        if (!dx && !dy || X < 0 || Y < 0 || X >= gridW || Y >= gridH) continue;
+        const j = Y * gridW + X;
+        if (cand[j] && !seen[j]) {
+          seen[j] = 1;
+          run.push(j);
+        }
+      }
+    }
+    if (run.length >= MIN_RUN) runs.push(run);
+  }
+  if (!runs.length) return out;
+  const m = [0, 0, 0], core = [0, 0, 0];
+  let w2 = 0, cn = 0, ln = 0;
+  for (const run of runs) for (const i of run) {
+    for (let k = 0; k < 3; k++) {
+      m[k] += sum[i * 3 + k];
+      core[k] += coreSum[i * 3 + k];
+    }
+    ln += count[i];
+    cn += coreN[i];
+  }
+  w2 = cn >= ln * 0.25 ? cn : ln;
+  const pick = cn >= ln * 0.25 ? core : m;
+  const rgb4 = [pick[0] / w2, pick[1] / w2, pick[2] / w2];
+  const want = lab5(...rgb4);
+  let thread = -1, best = REUSE;
+  for (const t of new Set(grid)) {
+    const p = paletteRgb[t];
+    if (!p || pale(t)) continue;
+    const d = dE(lab5(...p), want);
+    if (d < best) {
+      best = d;
+      thread = t;
+    }
+  }
+  if (thread < 0) thread = threadFor(rgb4);
+  if (thread < 0 || pale(thread)) return out;
+  for (const run of runs) {
+    for (const i of run) {
+      usage[String(grid[i])] = Math.max(0, (usage[String(grid[i])] ?? 0) - 1);
+      usage[String(thread)] = (usage[String(thread)] ?? 0) + 1;
+      grid[i] = thread;
+      drawn[i] = 1;
+    }
+    out.lines++;
+    out.stitches += run.length;
+  }
+  const snap = grid.slice();
+  const opposite = [[-1, 0, 1, 0], [0, -1, 0, 1], [-1, -1, 1, 1], [1, -1, -1, 1], [-1, 0, 1, 1], [-1, 0, 1, -1], [0, -1, 1, 1], [0, -1, -1, 1]];
+  for (let y = 1; y < gridH - 1; y++) for (let x = 1; x < gridW - 1; x++) {
+    const i = y * gridW + x;
+    if (drawn[i] || locked?.has(i) || !pale(snap[i]) || share[i] < MIN_SHARE / 3) continue;
+    for (const [ax, ay, bx, by] of opposite) {
+      const a = (y + ay) * gridW + x + ax, b = (y + by) * gridW + x + bx;
+      if (drawn[a] && drawn[b] && snap[a] === snap[b]) {
+        usage[String(grid[i])] = Math.max(0, (usage[String(grid[i])] ?? 0) - 1);
+        usage[String(snap[a])] = (usage[String(snap[a])] ?? 0) + 1;
+        grid[i] = snap[a];
+        out.stitches++;
+        break;
+      }
+    }
+  }
+  return out;
+}
+
 // ../../supabase/functions/chart/cleanup-passes.ts
 function borderReachableBackground(grid, W, H, bgIds) {
   const mask = new Uint8Array(W * H);
@@ -11691,15 +11839,15 @@ function mergeNearDuplicatePaletteEntries(remapped, outPalette, outUsage, symMap
   for (let i = 0; i < n; i++) {
     for (let j = i + 1; j < n; j++) {
       if (protectedIndices.has(i) || protectedIndices.has(j)) continue;
-      const dE = ciede2000(labs[i], labs[j]);
-      if (dE >= deCeiling) continue;
+      const dE2 = ciede2000(labs[i], labs[j]);
+      if (dE2 >= deCeiling) continue;
       const ui = usage[i], uj = usage[j];
       if (ui + uj === 0) continue;
       const minC = Math.min(ui, uj), majC = Math.max(ui, uj);
       const minFrac = minC / (minC + majC);
       if (!ignoreMinorityShare && minFrac >= minFracCeiling) continue;
       if (opts?.spatialGate && interleaveOf(i, j) < opts.spatialGate.minInterleave) continue;
-      cands.push({ i, j, dE, minFrac });
+      cands.push({ i, j, dE: dE2, minFrac });
     }
   }
   if (!cands.length) return { merged: false, merges: [], oldToSurvivor: Array.from({ length: n }, (_, i) => i) };
@@ -11791,9 +11939,9 @@ function cullTinyEntries(remapped, outPalette, outUsage, symMap, sections2, oldT
     let bestDE = Infinity;
     for (let j = 0; j < n; j++) {
       if (j === idx || removed.has(j) || protectedIndices.has(j)) continue;
-      const dE = ciede2000(labs[idx], labs[j]);
-      if (dE < bestDE) {
-        bestDE = dE;
+      const dE2 = ciede2000(labs[idx], labs[j]);
+      if (dE2 < bestDE) {
+        bestDE = dE2;
         best = j;
       }
     }
@@ -12125,10 +12273,10 @@ function reserveNeutralTones(samples, alreadyUsed) {
   const bands = /* @__PURE__ */ new Map();
   for (let i = 0; i < samples.length; i++) {
     if (alreadyUsed.has(i)) continue;
-    const lab6 = rgbToLabLocal(samples[i][0], samples[i][1], samples[i][2]);
-    const chroma = Math.sqrt(lab6[1] * lab6[1] + lab6[2] * lab6[2]);
+    const lab7 = rgbToLabLocal(samples[i][0], samples[i][1], samples[i][2]);
+    const chroma = Math.sqrt(lab7[1] * lab7[1] + lab7[2] * lab7[2]);
     if (chroma > NEUTRAL_MAX_CHROMA) continue;
-    const band = Math.floor(lab6[0] / NEUTRAL_BAND_L);
+    const band = Math.floor(lab7[0] / NEUTRAL_BAND_L);
     let e = bands.get(band);
     if (!e) {
       e = { idx: [], r: 0, g: 0, b: 0 };
@@ -12502,7 +12650,7 @@ function evenStroke(grid, W, H, stroke, thread, isProtected, tol = 1) {
 }
 
 // ../../supabase/functions/chart/interior-lines.ts
-var lum = (r, g, b) => 0.299 * r + 0.587 * g + 0.114 * b;
+var lum2 = (r, g, b) => 0.299 * r + 0.587 * g + 0.114 * b;
 function traceInteriorLines(src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy, paletteRgb, locked, sourceOf) {
   const N = gridW * gridH;
   let frac = new Float32Array(N), sum = new Float32Array(N * 3);
@@ -12515,7 +12663,7 @@ function traceInteriorLines(src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy,
     for (let y = y0; y < y1 && y < srcH; y++) for (let x = x0; x < x1 && x < srcW; x++) {
       const o = (y * srcW + x) * 3;
       all++;
-      if (lum(src[o], src[o + 1], src[o + 2]) < 55) {
+      if (lum2(src[o], src[o + 1], src[o + 2]) < 55) {
         dark++;
         sum[c * 3] += src[o];
         sum[c * 3 + 1] += src[o + 1];
@@ -12538,24 +12686,24 @@ function traceInteriorLines(src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy,
   }
   const darkIdx = [];
   paletteRgb.forEach((p, i) => {
-    if (p && lum(...p) < 60) darkIdx.push(i);
+    if (p && lum2(...p) < 60) darkIdx.push(i);
   });
   if (!darkIdx.length) return 0;
   const cand = new Uint8Array(N);
   for (let y = 1; y < gridH - 1; y++) for (let x = 1; x < gridW - 1; x++) {
     const i = y * gridW + x, p = paletteRgb[grid[i]];
     if (locked?.[i]) continue;
-    if (!p || darkIdx.includes(grid[i]) || lum(...p) < 70 || frac[i] < 0.2 || frac[i] > 0.75) continue;
+    if (!p || darkIdx.includes(grid[i]) || lum2(...p) < 70 || frac[i] < 0.2 || frac[i] > 0.75) continue;
     let nl = 0, nn = 0;
     for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
       if (!dx && !dy) continue;
       const q = paletteRgb[grid[(y + dy) * gridW + x + dx]];
       if (q && frac[(y + dy) * gridW + x + dx] < 0.2) {
-        nl += lum(...q);
+        nl += lum2(...q);
         nn++;
       }
     }
-    if (nn < 3 || nl / nn < lum(...p) - 30) continue;
+    if (nn < 3 || nl / nn < lum2(...p) - 30) continue;
     let edge = false;
     for (const [dx, dy] of [[1, 0], [0, 1], [-1, 0], [0, -1]]) {
       const a1 = (y + dy) * gridW + x + dx, a2 = (y - dy) * gridW + x - dx;
@@ -12612,7 +12760,7 @@ function traceInteriorLines(src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy,
     for (const k of darkIdx) {
       const p = paletteRgb[k];
       const pt = p[0] + p[1] + p[2] || 1;
-      const d = Math.hypot(p[0] / pt - shape[0], p[1] / pt - shape[1], p[2] / pt - shape[2]) * 3 + lum(...p) / 255;
+      const d = Math.hypot(p[0] / pt - shape[0], p[1] / pt - shape[1], p[2] / pt - shape[2]) * 3 + lum2(...p) / 255;
       if (d < bd) {
         bd = d;
         best = k;
@@ -12627,11 +12775,11 @@ function traceInteriorLines(src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy,
 }
 
 // ../../supabase/functions/chart/one-outline.ts
-var lum2 = (p) => 0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2];
+var lum3 = (p) => 0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2];
 function unifyOutline(grid, W, H, rgb4) {
   const dark = /* @__PURE__ */ new Set();
   rgb4.forEach((p, i) => {
-    if (p && lum2(p) < 70) dark.add(i);
+    if (p && lum3(p) < 70) dark.add(i);
   });
   if (dark.size < 2) return 0;
   const count = /* @__PURE__ */ new Map(), edgeCount = /* @__PURE__ */ new Map();
@@ -12716,7 +12864,7 @@ async function findEyePoints(imageDataUri) {
     clearTimeout(timer);
   }
 }
-function lab5(r, g, b) {
+function lab6(r, g, b) {
   const f = (v) => {
     v /= 255;
     return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
@@ -12734,11 +12882,11 @@ var EYE_STEP = 8;
 var GOOD_MATCH = 15;
 function placeEyes(points, src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy, palette, usage, excludeIds, addThread) {
   const pxPerCell = srcW / rw;
-  const L = (i) => lab5(src[i * 3], src[i * 3 + 1], src[i * 3 + 2])[0];
+  const L = (i) => lab6(src[i * 3], src[i * 3 + 1], src[i * 3 + 2])[0];
   const placed = [];
   const palLab = () => palette.map((p) => {
     const [r, g, b] = hexRgb(p.hex);
-    return lab5(r, g, b);
+    return lab6(r, g, b);
   });
   for (const p of points) {
     const px = Math.round(p.x * (srcW - 1)), py = Math.round(p.y * (srcH - 1));
@@ -12779,7 +12927,7 @@ function placeEyes(points, src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy, 
     }
     const ex = sx / core.length, ey = sy / core.length;
     const pupil = [cr / core.length, cg / core.length, cb / core.length];
-    const pupilLab = lab5(...pupil);
+    const pupilLab = lab6(...pupil);
     const gx = Math.floor(ex * rw / srcW) + ox, gy = Math.floor(ey * rh / srcH) + oy;
     if (gx < 0 || gy < 0 || gx >= gridW || gy >= gridH) continue;
     const cell = gy * gridW + gx;
@@ -13040,7 +13188,7 @@ function runPass(src, w2, h2, r, horizontal, keep) {
 // ../../supabase/functions/chart/background.ts
 var BACKGROUND_CODE = "BG";
 var BACKGROUND_SYMBOL = "B";
-var MIN_SHARE = 0.08;
+var MIN_SHARE2 = 0.08;
 function findBackgroundCells(grid, W, H) {
   const N = W * H;
   const seen = new Uint8Array(N);
@@ -13072,7 +13220,7 @@ function findBackgroundCells(grid, W, H) {
   }
   let best = null;
   for (const [colour, rec] of byColour) {
-    if (rec.sides.size < 3 || rec.cells.length < N * MIN_SHARE) continue;
+    if (rec.sides.size < 3 || rec.cells.length < N * MIN_SHARE2) continue;
     if (!best || rec.cells.length > best.cells.length) best = { colour, cells: rec.cells };
   }
   return best;
@@ -14892,10 +15040,10 @@ function rgbToLab2(r, g, b) {
     const key = r << 16 | g << 8 | b;
     const hit = LAB_CACHE.get(key);
     if (hit) return [hit[0], hit[1], hit[2]];
-    const lab6 = rgbToLabExact(r, g, b);
+    const lab7 = rgbToLabExact(r, g, b);
     if (LAB_CACHE.size > 2e5) LAB_CACHE.clear();
-    LAB_CACHE.set(key, lab6);
-    return [lab6[0], lab6[1], lab6[2]];
+    LAB_CACHE.set(key, lab7);
+    return [lab7[0], lab7[1], lab7[2]];
   }
   return rgbToLabExact(r, g, b);
 }
@@ -14921,8 +15069,8 @@ function weightedMergePair(a, b) {
   const wb = Math.max(1, b.population);
   const total = wa + wb;
   const isProtected = a.protected || b.protected;
-  const dE = ciede2000(rgbToLab2(a.rgb[0], a.rgb[1], a.rgb[2]), rgbToLab2(b.rgb[0], b.rgb[1], b.rgb[2]));
-  if (dE > CEILING_FUSION_DE) {
+  const dE2 = ciede2000(rgbToLab2(a.rgb[0], a.rgb[1], a.rgb[2]), rgbToLab2(b.rgb[0], b.rgb[1], b.rgb[2]));
+  if (dE2 > CEILING_FUSION_DE) {
     const dominant = wa >= wb ? a : b;
     return { rgb: [...dominant.rgb], population: a.population + b.population, protected: isProtected };
   }
@@ -15046,12 +15194,12 @@ function enforceColourCeiling(colours, ceiling) {
 }
 var labCache = /* @__PURE__ */ new WeakMap();
 function getLabs(colours) {
-  let lab6 = labCache.get(colours);
-  if (!lab6) {
-    lab6 = colours.map((c) => rgbToLab2(c[0], c[1], c[2]));
-    labCache.set(colours, lab6);
+  let lab7 = labCache.get(colours);
+  if (!lab7) {
+    lab7 = colours.map((c) => rgbToLab2(c[0], c[1], c[2]));
+    labCache.set(colours, lab7);
   }
-  return lab6;
+  return lab7;
 }
 function nearestRgbIndex(rgb4, colours) {
   const labs = getLabs(colours);
@@ -16126,10 +16274,10 @@ function areaAverageResize(src, rw, rh) {
           pxG[i] = pg;
           pxB[i] = pb;
           pxA[i] = pa;
-          const lab6 = rgbToLab2(pr, pg, pb);
-          pxL[i] = lab6[0];
-          pxLa[i] = lab6[1];
-          pxLb[i] = lab6[2];
+          const lab7 = rgbToLab2(pr, pg, pb);
+          pxL[i] = lab7[0];
+          pxLa[i] = lab7[1];
+          pxLb[i] = lab7[2];
           rSum += pr;
           gSum += pg;
           bSum += pb;
@@ -17665,9 +17813,9 @@ Deno.serve(async (req) => {
           const segLab = rgbToLab2(clusterColour[0], clusterColour[1], clusterColour[2]);
           for (let i = 0; i < outPalette.length; i++) {
             const [pr, pg, pb] = hexToRgb2(outPalette[i].hex);
-            const dE = ciede2000(segLab, rgbToLab2(pr, pg, pb));
-            if (dE < nearestDE) {
-              nearestDE = dE;
+            const dE2 = ciede2000(segLab, rgbToLab2(pr, pg, pb));
+            if (dE2 < nearestDE) {
+              nearestDE = dE2;
               nearestIdx = i;
             }
           }
@@ -18113,6 +18261,45 @@ Deno.serve(async (req) => {
         console.log("heritage symmetric shapes:", JSON.stringify(symmetry.shapes));
         const after = tidyLoneStitches(remapped, gridW, gridH, outPalette, outUsage, structuralProtected, edgeBg);
         console.log("heritage lone stitches after evening:", JSON.stringify(after));
+      }
+      if (edgeBg !== void 0) {
+        const prgb = outPalette.map((p) => !p || p.id === "BG" || String(p.id).includes("NOT_STITCHABLE") ? null : hexToRgb2(p.hex));
+        const soft = traceSoftLines(
+          srcPixelRgb,
+          srcW,
+          srcH,
+          remapped,
+          gridW,
+          gridH,
+          rw,
+          rh,
+          ox,
+          oy,
+          prgb,
+          edgeBg,
+          (rgb4) => {
+            const palIdx = nearestPaletteIndex(rgb4, palRgb);
+            const existing = oldToNew.get(palIdx);
+            if (existing !== void 0) return existing;
+            const newIdx = outPalette.length;
+            const p = palette[palIdx];
+            outPalette.push({ id: p.id, name: p.n, family: p.f, hex: p.hex });
+            prgb.push(hexToRgb2(p.hex));
+            oldToNew.set(palIdx, newIdx);
+            let sec = sections2.find((sct) => sct.name === p.f);
+            if (!sec) {
+              sec = { name: p.f, paletteIndexes: [] };
+              sections2.push(sec);
+            }
+            sec.paletteIndexes.push(newIdx);
+            outUsage[String(newIdx)] = 0;
+            symMap[String(newIdx)] = SYMBOLS[newIdx % SYMBOLS.length];
+            return newIdx;
+          },
+          outUsage,
+          structuralProtected
+        );
+        console.log("heritage soft lines:", JSON.stringify(soft));
       }
     }
     {
