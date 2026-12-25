@@ -18,7 +18,7 @@ export const ART_STYLES: { id: ArtStyleId; label: string; hint: string }[] = [
   {
     id: "heritage",
     label: "Heritage",
-    hint: "Traditional European folk painting: more lifelike, with fuller shading and more colours. A richer result, and more challenging to stitch.",
+    hint: "Traditional European storybook painting: more lifelike, with gentle shading in a few clear tones. A richer result with a few more colours.",
   },
   {
     id: "pattern",

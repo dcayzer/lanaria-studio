@@ -12,7 +12,7 @@
 //  3. Neither has a negative prompt. Naming unwanted things tends to draw them,
 //     so negativePrompt is accepted but not sent.
 
-import { ART_STYLE_LEAD, SIMPLIFYING, artStyleText } from "./art-styles.ts";
+import { ART_STYLE_LEAD, artStyleText } from "./art-styles.ts";
 import { MESSAGES, release, reserve } from "./limits.ts";
 
 const MAX_PROMPT = 2048;
@@ -96,8 +96,6 @@ function buildPrompt(subject: string, rewritten?: string, artStyle?: unknown): s
   // The app appends modern style words that would override the house or a
   // period look, so they are always dropped.
   text = text.replace(/,\s*(flat painterly style|bold colour|limited harmonious palette)/gi, "");
-  // Heritage is meant to be detailed and shaded: drop the app's "keep it simple" words.
-  if (artStyle === "heritage") text = text.replace(SIMPLIFYING, "");
   if (muted) text = text.replace(/,\s*bold colour/gi, "");
   const extras: string[] = [];
   if (text.includes(", single subject") && !PARTIAL.test(original)) extras.push(WHOLE);

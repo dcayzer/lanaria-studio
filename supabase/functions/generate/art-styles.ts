@@ -23,8 +23,11 @@ export const ART_STYLES: Record<string, string> = {
   // "Graphic" in the app (id kept as classic so saved designs still match).
   classic:
     "Drawn as a modern flat vector graphic, like a clean sticker or icon design: bold simplified shapes, smooth even outlines of one weight, flat solid colour fills with no shading, no gradients, no texture and no highlights, very little fine detail, friendly and easy to read at a glance. Plain white background.",
+  // The look of a traditional painted motif with shading a stitcher can
+  // follow (Delaney, 25 Dec 2026: glossy wellies charted as a mass of
+  // reflections and shadows). Matte, evenly lit, each colour in a few tones.
   heritage:
-    "Painted as a richly detailed traditional European watercolour and gouache illustration, like an antique Victorian Christmas card or a plate from an old storybook: layered painterly brushwork, realistic texture and form, soft natural light and shading in many tones, abundant fine hand-painted detail, no heavy outlines, elegant, luxurious and timeless. Plain white background.",
+    "Painted as a traditional European storybook illustration, like a plate from an antique children's book or a Victorian card: graceful lifelike form, refined heritage colours, flat opaque matte gouache in soft even light. Each colour is painted in two or three clear tones only, a base with one darker and one lighter tone, laid as clean shapes with crisp edges. Matte surfaces without shine, gloss or reflections, and the subject sits on plain white without a cast shadow. Simple, elegant and timeless, with no washes, streaks, blending or speckled texture. Plain white background.",
   // Pattern: one small motif that the app repeats across the canvas.
   pattern:
     "Drawn as one tiny, very simple stylised motif for a cross-stitch sampler, like a single little flower or sprig from a traditional sampler, simple enough to be stitched in about fourteen stitches: a few bold chunky shapes only, each a solid flat colour, three or four strong distinct colours, thick simple stem, no thin lines, no fine detail, no shading, nearly symmetrical, shown once only and centred with generous empty space all round. Plain white background.",
@@ -42,9 +45,6 @@ export function artStyleText(id: unknown): string | null {
 /** The medium named first, so a small image model gives the style most weight. */
 export const ART_STYLE_LEAD: Record<string, string> = {
   classic: "Flat vector graphic illustration of",
-  heritage: "Antique watercolour and gouache painting of",
+  heritage: "Traditional storybook gouache illustration of",
   pattern: "A single small stylised sampler motif of",
 };
-
-/** App wording that pulls every picture towards a simple flat drawing. */
-export const SIMPLIFYING = /,\s*(clean simple edges|strong silhouette|designed for needlepoint charting|simplified into clear bands and shapes)/gi;
