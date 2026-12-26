@@ -22,6 +22,7 @@ import { traceSoftLines } from "./pale-lines.ts";
 import { traceDrawnLines } from "./drawn-lines.ts";
 import { closeOutlines } from "./outline-close.ts";
 import { fitSilhouettes } from "./silhouette-steps.ts";
+import { keepDetails } from "./detail-keep.ts";
 import { holeFill, gapBridge } from "./cleanup-passes.ts";
 import { mergeNearDuplicatePaletteEntries, cullTinyEntries } from "./palette-merge.ts";
 import { ciede2000 } from "./chartability.ts";
@@ -2602,6 +2603,33 @@ Deno.serve(async (req) => {
       const n = traceInteriorLines(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, prgb, mirrored?.outsideEvened, mirrored?.sourceOf);
       console.log("interior lines:", n);
       console.log("one outline:", unifyOutline(remapped, gridW, gridH, prgb));
+      // Every detail of the picture is kept, however small: lines thinner
+      // than a stitch, small parts, parts kept apart (detail-keep.ts).
+      if (!geometric && inputType === "generated") {
+        const edgeTally = new Map<number, number>();
+        for (let x = 0; x < gridW; x++) for (const y of [0, gridH - 1]) edgeTally.set(remapped[y * gridW + x], (edgeTally.get(remapped[y * gridW + x]) ?? 0) + 1);
+        for (let y = 0; y < gridH; y++) for (const x of [0, gridW - 1]) edgeTally.set(remapped[y * gridW + x], (edgeTally.get(remapped[y * gridW + x]) ?? 0) + 1);
+        const ground = [...edgeTally.entries()].sort((a, b) => b[1] - a[1])[0][0];
+        const locked = new Uint8Array(gridW * gridH);
+        if (mirrored) for (let i = 0; i < locked.length; i++) locked[i] = mirrored.outsideEvened[i] || mirrored.straightened[i] ? 1 : 0;
+        const kept = keepDetails(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, prgb, ground, outUsage, (rgb) => {
+          const palIdx = nearestPaletteIndex(rgb, palRgb);
+          const existing = oldToNew.get(palIdx);
+          if (existing !== undefined) return existing;
+          const newIdx = outPalette.length;
+          const p = palette[palIdx];
+          outPalette.push({ id: p.id, name: p.n, family: p.f, hex: p.hex });
+          oldToNew.set(palIdx, newIdx);
+          let sec = sections.find((sct) => sct.name === p.f);
+          if (!sec) { sec = { name: p.f, paletteIndexes: [] }; sections.push(sec); }
+          sec.paletteIndexes.push(newIdx);
+          outUsage[String(newIdx)] = 0;
+          symMap[String(newIdx)] = SYMBOLS[newIdx % SYMBOLS.length];
+          prgb[newIdx] = hexToRgb(p.hex);
+          return newIdx;
+        }, locked);
+        console.log("details kept:", JSON.stringify(kept));
+      }
     }
 
     // Background as "B" (background.ts): the plain area round the design

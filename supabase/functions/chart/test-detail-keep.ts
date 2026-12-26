@@ -1,0 +1,89 @@
+// Run: deno test --allow-read supabase/functions/chart/test-detail-keep.ts
+import { assert, assertEquals } from "https://deno.land/std@0.224.0/assert/mod.ts";
+import { keepDetails } from "./detail-keep.ts";
+
+type Rgb = [number, number, number];
+const W = 40, H = 40, S = 12; // 12 picture pixels a stitch
+const WHITE: Rgb = [255, 255, 255], OLIVE: Rgb = [118, 112, 46], BLACK: Rgb = [20, 20, 20], ORANGE: Rgb = [235, 150, 35], GREY: Rgb = [190, 190, 190];
+
+function picture(paint: (put: (x: number, y: number, c: Rgb) => void) => void) {
+  const src = new Uint8Array(W * S * H * S * 3).fill(255);
+  paint((x, y, c) => { if (x >= 0 && y >= 0 && x < W * S && y < H * S) src.set(c, (Math.floor(y) * W * S + Math.floor(x)) * 3); });
+  return src;
+}
+const disc = (put: (x: number, y: number, c: Rgb) => void, cx: number, cy: number, r: number, c: Rgb) => {
+  for (let y = cy - r; y <= cy + r; y++) for (let x = cx - r; x <= cx + r; x++) if ((x - cx) ** 2 + (y - cy) ** 2 <= r * r) put(x, y, c);
+};
+// The chart as the stitch-by-stitch vote would give it: each stitch the
+// thread most of its patch is.
+function vote(src: Uint8Array, pal: Rgb[]) {
+  const g = new Uint16Array(W * H);
+  for (let cy = 0; cy < H; cy++) for (let cx = 0; cx < W; cx++) {
+    const n = new Array(pal.length).fill(0);
+    for (let y = cy * S; y < cy * S + S; y++) for (let x = cx * S; x < cx * S + S; x++) {
+      const o = (y * W * S + x) * 3;
+      let b = 0, bd = Infinity;
+      pal.forEach((p, i) => { const d = (src[o] - p[0]) ** 2 + (src[o + 1] - p[1]) ** 2 + (src[o + 2] - p[2]) ** 2; if (d < bd) { bd = d; b = i; } });
+      n[b]++;
+    }
+    g[cy * W + cx] = n.indexOf(Math.max(...n));
+  }
+  return g;
+}
+const run = (src: Uint8Array, g: Uint16Array, pal: (Rgb | null)[], threadFor = (_: Rgb) => -1) =>
+  keepDetails(src, W * S, H * S, g, W, H, W, H, 0, 0, pal, 0, {}, threadFor);
+
+Deno.test("details: a line thinner than a stitch is drawn back one stitch wide and joined", () => {
+  const pal: Rgb[] = [WHITE, BLACK];
+  // A diagonal line a third of a stitch wide.
+  const src = picture((put) => { for (let t = 0; t <= 1; t += 0.0005) for (let w = -2; w <= 2; w++) put(60 + t * 200 + w, 60 + t * 240, BLACK); });
+  const g = vote(src, pal);
+  assert(g.filter((v) => v === 1).length < 5, "the vote loses the line");
+  const res = run(src, g, pal);
+  assertEquals(res.lines, 1);
+  const on = [...g.keys()].filter((i) => g[i] === 1);
+  assert(on.length >= 18, `line stitches: ${on.length}`);
+  // Joined at the sides, so it stitches as one line.
+  const seen = new Set([on[0]]), st = [on[0]];
+  while (st.length) { const c = st.pop()!; for (const n of [c - 1, c + 1, c - W, c + W]) if (g[n] === 1 && !seen.has(n)) { seen.add(n); st.push(n); } }
+  assertEquals(seen.size, on.length);
+});
+
+Deno.test("details: a small part in a colour the chart has no thread for gets one", () => {
+  const pal: (Rgb | null)[] = [WHITE, OLIVE];
+  const src = picture((put) => {
+    for (let y = 120; y < 360; y++) for (let x = 120; x < 360; x++) put(x, y, OLIVE);
+    for (let y = 200; y < 222; y++) for (let x = 100; x < 120; x++) put(x, y, ORANGE);
+  });
+  const g = vote(src, [WHITE, OLIVE]);
+  let asked: Rgb | null = null;
+  const res = run(src, g, pal, (rgb) => { asked = rgb; pal[2] = ORANGE; return 2; });
+  assert(asked, "a thread is asked for");
+  assertEquals(res.accents, 1);
+  assert(g.includes(2), "the light is stitched");
+});
+
+Deno.test("details: two parts the same in the picture are charted the same", () => {
+  const pal: Rgb[] = [WHITE, BLACK, GREY];
+  // Two wheels, a little over 14 stitches apart, so they fall differently
+  // on the grid.
+  const src = picture((put) => { for (const cx of [100, 100 + 14.4 * S]) { disc(put, cx, 200, 50, BLACK); disc(put, cx, 200, 26, GREY); } });
+  const g = vote(src, pal);
+  const block = (x0: number) => { const b: number[] = []; for (let y = 10; y < 24; y++) for (let x = x0; x < x0 + 14; x++) b.push(g[y * W + x]); return b.join(""); };
+  const res = run(src, g, pal);
+  assertEquals(res.repeats, 1);
+  // The copy lands 14 stitches along.
+  const a = [...g.keys()].filter((i) => g[i] && i % W < 20), xa = Math.min(...a.map((i) => i % W));
+  assertEquals(block(xa - 1), block(xa + 13));
+});
+
+Deno.test("details: a stem charted two stitches wide is left as it is", () => {
+  const pal: Rgb[] = [WHITE, OLIVE];
+  const src = picture((put) => { for (let y = 60; y < 420; y++) for (let x = 236; x < 246; x++) put(x, y, OLIVE); });
+  const g = vote(src, pal);
+  // Two wide, as the line evening charts a stem that falls across two.
+  for (let y = 5; y < 35; y++) { g[y * W + 19] = 1; g[y * W + 20] = 1; }
+  const before = g.slice();
+  run(src, g, pal);
+  assertEquals([...g], [...before]);
+});
