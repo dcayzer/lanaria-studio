@@ -21,7 +21,7 @@ import { tidyLoneStitches } from "./lone-stitches.ts";
 import { traceSoftLines } from "./pale-lines.ts";
 import { traceDrawnLines } from "./drawn-lines.ts";
 import { closeOutlines } from "./outline-close.ts";
-import { evenSilhouettes } from "./silhouette-steps.ts";
+import { fitSilhouettes } from "./silhouette-steps.ts";
 import { holeFill, gapBridge } from "./cleanup-passes.ts";
 import { mergeNearDuplicatePaletteEntries, cullTinyEntries } from "./palette-merge.ts";
 import { ciede2000 } from "./chartability.ts";
@@ -2461,15 +2461,18 @@ Deno.serve(async (req) => {
         const soft = traceSoftLines(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, prgb, edgeBg, threadFor, outUsage, structuralProtected);
         console.log("heritage soft lines:", JSON.stringify(soft));
         // An outline the picture draws round a shape runs unbroken
-        // (outline-close.ts), and the outlined shape's edge steps evenly for
-        // its shape (silhouette-steps.ts), with the outline redrawn on it.
+        // (outline-close.ts); an outlined shape's outer edge then follows the
+        // picture's own outline (silhouette-steps.ts) and its outline is put
+        // back whole along the new edge.
         const closed = closeOutlines(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, prgb, edgeBg, palRgb, (bi) => threadFor(palRgb[bi]), outUsage, structuralProtected);
         console.log("heritage outlines closed:", JSON.stringify({ shapes: closed.shapes, stitches: closed.stitches }));
-        if (closed.shapes) {
-          const evened = evenSilhouettes(remapped, gridW, gridH, edgeBg, outUsage, structuralProtected, closed.outlined);
-          console.log("heritage edges evened:", JSON.stringify(evened));
-          const again = closeOutlines(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, prgb, edgeBg, palRgb, (bi) => threadFor(palRgb[bi]), outUsage, structuralProtected);
-          console.log("heritage outlines redrawn:", JSON.stringify({ shapes: again.shapes, stitches: again.stitches }));
+        if (closed.outlined.some((v) => v)) {
+          const fitted = fitSilhouettes(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, prgb, edgeBg, outUsage, structuralProtected, closed.outlined);
+          console.log("heritage edges fitted:", JSON.stringify(fitted));
+          if (fitted.added || fitted.removed) {
+            const again = closeOutlines(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, prgb, edgeBg, palRgb, (bi) => threadFor(palRgb[bi]), outUsage, structuralProtected, closed.outlined);
+            console.log("heritage outlines redrawn:", JSON.stringify({ shapes: again.shapes, stitches: again.stitches }));
+          }
         }
       }
     }

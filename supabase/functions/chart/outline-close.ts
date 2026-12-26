@@ -41,6 +41,10 @@ export function closeOutlines(
   indexFor: (brandIdx: number) => number,
   usage: Record<string, number>,
   locked?: Set<number>,
+  // Shapes already found outlined (a mark on any of their stitches): only
+  // these are drawn, without asking the picture again, so an outline is put
+  // back whole after the shape's edge has moved (silhouette-steps.ts).
+  redraw?: Uint8Array,
 ): { shapes: number; stitches: number; outlined: Uint8Array } {
   const out = { shapes: 0, stitches: 0, outlined: new Uint8Array(gridW * gridH) };
   const N = gridW * gridH;
@@ -81,6 +85,7 @@ export function closeOutlines(
       }
     }
     if (shape.length < MIN_SHAPE) continue;
+    if (redraw && !shape.some((i) => redraw[i])) continue;
     const inShape = new Set(shape);
     const edge = shape.filter((i) => n4(i).length < 4 || n4(i).some((j) => grid[j] === ground));
     if (edge.length < 8) continue;
@@ -109,10 +114,21 @@ export function closeOutlines(
     }
     // Edge stitches already in a line colour (drawn back by drawn-lines.ts).
     const drawnEdge = edge.filter((i) => tl(grid[i]) <= tl(fill) - 25).length;
-    const outlined = covered >= edge.length * MIN_COVER ||
+    const outlined = !!redraw || covered >= edge.length * MIN_COVER ||
       (drawnEdge >= edge.length * MIN_DRAWN && Math.max(covered, drawnEdge) >= edge.length * MIN_PART);
-    if (!outlined || !mn) continue;
-    const rgb: [number, number, number] = [m[0] / mn, m[1] / mn, m[2] / mn];
+    if (!outlined || (!mn && !redraw)) continue;
+    let rgb: [number, number, number];
+    if (mn) rgb = [m[0] / mn, m[1] / mn, m[2] / mn];
+    else {
+      // Redrawing with nothing dark under the edge: go by the edge's own
+      // commonest thread darker than the fill (the outline already there).
+      const t = new Map<number, number>();
+      for (const i of edge) if (tl(grid[i]) <= tl(fill) - 25) t.set(grid[i], (t.get(grid[i]) ?? 0) + 1);
+      const top = [...t.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+      const p = top !== undefined ? paletteRgb[top] : null;
+      if (!p) continue;
+      rgb = [p[0], p[1], p[2]];
+    }
     const want = lab(...rgb);
     // The outline's thread: one already on this edge darker than the fill if
     // there is one (a line put back by drawn-lines.ts), else the nearest dark

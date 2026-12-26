@@ -11841,7 +11841,7 @@ var MIN_DRAWN = 0.2;
 var MIN_PART = 0.4;
 var NEUTRAL2 = 10;
 var LINE_HUE2 = 35;
-function closeOutlines(src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy, paletteRgb, ground, brandRgb, indexFor, usage, locked) {
+function closeOutlines(src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy, paletteRgb, ground, brandRgb, indexFor, usage, locked, redraw) {
   const out = { shapes: 0, stitches: 0, outlined: new Uint8Array(gridW * gridH) };
   const N = gridW * gridH;
   const sx = srcW / rw, sy = srcH / rh;
@@ -11890,6 +11890,7 @@ function closeOutlines(src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy, pale
       }
     }
     if (shape.length < MIN_SHAPE) continue;
+    if (redraw && !shape.some((i) => redraw[i])) continue;
     const inShape = new Set(shape);
     const edge = shape.filter((i) => n4(i).length < 4 || n4(i).some((j) => grid[j] === ground));
     if (edge.length < 8) continue;
@@ -11918,9 +11919,18 @@ function closeOutlines(src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy, pale
       }
     }
     const drawnEdge = edge.filter((i) => tl(grid[i]) <= tl(fill) - 25).length;
-    const outlined = covered >= edge.length * MIN_COVER || drawnEdge >= edge.length * MIN_DRAWN && Math.max(covered, drawnEdge) >= edge.length * MIN_PART;
-    if (!outlined || !mn) continue;
-    const rgb4 = [m[0] / mn, m[1] / mn, m[2] / mn];
+    const outlined = !!redraw || covered >= edge.length * MIN_COVER || drawnEdge >= edge.length * MIN_DRAWN && Math.max(covered, drawnEdge) >= edge.length * MIN_PART;
+    if (!outlined || !mn && !redraw) continue;
+    let rgb4;
+    if (mn) rgb4 = [m[0] / mn, m[1] / mn, m[2] / mn];
+    else {
+      const t = /* @__PURE__ */ new Map();
+      for (const i of edge) if (tl(grid[i]) <= tl(fill) - 25) t.set(grid[i], (t.get(grid[i]) ?? 0) + 1);
+      const top = [...t.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+      const p = top !== void 0 ? paletteRgb[top] : null;
+      if (!p) continue;
+      rgb4 = [p[0], p[1], p[2]];
+    }
     const want = lab7(...rgb4);
     const maxLum = Math.min(lum3(...rgb4) + 18, tl(fill) - 25);
     const chroma = (l) => Math.hypot(l[1], l[2]);
@@ -12051,129 +12061,154 @@ function closeOutlines(src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy, pale
 
 // ../../supabase/functions/chart/silhouette-steps.ts
 var MIN_SHAPE2 = 60;
-var JUMP = 3;
-var MIN_STRETCH = 5;
-function balancedStaircase(a, b, n) {
-  const levels = Math.abs(b - a) + 1, dir = Math.sign(b - a);
-  if (levels > n) return uniformStaircase(a, b, n);
-  const base = Math.floor(n / levels), extra = n - base * levels;
-  const runs = new Array(levels).fill(base);
-  for (let k = 0; k < extra; k++) runs[Math.floor((k + 0.5) * levels / extra)]++;
-  const out = [];
-  runs.forEach((r, k) => {
-    for (let i = 0; i < r; i++) out.push(a + dir * k);
-  });
-  return out;
-}
-function evenStretch(orig) {
-  const n = orig.length;
-  const fit = regularizeEdge(orig, { tol: 1, minLen: MIN_STRETCH });
-  const straight = uniformStaircase(orig[0], orig[n - 1], n);
-  if (fit.every((v, i) => v === straight[i])) {
-    const even = balancedStaircase(orig[0], orig[n - 1], n);
-    if (even.every((v, i) => Math.abs(v - orig[i]) <= 1)) return even;
-  }
-  return fit;
-}
-function evenSilhouettes(grid, W, H, ground, usage, locked, only) {
-  const out = { shapes: 0, moved: 0 };
+var MIN_CONTRAST = 60;
+var HALF = 0.5;
+var GROUND_TOL = 40;
+function fitSilhouettes(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteRgb, ground, usage, locked, only) {
+  const out = { shapes: 0, added: 0, removed: 0 };
   const N = W * H;
+  const sx = srcW / rw, sy = srcH / rh;
+  const n4 = (i) => {
+    const x = i % W;
+    return [x > 0 ? i - 1 : -1, x < W - 1 ? i + 1 : -1, i >= W ? i - W : -1, i + W < N ? i + W : -1].filter((j) => j >= 0);
+  };
+  const n8 = (i) => {
+    const x = i % W, y = i / W | 0, r = [];
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      const X = x + dx, Y = y + dy;
+      if ((dx || dy) && X >= 0 && Y >= 0 && X < W && Y < H) r.push(Y * W + X);
+    }
+    return r;
+  };
+  const patch = (i) => {
+    const gx = i % W - ox, gy = (i / W | 0) - oy;
+    if (gx < 0 || gy < 0 || gx >= rw || gy >= rh) return null;
+    const x0 = Math.floor(gx * sx), x1 = Math.max(x0 + 1, Math.floor((gx + 1) * sx));
+    const y0 = Math.floor(gy * sy), y1 = Math.max(y0 + 1, Math.floor((gy + 1) * sy));
+    return { x0, x1: Math.min(x1, srcW), y0, y1: Math.min(y1, srcH) };
+  };
   const set = (i, c) => {
-    if (grid[i] === c || locked?.has(i)) return false;
+    if (grid[i] === c) return;
     usage[String(grid[i])] = Math.max(0, (usage[String(grid[i])] ?? 0) - 1);
     usage[String(c)] = (usage[String(c)] ?? 0) + 1;
     grid[i] = c;
-    return true;
   };
-  const seen = new Uint8Array(N);
+  const gs = [[], [], []];
+  for (let i = 0; i < N; i += 7) {
+    if (grid[i] !== ground) continue;
+    const p = patch(i);
+    if (!p) continue;
+    const o = ((p.y0 + p.y1 >> 1) * srcW + (p.x0 + p.x1 >> 1)) * 3;
+    gs[0].push(src[o]);
+    gs[1].push(src[o + 1]);
+    gs[2].push(src[o + 2]);
+  }
+  if (gs[0].length < 20) return out;
+  const med = (a) => a.sort((p, q) => p - q)[a.length >> 1];
+  const G = [med(gs[0]), med(gs[1]), med(gs[2])];
+  const dist3 = (r, g, b) => Math.hypot(r - G[0], g - G[1], b - G[2]);
+  const coverage = (i, cut) => {
+    const p = patch(i);
+    if (!p) return 0;
+    let n = 0, all = 0;
+    for (let y = p.y0; y < p.y1; y++) for (let x = p.x0; x < p.x1; x++) {
+      const o = (y * srcW + x) * 3;
+      all++;
+      if (dist3(src[o], src[o + 1], src[o + 2]) >= cut) n++;
+    }
+    return all ? n / all : 0;
+  };
+  const owner = new Int32Array(N).fill(-1);
+  const shapes = [];
   for (let s = 0; s < N; s++) {
-    if (seen[s] || grid[s] === ground) continue;
-    const shape = [s];
-    seen[s] = 1;
-    for (let k = 0; k < shape.length; k++) {
-      const i = shape[k], x = i % W, y = i / W | 0;
-      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
-        const X = x + dx, Y = y + dy;
-        if (!dx && !dy || X < 0 || Y < 0 || X >= W || Y >= H) continue;
-        const j = Y * W + X;
-        if (!seen[j] && grid[j] !== ground) {
-          seen[j] = 1;
-          shape.push(j);
-        }
+    if (owner[s] >= 0 || grid[s] === ground) continue;
+    const id = shapes.length, shape = [s];
+    owner[s] = id;
+    for (let k = 0; k < shape.length; k++) for (const j of n8(shape[k])) {
+      if (owner[j] < 0 && grid[j] !== ground) {
+        owner[j] = id;
+        shape.push(j);
       }
     }
+    shapes.push(shape);
+  }
+  const thin = (i, id) => {
+    const x = i % W, y = i / W | 0;
+    const inShape = (X, Y) => X >= 0 && Y >= 0 && X < W && Y < H && owner[Y * W + X] === id;
+    const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+    const open = dirs.filter(([dx, dy]) => !inShape(x + dx, y + dy));
+    const closed = dirs.filter(([dx, dy]) => inShape(x + dx, y + dy));
+    if (!open.length) return true;
+    if (closed.length === 1) {
+      const [dx, dy] = closed[0], X = x + dx, Y = y + dy;
+      return dirs.filter(([ex, ey]) => inShape(X + ex, Y + ey)).length < 3;
+    }
+    if (closed.length === 2 && closed[0][0] === -closed[1][0] && closed[0][1] === -closed[1][1]) return true;
+    for (const [dx, dy] of open) {
+      if (!inShape(x - dx, y - dy) || !inShape(x - 2 * dx, y - 2 * dy)) return true;
+    }
+    return false;
+  };
+  for (let id = 0; id < shapes.length; id++) {
+    const shape = shapes[id];
     if (shape.length < MIN_SHAPE2) continue;
     if (only && !shape.some((i) => only[i])) continue;
-    const inShape = new Uint8Array(N);
-    for (const i of shape) inShape[i] = 1;
-    let moved = 0;
-    const side = (byRow, far) => {
-      const lenA = byRow ? H : W, lenB = byRow ? W : H;
-      const at = (a2, b) => byRow ? a2 * W + b : b * W + a2;
-      const edge = new Array(lenA).fill(-1);
-      for (let a2 = 0; a2 < lenA; a2++) {
-        if (far) {
-          for (let b = lenB - 1; b >= 0; b--) if (inShape[at(a2, b)]) {
-            edge[a2] = b;
-            break;
-          }
-        } else {
-          for (let b = 0; b < lenB; b++) if (inShape[at(a2, b)]) {
-            edge[a2] = b;
-            break;
-          }
+    const isEdge = (i) => n4(i).length < 4 || n4(i).some((j) => grid[j] === ground);
+    const edge = shape.filter(isEdge);
+    const rimCount = /* @__PURE__ */ new Map();
+    for (const i of edge) rimCount.set(grid[i], (rimCount.get(grid[i]) ?? 0) + 1);
+    const [rim, rimN] = [...rimCount.entries()].sort((a, b) => b[1] - a[1])[0];
+    const rimRgb = paletteRgb[rim];
+    if (!rimRgb) continue;
+    const contrast = dist3(...rimRgb);
+    if (contrast < MIN_CONTRAST) continue;
+    const cut = Math.min(contrast / 2, GROUND_TOL);
+    const rimShare = rimN / edge.length;
+    let changed = 0;
+    for (let pass = 0; pass < 4; pass++) {
+      const edgeNow = [...owner.keys()].filter((k) => owner[k] === id && isEdge(k));
+      const add = [], drop = [];
+      const looked = /* @__PURE__ */ new Set();
+      for (const i of edgeNow) {
+        for (const j of n4(i)) {
+          if (grid[j] !== ground || looked.has(j) || locked?.has(j)) continue;
+          looked.add(j);
+          if (n8(j).some((k) => owner[k] >= 0 && owner[k] !== id)) continue;
+          if (coverage(j, cut) >= HALF) add.push(j);
         }
+        if (locked?.has(i) || thin(i, id)) continue;
+        if (coverage(i, cut) < HALF) drop.push(i);
       }
-      let a = 0;
-      while (a < lenA) {
-        if (edge[a] < 0) {
-          a++;
-          continue;
-        }
-        let e = a;
-        while (e + 1 < lenA && edge[e + 1] >= 0 && Math.abs(edge[e + 1] - edge[e]) < JUMP) e++;
-        if (e - a + 1 >= MIN_STRETCH) {
-          const orig = edge.slice(a, e + 1);
-          const even = evenStretch(orig);
-          for (let k = 0; k < orig.length; k++) {
-            const from = orig[k], to = even[k];
-            if (from === to) continue;
-            const row = a + k;
-            const out2 = far ? 1 : -1;
-            if ((to - from) * out2 > 0) {
-              const edgeCell = at(row, from), newCell = at(row, to);
-              const innerB = from - out2;
-              const inner = innerB >= 0 && innerB < lenB && inShape[at(row, innerB)] ? grid[at(row, innerB)] : grid[edgeCell];
-              if (grid[newCell] !== ground || locked?.has(newCell) || locked?.has(edgeCell)) continue;
-              const before = row > 0 ? inShape[at(row - 1, to)] : 0, after = row + 1 < lenA ? inShape[at(row + 1, to)] : 0;
-              if (!before && !after) continue;
-              const edgeColour = grid[edgeCell];
-              set(newCell, edgeColour);
-              set(edgeCell, inner);
-              inShape[newCell] = 1;
-              moved++;
-            } else {
-              const edgeCell = at(row, from), newEdge = at(row, to);
-              if (!inShape[newEdge] || locked?.has(newEdge) || locked?.has(edgeCell)) continue;
-              const edgeColour = grid[edgeCell];
-              set(edgeCell, ground);
-              set(newEdge, edgeColour);
-              inShape[edgeCell] = 0;
-              moved++;
-            }
+      if (!add.length && !drop.length) break;
+      for (const j of add) {
+        const cnt = /* @__PURE__ */ new Map();
+        for (const k of n4(j)) if (owner[k] === id) cnt.set(grid[k], (cnt.get(grid[k]) ?? 0) + 1);
+        const c = [...cnt.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+        if (c === void 0) continue;
+        set(j, c);
+        owner[j] = id;
+        out.added++;
+        changed++;
+      }
+      for (const i of drop) {
+        if (thin(i, id)) continue;
+        if (grid[i] === rim && rimShare >= 0.5) {
+          const x = i % W, y = i / W | 0;
+          for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+            const X = x + dx, Y = y + dy;
+            const isOpen = X < 0 || Y < 0 || X >= W || Y >= H || owner[Y * W + X] !== id;
+            const bx = x - dx, by = y - dy, b = by * W + bx;
+            if (isOpen && bx >= 0 && by >= 0 && bx < W && by < H && owner[b] === id && !locked?.has(b)) set(b, rim);
           }
         }
-        a = e + 1;
+        set(i, ground);
+        owner[i] = -1;
+        out.removed++;
+        changed++;
       }
-    };
-    side(true, true);
-    side(true, false);
-    side(false, true);
-    side(false, false);
-    if (moved) {
-      out.shapes++;
-      out.moved += moved;
     }
+    if (!changed) continue;
+    out.shapes++;
   }
   return out;
 }
@@ -13124,11 +13159,11 @@ function evenStroke(grid, W, H, stroke, thread, isProtected, tol = 1) {
     }
     let j = i;
     while (j + 1 < steps.length && simple[j + 1]) j++;
-    if (j - i + 1 >= MIN_STEPS) evenStretch2(i, j);
+    if (j - i + 1 >= MIN_STEPS) evenStretch(i, j);
     i = j + 1;
   }
   return res;
-  function evenStretch2(a, b) {
+  function evenStretch(a, b) {
     const orig = [];
     let jogs = 0;
     for (let k = a; k <= b; k++) {
@@ -18832,11 +18867,13 @@ Deno.serve(async (req) => {
         console.log("heritage soft lines:", JSON.stringify(soft));
         const closed = closeOutlines(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, prgb, edgeBg, palRgb, (bi) => threadFor(palRgb[bi]), outUsage, structuralProtected);
         console.log("heritage outlines closed:", JSON.stringify({ shapes: closed.shapes, stitches: closed.stitches }));
-        if (closed.shapes) {
-          const evened = evenSilhouettes(remapped, gridW, gridH, edgeBg, outUsage, structuralProtected, closed.outlined);
-          console.log("heritage edges evened:", JSON.stringify(evened));
-          const again = closeOutlines(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, prgb, edgeBg, palRgb, (bi) => threadFor(palRgb[bi]), outUsage, structuralProtected);
-          console.log("heritage outlines redrawn:", JSON.stringify({ shapes: again.shapes, stitches: again.stitches }));
+        if (closed.outlined.some((v) => v)) {
+          const fitted = fitSilhouettes(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, prgb, edgeBg, outUsage, structuralProtected, closed.outlined);
+          console.log("heritage edges fitted:", JSON.stringify(fitted));
+          if (fitted.added || fitted.removed) {
+            const again = closeOutlines(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, prgb, edgeBg, palRgb, (bi) => threadFor(palRgb[bi]), outUsage, structuralProtected, closed.outlined);
+            console.log("heritage outlines redrawn:", JSON.stringify({ shapes: again.shapes, stitches: again.stitches }));
+          }
         }
       }
     }

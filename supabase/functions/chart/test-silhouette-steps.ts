@@ -1,39 +1,80 @@
 // Run: deno test --allow-read supabase/functions/chart/test-silhouette-steps.ts
 import { assert, assertEquals } from "https://deno.land/std@0.224.0/assert/mod.ts";
-import { evenSilhouettes } from "./silhouette-steps.ts";
+import { fitSilhouettes } from "./silhouette-steps.ts";
 
-const W = 40, H = 40;
-function shapeWithRightEdge(edge: number[]) {
-  const g = new Uint16Array(W * H).fill(0);
-  edge.forEach((xr, k) => { for (let x = 5; x <= xr; x++) g[(5 + k) * W + x] = 1; });
+const W = 30, H = 30, S = 10; // 10 picture pixels per stitch
+const WHITE: [number, number, number] = [252, 252, 252], GREEN: [number, number, number] = [58, 94, 70], DARK: [number, number, number] = [47, 49, 54];
+const PAL = [WHITE, GREEN, DARK];
+
+// A picture of a green shape with a dark outline whose right side runs from
+// `from` to `to` picture pixels between rows 5 and 24, curving by `bow`.
+function picture(from: number, to: number, bow = 0, paint?: (src: Uint8Array) => void) {
+  const src = new Uint8Array(W * S * H * S * 3).fill(252);
+  const right = (py: number) => { const t = (py - 50) / 199; return from + (to - from) * t - bow * Math.sin(Math.PI * t); };
+  for (let py = 50; py < 250; py++) for (let px = 50; px < W * S; px++) {
+    const r = right(py);
+    if (px >= r) continue;
+    const c = px < 53 || r - px < 3 || py < 53 || py > 246 ? DARK : GREEN;
+    src.set(c, (py * W * S + px) * 3);
+  }
+  paint?.(src);
+  return { src, right };
+}
+// The stitch edge the picture asks for: the last column at least half covered.
+const truth = (right: (py: number) => number, row: number) => {
+  let sum = 0;
+  for (let py = row * S; py < row * S + S; py++) sum += right(py);
+  return Math.floor(sum / S / S - 0.5);
+};
+// A chart of it whose right edge wobbles a stitch either way.
+function chart(right: (py: number) => number, wobble: number[]) {
+  const g = new Uint16Array(W * H);
+  for (let y = 5; y < 25; y++) {
+    const e = truth(right, y) + wobble[y % wobble.length];
+    for (let x = 5; x <= e; x++) g[y * W + x] = x === 5 || x === e || y === 5 || y === 24 ? 2 : 1;
+  }
   return g;
 }
-const rightEdge = (g: Uint16Array, rows: number) => [...Array(rows)].map((_, k) => { let r = -1; for (let x = 0; x < W; x++) if (g[(5 + k) * W + x]) r = x; return r; });
-const reversals = (a: number[]) => a.slice(1, -1).filter((v, i) => (v - a[i]) * (a[i + 2] - v) < 0).length;
+const rightEdge = (g: Uint16Array, y: number) => { let r = -1; for (let x = 0; x < W; x++) if (g[y * W + x]) r = x; return r; };
 
-Deno.test("silhouette: a gently tapering side wobbling in and out steps evenly", () => {
-  // A straight taper from 25 to 21 over 24 rows, charted with one-stitch wobbles.
-  const wobbly = [25, 25, 26, 25, 25, 24, 25, 24, 24, 23, 24, 24, 23, 23, 22, 23, 23, 22, 22, 21, 22, 22, 21, 21];
-  const g = shapeWithRightEdge(wobbly);
-  const res = evenSilhouettes(g, W, H, 0, {});
-  assert(res.moved > 0);
-  const after = rightEdge(g, wobbly.length);
-  assertEquals(reversals(after), 0, `edge: ${after.join(",")}`);
-  assertEquals(after[0], 25); assertEquals(after[after.length - 1], 21);
-  for (let k = 0; k < after.length; k++) assert(Math.abs(after[k] - wobbly[k]) <= 1);
+Deno.test("silhouette: a wobbling side follows the picture's straight side in even steps", () => {
+  const { src, right } = picture(205, 236);
+  const g = chart(right, [0, 1, -1, 0, 1, 0, -1, -1, 1, 0]);
+  const res = fitSilhouettes(src, W * S, H * S, g, W, H, W, H, 0, 0, PAL, 0, {});
+  assert(res.added + res.removed > 0);
+  for (let y = 6; y < 24; y++) assertEquals(rightEdge(g, y), truth(right, y), `row ${y}`);
+  // Steps only ever go one way on a straight side.
+  for (let y = 7; y < 24; y++) assert(rightEdge(g, y) >= rightEdge(g, y - 1));
 });
 
-Deno.test("silhouette: a real step bigger than a stitch is kept", () => {
-  const edge = [20, 20, 20, 20, 20, 20, 26, 26, 26, 26, 26, 26];
-  const g = shapeWithRightEdge(edge);
-  evenSilhouettes(g, W, H, 0, {});
-  assertEquals(rightEdge(g, edge.length), edge);
+Deno.test("silhouette: a curve in and back out is kept, not straightened", () => {
+  const { src, right } = picture(230, 230, 25);
+  const g = chart(right, [1, -1, 0, 1, 0, -1]);
+  fitSilhouettes(src, W * S, H * S, g, W, H, W, H, 0, 0, PAL, 0, {});
+  const edge = [...Array(18)].map((_, k) => rightEdge(g, 6 + k));
+  assert(Math.min(...edge) <= edge[0] - 2, `edge: ${edge.join(",")}`);
+  // Away from the corners, where the outline's top and bottom rows meet it.
+  for (let y = 7; y < 23; y++) assertEquals(rightEdge(g, y), truth(right, y), `row ${y}`);
 });
 
-Deno.test("silhouette: an already even edge is left alone", () => {
-  const edge = [24, 24, 24, 23, 23, 23, 22, 22, 22, 21, 21, 21];
-  const g = shapeWithRightEdge(edge);
-  const before = g.slice();
-  evenSilhouettes(g, W, H, 0, {});
-  assertEquals([...g], [...before]);
+Deno.test("silhouette: the outline moves in with the edge and stays whole", () => {
+  const { src, right } = picture(205, 236);
+  const g = chart(right, [1]);
+  fitSilhouettes(src, W * S, H * S, g, W, H, W, H, 0, 0, PAL, 0, {});
+  for (let y = 6; y < 24; y++) assertEquals(g[y * W + rightEdge(g, y)], 2, `row ${y}`);
+});
+
+Deno.test("silhouette: a thin stalk keeps its stitches and two shapes are never joined", () => {
+  const { src, right } = picture(200, 200, 0, (s) => {
+    // A stalk four pixels wide above the shape, and a second shape just
+    // beyond its right side, touching it in the picture.
+    for (let py = 10; py < 50; py++) for (let px = 103; px < 107; px++) s.set(DARK, (py * W * S + px) * 3);
+    for (let py = 100; py < 150; py++) for (let px = 200; px < 270; px++) s.set(DARK, (py * W * S + px) * 3);
+  });
+  const g = chart(right, [0]);
+  for (let y = 1; y < 5; y++) g[y * W + 10] = 2;
+  for (let y = 10; y < 15; y++) for (let x = 21; x < 27; x++) g[y * W + x] = 2;
+  fitSilhouettes(src, W * S, H * S, g, W, H, W, H, 0, 0, PAL, 0, {});
+  for (let y = 1; y < 5; y++) assertEquals(g[y * W + 10], 2, `stalk row ${y}`);
+  for (let y = 10; y < 15; y++) assertEquals(g[y * W + 20], 0, `gap row ${y}`);
 });

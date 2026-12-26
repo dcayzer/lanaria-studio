@@ -1,146 +1,200 @@
-// Even steps round a shape's outer edge (Delaney, 25 Dec 2026: "the stitch
-// progression and steps on the boot's right outer edge is not smooth for the
-// shape that it is").
+// A shape's outer edge follows the picture's own outline (Delaney, 25 Dec
+// 2026: "the stitch progression and steps on the boot's right outer edge is
+// not smooth for the shape that it is", and then, of an edge straightened
+// from the chart alone: "it's not even steps, it's just become no steps").
 //
-// Charting a painted shape stitch by stitch leaves its outer edge wobbling a
-// stitch in and out where the picture's edge is a clean straight line or a
-// smooth curve: a long side that tapers gently comes out as 26, 25, 26, 24, 25
-// instead of steady steps. Here each shape's outer edge is read row by row
-// (its left and right sides) and column by column (its top and bottom), split
-// where the edge really jumps (a cuff's lip, a heel), and each stretch is
-// redrawn with the smoothest steps that stay within a stitch of the original
-// (curve-regularization.ts): a straight stretch gets perfectly even steps, a
-// curve keeps its bend with steps that lengthen or shorten in order. Features
-// larger than a stitch are kept exactly, and the ends of every stretch stay
-// put so the edge still meets whatever it joins.
+// Charting stitch by stitch decides each edge stitch from its colour, so an
+// edge stitch that is half boot and half white can go either way and the
+// edge wobbles in and out where the picture's edge is a clean line or curve.
+// Straightening the charted edge loses the shape instead (a calf narrowing to
+// the ankle and the heel standing out again were drawn as one straight side).
+//
+// Here the edge of each outlined shape is taken from the picture: each stitch on or next to a
+// shape's edge is in the shape when at least half of its patch of the picture
+// is the subject, and out of it when less than half is. A straight side of
+// the picture then steps as evenly as stitches allow, a curve's steps
+// lengthen and shorten in order, and every real bump (a heel, a cuff's lip)
+// is kept because it is in the picture. Only the edge changes, by a stitch at
+// most; thin parts (a stalk, a whisker) and anything locked are never thinned,
+// and two shapes are never joined.
 
-import { regularizeEdge, uniformStaircase } from "./curve-regularization.ts";
+const MIN_SHAPE = 60;    // shapes smaller than this are left alone
+const MIN_CONTRAST = 60; // the shape's edge must stand this far from the ground (RGB distance)
+const HALF = 0.5;        // share of a stitch's patch that makes it part of the shape
+const GROUND_TOL = 40;   // RGB distance from the ground within which a pixel is the ground
 
-const MIN_SHAPE = 60;   // shapes smaller than this are left alone
-const JUMP = 3;         // a step this big between neighbouring rows is a real feature
-const MIN_STRETCH = 5;  // stretches shorter than this are left alone
-
-/** A straight edge from a to b over n rows, in runs as equal as possible
- * (the longer runs in the middle), so every step is the same length. */
-function balancedStaircase(a: number, b: number, n: number): number[] {
-  const levels = Math.abs(b - a) + 1, dir = Math.sign(b - a);
-  if (levels > n) return uniformStaircase(a, b, n);
-  const base = Math.floor(n / levels), extra = n - base * levels;
-  const runs = new Array(levels).fill(base);
-  // Spread the longer runs evenly, starting from the middle.
-  for (let k = 0; k < extra; k++) runs[Math.floor(((k + 0.5) * levels) / extra)]++;
-  const out: number[] = [];
-  runs.forEach((r, k) => { for (let i = 0; i < r; i++) out.push(a + dir * k); });
-  return out;
-}
-
-function evenStretch(orig: number[]): number[] {
-  const n = orig.length;
-  const fit = regularizeEdge(orig, { tol: 1, minLen: MIN_STRETCH });
-  // A straight stretch is redrawn with equal runs rather than rounded positions.
-  const straight = uniformStaircase(orig[0], orig[n - 1], n);
-  if (fit.every((v, i) => v === straight[i])) {
-    const even = balancedStaircase(orig[0], orig[n - 1], n);
-    if (even.every((v, i) => Math.abs(v - orig[i]) <= 1)) return even;
-  }
-  return fit;
-}
-
-export function evenSilhouettes(
+export function fitSilhouettes(
+  src: Uint8Array | Uint8ClampedArray, srcW: number, srcH: number,
   grid: Uint16Array, W: number, H: number,
+  rw: number, rh: number, ox: number, oy: number,
+  paletteRgb: ([number, number, number] | null)[],
   ground: number,
   usage: Record<string, number>,
   locked?: Set<number>,
-  // Only shapes with a stitch marked here (the outlined shapes, where every
-  // step of the edge shows); others, which may be jagged on purpose (holly
-  // leaves), are left alone.
+  // Only shapes with a stitch marked here: the outlined shapes, where every
+  // step of the edge shows (outline-close.ts).
   only?: Uint8Array,
-): { shapes: number; moved: number } {
-  const out = { shapes: 0, moved: 0 };
+): { shapes: number; added: number; removed: number } {
+  const out = { shapes: 0, added: 0, removed: 0 };
   const N = W * H;
+  const sx = srcW / rw, sy = srcH / rh;
+  const n4 = (i: number) => {
+    const x = i % W;
+    return [x > 0 ? i - 1 : -1, x < W - 1 ? i + 1 : -1, i >= W ? i - W : -1, i + W < N ? i + W : -1].filter((j) => j >= 0);
+  };
+  const n8 = (i: number) => {
+    const x = i % W, y = (i / W) | 0, r: number[] = [];
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      const X = x + dx, Y = y + dy;
+      if ((dx || dy) && X >= 0 && Y >= 0 && X < W && Y < H) r.push(Y * W + X);
+    }
+    return r;
+  };
+  const patch = (i: number) => {
+    const gx = (i % W) - ox, gy = ((i / W) | 0) - oy;
+    if (gx < 0 || gy < 0 || gx >= rw || gy >= rh) return null;
+    const x0 = Math.floor(gx * sx), x1 = Math.max(x0 + 1, Math.floor((gx + 1) * sx));
+    const y0 = Math.floor(gy * sy), y1 = Math.max(y0 + 1, Math.floor((gy + 1) * sy));
+    return { x0, x1: Math.min(x1, srcW), y0, y1: Math.min(y1, srcH) };
+  };
   const set = (i: number, c: number) => {
-    if (grid[i] === c || locked?.has(i)) return false;
+    if (grid[i] === c) return;
     usage[String(grid[i])] = Math.max(0, (usage[String(grid[i])] ?? 0) - 1);
     usage[String(c)] = (usage[String(c)] ?? 0) + 1;
     grid[i] = c;
-    return true;
   };
 
-  const seen = new Uint8Array(N);
-  for (let s = 0; s < N; s++) {
-    if (seen[s] || grid[s] === ground) continue;
-    const shape = [s];
-    seen[s] = 1;
-    for (let k = 0; k < shape.length; k++) {
-      const i = shape[k], x = i % W, y = (i / W) | 0;
-      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
-        const X = x + dx, Y = y + dy;
-        if ((!dx && !dy) || X < 0 || Y < 0 || X >= W || Y >= H) continue;
-        const j = Y * W + X;
-        if (!seen[j] && grid[j] !== ground) { seen[j] = 1; shape.push(j); }
-      }
+  // The ground's colour in the picture: the median of the picture under the
+  // ground stitches.
+  const gs: number[][] = [[], [], []];
+  for (let i = 0; i < N; i += 7) {
+    if (grid[i] !== ground) continue;
+    const p = patch(i);
+    if (!p) continue;
+    const o = (((p.y0 + p.y1) >> 1) * srcW + ((p.x0 + p.x1) >> 1)) * 3;
+    gs[0].push(src[o]); gs[1].push(src[o + 1]); gs[2].push(src[o + 2]);
+  }
+  if (gs[0].length < 20) return out;
+  const med = (a: number[]) => a.sort((p, q) => p - q)[a.length >> 1];
+  const G = [med(gs[0]), med(gs[1]), med(gs[2])];
+  const dist = (r: number, g: number, b: number) => Math.hypot(r - G[0], g - G[1], b - G[2]);
+
+  // Each stitch's share of the subject in the picture.
+  const coverage = (i: number, cut: number) => {
+    const p = patch(i);
+    if (!p) return 0;
+    let n = 0, all = 0;
+    for (let y = p.y0; y < p.y1; y++) for (let x = p.x0; x < p.x1; x++) {
+      const o = (y * srcW + x) * 3;
+      all++;
+      if (dist(src[o], src[o + 1], src[o + 2]) >= cut) n++;
     }
+    return all ? n / all : 0;
+  };
+
+  const owner = new Int32Array(N).fill(-1);
+  const shapes: number[][] = [];
+  for (let s = 0; s < N; s++) {
+    if (owner[s] >= 0 || grid[s] === ground) continue;
+    const id = shapes.length, shape = [s];
+    owner[s] = id;
+    for (let k = 0; k < shape.length; k++) for (const j of n8(shape[k])) {
+      if (owner[j] < 0 && grid[j] !== ground) { owner[j] = id; shape.push(j); }
+    }
+    shapes.push(shape);
+  }
+
+  // A stitch is part of a thin piece (a stalk, a whisker, a line) when the
+  // shape is not at least two stitches deep behind every side it has open to
+  // the ground; thin pieces keep every stitch. A single stitch sticking out
+  // of a solid edge is not thin: the stitch behind it is in the body.
+  const thin = (i: number, id: number) => {
+    const x = i % W, y = (i / W) | 0;
+    const inShape = (X: number, Y: number) => X >= 0 && Y >= 0 && X < W && Y < H && owner[Y * W + X] === id;
+    const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+    const open = dirs.filter(([dx, dy]) => !inShape(x + dx, y + dy));
+    const closed = dirs.filter(([dx, dy]) => inShape(x + dx, y + dy));
+    if (!open.length) return true;
+    if (closed.length === 1) {
+      const [dx, dy] = closed[0], X = x + dx, Y = y + dy;
+      return dirs.filter(([ex, ey]) => inShape(X + ex, Y + ey)).length < 3;
+    }
+    if (closed.length === 2 && closed[0][0] === -closed[1][0] && closed[0][1] === -closed[1][1]) return true;
+    for (const [dx, dy] of open) {
+      if (!inShape(x - dx, y - dy) || !inShape(x - 2 * dx, y - 2 * dy)) return true;
+    }
+    return false;
+  };
+
+  for (let id = 0; id < shapes.length; id++) {
+    const shape = shapes[id];
     if (shape.length < MIN_SHAPE) continue;
     if (only && !shape.some((i) => only[i])) continue;
-    const inShape = new Uint8Array(N);
-    for (const i of shape) inShape[i] = 1;
-    let moved = 0;
+    const isEdge = (i: number) => n4(i).length < 4 || n4(i).some((j) => grid[j] === ground);
+    const edge = shape.filter(isEdge);
+    // The shape's rim: its commonest edge colour.
+    const rimCount = new Map<number, number>();
+    for (const i of edge) rimCount.set(grid[i], (rimCount.get(grid[i]) ?? 0) + 1);
+    const [rim, rimN] = [...rimCount.entries()].sort((a, b) => b[1] - a[1])[0];
+    const rimRgb = paletteRgb[rim];
+    if (!rimRgb) continue;
+    const contrast = dist(...rimRgb);
+    if (contrast < MIN_CONTRAST) continue;
+    // A pixel is the subject unless it is close to the ground's colour, so
+    // a pale lining or highlight inside the outline still counts.
+    const cut = Math.min(contrast / 2, GROUND_TOL);
+    const rimShare = rimN / edge.length;
 
-    // One side of the shape: `along` steps down the rows (or across the
-    // columns), `pos` is the edge's position on the other axis.
-    const side = (byRow: boolean, far: boolean) => {
-      const lenA = byRow ? H : W, lenB = byRow ? W : H;
-      const at = (a: number, b: number) => (byRow ? a * W + b : b * W + a);
-      const edge: number[] = new Array(lenA).fill(-1);
-      for (let a = 0; a < lenA; a++) {
-        if (far) { for (let b = lenB - 1; b >= 0; b--) if (inShape[at(a, b)]) { edge[a] = b; break; } }
-        else { for (let b = 0; b < lenB; b++) if (inShape[at(a, b)]) { edge[a] = b; break; } }
+    // Each pass decides every candidate from the shape as it stands, then
+    // changes them together, so the result does not depend on the order of
+    // the stitches. A stitch added is at least half subject and one taken
+    // away less than half, so nothing goes back and forth; a later pass only
+    // reaches stitches the earlier one opened up.
+    let changed = 0;
+    for (let pass = 0; pass < 4; pass++) {
+      const edgeNow = [...owner.keys()].filter((k) => owner[k] === id && isEdge(k));
+      const add: number[] = [], drop: number[] = [];
+      const looked = new Set<number>();
+      for (const i of edgeNow) {
+        for (const j of n4(i)) {
+          if (grid[j] !== ground || looked.has(j) || locked?.has(j)) continue;
+          looked.add(j);
+          // Never join another shape.
+          if (n8(j).some((k) => owner[k] >= 0 && owner[k] !== id)) continue;
+          if (coverage(j, cut) >= HALF) add.push(j);
+        }
+        if (locked?.has(i) || thin(i, id)) continue;
+        if (coverage(i, cut) < HALF) drop.push(i);
       }
-      // Stretches: consecutive rows with the shape, split at real jumps.
-      let a = 0;
-      while (a < lenA) {
-        if (edge[a] < 0) { a++; continue; }
-        let e = a;
-        while (e + 1 < lenA && edge[e + 1] >= 0 && Math.abs(edge[e + 1] - edge[e]) < JUMP) e++;
-        if (e - a + 1 >= MIN_STRETCH) {
-          const orig = edge.slice(a, e + 1);
-          const even = evenStretch(orig);
-          for (let k = 0; k < orig.length; k++) {
-            const from = orig[k], to = even[k];
-            if (from === to) continue;
-            const row = a + k;
-            const out = far ? 1 : -1;           // direction pointing out of the shape
-            if ((to - from) * out > 0) {
-              // The edge moves out by one: the edge stitch's colour moves out
-              // with it, and the stitch it leaves takes the colour inside it.
-              const edgeCell = at(row, from), newCell = at(row, to);
-              const innerB = from - out;
-              const inner = innerB >= 0 && innerB < lenB && inShape[at(row, innerB)] ? grid[at(row, innerB)] : grid[edgeCell];
-              if (grid[newCell] !== ground || locked?.has(newCell) || locked?.has(edgeCell)) continue;
-              // Never a lone bump: the row before or after already reaches there.
-              const before = row > 0 ? inShape[at(row - 1, to)] : 0, after = row + 1 < lenA ? inShape[at(row + 1, to)] : 0;
-              if (!before && !after) continue;
-              const edgeColour = grid[edgeCell];
-              set(newCell, edgeColour); set(edgeCell, inner);
-              inShape[newCell] = 1;
-              moved++;
-            } else {
-              // The edge moves in by one: the edge stitch goes to the
-              // background and the stitch inside it takes the edge's colour.
-              const edgeCell = at(row, from), newEdge = at(row, to);
-              if (!inShape[newEdge] || locked?.has(newEdge) || locked?.has(edgeCell)) continue;
-              const edgeColour = grid[edgeCell];
-              set(edgeCell, ground); set(newEdge, edgeColour);
-              inShape[edgeCell] = 0;
-              moved++;
-            }
+      if (!add.length && !drop.length) break;
+      for (const j of add) {
+        // A stitch added to the edge takes the colour of the edge beside it.
+        const cnt = new Map<number, number>();
+        for (const k of n4(j)) if (owner[k] === id) cnt.set(grid[k], (cnt.get(grid[k]) ?? 0) + 1);
+        const c = [...cnt.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+        if (c === undefined) continue;
+        set(j, c); owner[j] = id;
+        out.added++; changed++;
+      }
+      for (const i of drop) {
+        if (thin(i, id)) continue;
+        // The rim moves in with the edge, so an outline stays whole: the
+        // stitch behind each open side takes it.
+        if (grid[i] === rim && rimShare >= 0.5) {
+          const x = i % W, y = (i / W) | 0;
+          for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+            const X = x + dx, Y = y + dy;
+            const isOpen = X < 0 || Y < 0 || X >= W || Y >= H || owner[Y * W + X] !== id;
+            const bx = x - dx, by = y - dy, b = by * W + bx;
+            if (isOpen && bx >= 0 && by >= 0 && bx < W && by < H && owner[b] === id && !locked?.has(b)) set(b, rim);
           }
         }
-        a = e + 1;
+        set(i, ground); owner[i] = -1;
+        out.removed++; changed++;
       }
-    };
-    side(true, true); side(true, false); side(false, true); side(false, false);
-    if (moved) { out.shapes++; out.moved += moved; }
+    }
+    if (!changed) continue;
+    out.shapes++;
   }
   return out;
 }
