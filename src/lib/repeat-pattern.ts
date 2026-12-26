@@ -260,9 +260,9 @@ export function trellisThreads(codes: string[], hexOf: (code: string) => string 
   return { vine: dark?.c, leaf: (pale ?? dark)?.c };
 }
 
-/** Crop a generated picture to its subject (everything that differs from the
- *  corner colour), with a small margin, so the motif fills the stitches it is
- *  charted at. Returns the cropped picture and its width / height. */
+/** Crop a generated picture, laid on white, to its subject (everything that
+ *  differs from the corner colour), with a small margin, so the motif fills
+ *  the stitches it is charted at. Returns the cropped picture and its size. */
 export async function cropToSubject(url: string): Promise<{ url: string; aspect: number; longPx: number; shortPx: number; thinPx: number }> {
   const img = await new Promise<HTMLImageElement>((resolve, reject) => {
     const i = new Image();
@@ -274,6 +274,12 @@ export async function cropToSubject(url: string): Promise<{ url: string; aspect:
   const c = document.createElement("canvas");
   c.width = W; c.height = H;
   const ctx = c.getContext("2d")!;
+  // White goes down first: a generated picture can come with a see-through
+  // background, which the chart would otherwise read as black and take dark
+  // parts of the motif (a deep blue bell, a dark green stem) for background.
+  // The Design preview shows the picture on white too.
+  ctx.fillStyle = "#FFFFFF";
+  ctx.fillRect(0, 0, W, H);
   ctx.drawImage(img, 0, 0);
   const d = ctx.getImageData(0, 0, W, H).data;
   const bg = [d[0], d[1], d[2]];
@@ -283,7 +289,7 @@ export async function cropToSubject(url: string): Promise<{ url: string; aspect:
     if (Math.abs(d[i] - bg[0]) + Math.abs(d[i + 1] - bg[1]) + Math.abs(d[i + 2] - bg[2]) < 60) continue;
     if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
   }
-  if (x1 < 0) return { url, aspect: W / H, longPx: Math.max(W, H), shortPx: Math.min(W, H), thinPx: Infinity };
+  if (x1 < 0) return { url: c.toDataURL("image/png"), aspect: W / H, longPx: Math.max(W, H), shortPx: Math.min(W, H), thinPx: Infinity };
   const pad = Math.round(Math.max(x1 - x0, y1 - y0) * 0.04);
   x0 = Math.max(0, x0 - pad); y0 = Math.max(0, y0 - pad);
   x1 = Math.min(W - 1, x1 + pad); y1 = Math.min(H - 1, y1 + pad);
