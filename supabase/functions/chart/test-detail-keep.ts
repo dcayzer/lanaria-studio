@@ -87,3 +87,15 @@ Deno.test("details: a stem charted two stitches wide is left as it is", () => {
   run(src, g, pal);
   assertEquals([...g], [...before]);
 });
+
+Deno.test("details: an opening inside the design that the chart filled is opened again", () => {
+  const pal: Rgb[] = [WHITE, OLIVE];
+  // A ring: an olive disc with a white middle three stitches across.
+  const src = picture((put) => { disc(put, 240, 240, 90, OLIVE); disc(put, 240, 240, 20, WHITE); });
+  const g = vote(src, pal);
+  const mid = 20 * W + 20;
+  for (const c of [mid, mid - 1, mid - W, mid - W - 1]) g[c] = 1; // filled, as a hole fill would
+  const res = run(src, g, pal);
+  assert(res.openings >= 1, "nothing opened");
+  assertEquals(g[mid - W - 1] === 0 || g[mid] === 0, true);
+});

@@ -12223,6 +12223,7 @@ var MIN_CONTRAST2 = 10;
 var DOT_CONTRAST = 35;
 var ACCENT_DE = 22;
 var MAX_ACCENTS = 3;
+var HOLE_MIN = 1.5;
 var PRESENT = 0.8;
 var SPREAD = 0.5;
 function lab8(r, g, b) {
@@ -12237,7 +12238,7 @@ function lab8(r, g, b) {
 }
 var dE4 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 function keepDetails(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteRgb, ground, usage, threadFor, locked) {
-  const out = { lines: 0, lineStitches: 0, dots: 0, cleared: 0, accents: 0, repeats: 0, repeatStitches: 0 };
+  const out = { lines: 0, lineStitches: 0, dots: 0, cleared: 0, accents: 0, repeats: 0, repeatStitches: 0, openings: 0 };
   const N = W * H, P = srcW * srcH;
   const sx = srcW / rw, sy = srcH / rh, s = Math.sqrt(sx * sy);
   const cellOf = new Int32Array(P);
@@ -12577,6 +12578,29 @@ function keepDetails(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteRgb, gr
       out.lines++;
       out.lineStitches += n;
     } else out.dots++;
+  }
+  const gLab = tLab.get(ground);
+  for (let id = 0; id < parts.length; id++) {
+    const pt = parts[id];
+    if (pt.label !== ground || pt.x0 === 0 || pt.y0 === 0 || pt.x1 === srcW - 1 || pt.y1 === srcH - 1) continue;
+    if (pt.n / (s * s) < HOLE_MIN) continue;
+    const cover = /* @__PURE__ */ new Map();
+    for (let y = pt.y0; y <= pt.y1; y++) for (let x = pt.x0; x <= pt.x1; x++) {
+      const p = y * srcW + x;
+      if (comp[p] === id) cover.set(cellOf[p], (cover.get(cellOf[p]) ?? 0) + 1);
+    }
+    let cells = [...cover.entries()].filter(([c, n]) => n / cellPix[c] >= 0.5).map(([c]) => c);
+    if (!cells.length) {
+      const [c, n] = [...cover.entries()].sort((a, b) => b[1] - a[1])[0];
+      if (n / cellPix[c] >= 0.4) cells = [c];
+    }
+    for (const c of cells) {
+      const now = grid[c], rgb4 = paletteRgb[now];
+      if (now === ground || locked?.[c] || !rgb4) continue;
+      if (dE4(tLab.get(now) ?? lab8(...rgb4), gLab) < 12) continue;
+      if (share(c, now) >= 0.5) continue;
+      if (set(c, ground)) out.openings++;
+    }
   }
   const lineIn = /* @__PURE__ */ new Map();
   for (const d of details) if (d.kind === "line") {

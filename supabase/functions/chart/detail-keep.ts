@@ -29,7 +29,7 @@ type Rgb = [number, number, number];
 
 export interface DetailReport {
   lines: number; lineStitches: number; dots: number; cleared: number;
-  accents: number; repeats: number; repeatStitches: number;
+  accents: number; repeats: number; repeatStitches: number; openings: number;
 }
 
 const THIN = 0.9;          // thinner than this (stitches) is a line
@@ -41,6 +41,7 @@ const MIN_CONTRAST = 10;   // Lab distance a line needs from what is round it
 const DOT_CONTRAST = 35;   // and a dot
 const ACCENT_DE = 22;      // Lab distance from every chart thread that needs a new thread
 const MAX_ACCENTS = 3;
+const HOLE_MIN = 1.5;      // an opening at least this big (stitch areas) is kept open
 const PRESENT = 0.8;       // share of a detail's stitches that counts as shown
 const SPREAD = 0.5;        // share of a stitch the picture gives a line's colour, below which it has spread there
 
@@ -65,7 +66,7 @@ export function keepDetails(
   // mirror-parts.ts, which no longer line up with the picture).
   locked?: Uint8Array,
 ): DetailReport {
-  const out: DetailReport = { lines: 0, lineStitches: 0, dots: 0, cleared: 0, accents: 0, repeats: 0, repeatStitches: 0 };
+  const out: DetailReport = { lines: 0, lineStitches: 0, dots: 0, cleared: 0, accents: 0, repeats: 0, repeatStitches: 0, openings: 0 };
   const N = W * H, P = srcW * srcH;
   const sx = srcW / rw, sy = srcH / rh, s = Math.sqrt(sx * sy);
   const cellOf = new Int32Array(P);
@@ -389,6 +390,36 @@ export function keepDetails(
     for (const c of d.cells) if (!locked?.[c] && set(c, d.label)) n++;
     if (!n) continue;
     if (d.kind === "line") { out.lines++; out.lineStitches += n; } else out.dots++;
+  }
+
+  // ---- 2b. Openings ----------------------------------------------------------
+  // A gap the picture shows in the ground's colour inside the design (the
+  // space inside a bent stem, between a wheel's spokes) is kept open, as
+  // long as it is at least about a stitch: smaller ones are pinholes that
+  // the chart rightly fills.
+  const gLab = tLab.get(ground)!;
+  for (let id = 0; id < parts.length; id++) {
+    const pt = parts[id];
+    if (pt.label !== ground || pt.x0 === 0 || pt.y0 === 0 || pt.x1 === srcW - 1 || pt.y1 === srcH - 1) continue;
+    if (pt.n / (s * s) < HOLE_MIN) continue;
+    const cover = new Map<number, number>();
+    for (let y = pt.y0; y <= pt.y1; y++) for (let x = pt.x0; x <= pt.x1; x++) {
+      const p = y * srcW + x;
+      if (comp[p] === id) cover.set(cellOf[p], (cover.get(cellOf[p]) ?? 0) + 1);
+    }
+    let cells = [...cover.entries()].filter(([c, n]) => n / cellPix[c] >= 0.5).map(([c]) => c);
+    if (!cells.length) {
+      const [c, n] = [...cover.entries()].sort((a, b) => b[1] - a[1])[0];
+      if (n / cellPix[c] >= 0.4) cells = [c];
+    }
+    for (const c of cells) {
+      const now = grid[c], rgb = paletteRgb[now];
+      if (now === ground || locked?.[c] || !rgb) continue;
+      // A near-white chosen on purpose for a white inside the design is left.
+      if (dE(tLab.get(now) ?? lab(...rgb), gLab) < 12) continue;
+      if (share(c, now) >= 0.5) continue;
+      if (set(c, ground)) out.openings++;
+    }
   }
 
   // ---- 3. Keep parts apart -------------------------------------------------

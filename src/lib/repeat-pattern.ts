@@ -23,6 +23,100 @@ export function motifBudget(layout: PatternLayout, w: number): number {
   return Math.max(MIN_MOTIF, Math.min(MAX_MOTIF, s));
 }
 
+/** The stitch count a motif needs along its longer side (Delaney, 26 Dec
+ *  2026, of a bluebell charted as blue scraps: details must survive). The
+ *  thinnest part of the picture (a stem, a bell's cap) should come out about
+ *  three quarters of a stitch wide or more, which the chart keeps as a line;
+ *  so the motif is as small as that allows, never under MIN_MOTIF, and never
+ *  so big that the canvas holds fewer than about two repeats each way (two
+ *  diamonds across for the trellis). */
+export const LINE_STITCH = 0.75;
+export function motifSize(layout: PatternLayout, w: number, h: number, longPx: number, shortPx: number, thinPx: number): number {
+  const want = Number.isFinite(thinPx) && thinPx > 0 ? Math.round(longPx / (thinPx / LINE_STITCH)) : MIN_MOTIF;
+  const aspect = longPx > 0 ? Math.min(1, shortPx / longPx) : 1;
+  const side = Math.min(w, h);
+  const cap = layout === "trellis" ? Math.floor((side / 2 - 10) / (1 + aspect)) : Math.floor(side / 2.6);
+  return Math.max(MIN_MOTIF, Math.min(want, Math.max(MIN_MOTIF, cap)));
+}
+
+/** How wide the thinnest part of a picture's subject is, in pixels. The
+ *  picture is read as its few flat colours (a pixel blended from the colours
+ *  two either side of it, on a soft edge, goes to the nearer one); each
+ *  pixel's width is the shorter of the runs of its colour across and down
+ *  through it; each part's width is the middle of its pixels' widths; and
+ *  the thinnest part of a reasonable size wins. Infinity when there is none. */
+export function thinnestPart(d: Uint8ClampedArray | Uint8Array, W: number, H: number): number {
+  const N = W * H;
+  const at = (p: number, c: number) => d[p * 4 + c];
+  // The picture's flat colours.
+  const hist = new Map<number, number>();
+  for (let p = 0; p < N; p++) { const k = ((at(p, 0) >> 3) << 10) | ((at(p, 1) >> 3) << 5) | (at(p, 2) >> 3); hist.set(k, (hist.get(k) ?? 0) + 1); }
+  const cents: number[][] = [];
+  for (const [k, n] of [...hist.entries()].sort((a, b) => b[1] - a[1])) {
+    if (n < Math.max(30, 0.002 * N) || cents.length >= 16) break;
+    const c = [((k >> 10) & 31) * 8 + 4, ((k >> 5) & 31) * 8 + 4, (k & 31) * 8 + 4];
+    if (cents.every((e) => Math.abs(e[0] - c[0]) + Math.abs(e[1] - c[1]) + Math.abs(e[2] - c[2]) >= 48)) cents.push(c);
+  }
+  if (cents.length < 2) return Infinity;
+  const nearest = (r: number, g: number, b: number) => {
+    let best = 0, bd = Infinity;
+    cents.forEach((c, i) => { const dd = Math.abs(c[0] - r) + Math.abs(c[1] - g) + Math.abs(c[2] - b); if (dd < bd) { bd = dd; best = i; } });
+    return best;
+  };
+  const raw = new Int16Array(N);
+  for (let p = 0; p < N; p++) raw[p] = nearest(at(p, 0), at(p, 1), at(p, 2));
+  const lab = Int16Array.from(raw);
+  for (let y = 2; y < H - 2; y++) for (let x = 2; x < W - 2; x++) {
+    const p = y * W + x;
+    for (const st of [1, W]) {
+      const q1 = p - 2 * st, q2 = p + 2 * st;
+      if (raw[q1] === raw[q2] || raw[p] === raw[q1] || raw[p] === raw[q2]) continue;
+      const dv = [0, 1, 2].map((c) => at(q1, c) - at(q2, c));
+      const dd = dv[0] ** 2 + dv[1] ** 2 + dv[2] ** 2;
+      if (dd < 2500) continue;
+      const t = Math.max(0, Math.min(1, ((at(p, 0) - at(q2, 0)) * dv[0] + (at(p, 1) - at(q2, 1)) * dv[1] + (at(p, 2) - at(q2, 2)) * dv[2]) / dd));
+      const res = Math.hypot(...[0, 1, 2].map((c) => at(p, c) - (at(q2, c) + t * dv[c])));
+      if (res > 20) continue;
+      lab[p] = t >= 0.5 ? raw[q1] : raw[q2];
+      break;
+    }
+  }
+  const bg = lab[0];
+  // Each pixel's width: the shorter run of its colour across or down.
+  const hr = new Uint16Array(N), vr = new Uint16Array(N);
+  for (let y = 0; y < H; y++) {
+    let s = 0;
+    for (let x = 1; x <= W; x++) if (x === W || lab[y * W + x] !== lab[y * W + s]) { for (let k = s; k < x; k++) hr[y * W + k] = x - s; s = x; }
+  }
+  for (let x = 0; x < W; x++) {
+    let s = 0;
+    for (let y = 1; y <= H; y++) if (y === H || lab[y * W + x] !== lab[s * W + x]) { for (let k = s; k < y; k++) vr[k * W + x] = y - s; s = y; }
+  }
+  let subject = 0;
+  for (let p = 0; p < N; p++) if (lab[p] !== bg) subject++;
+  const minPart = Math.max(40, 0.003 * subject);
+  const seen = new Uint8Array(N);
+  let thin = Infinity;
+  for (let p0 = 0; p0 < N; p0++) {
+    if (seen[p0] || lab[p0] === bg) continue;
+    const L = lab[p0], part = [p0];
+    seen[p0] = 1;
+    for (let k = 0; k < part.length; k++) {
+      const p = part[k], x = p % W;
+      for (const q of [x > 0 ? p - 1 : -1, x < W - 1 ? p + 1 : -1, p - W, p + W]) {
+        if (q < 0 || q >= N || seen[q] || lab[q] !== L) continue;
+        seen[q] = 1; part.push(q);
+      }
+    }
+    if (part.length < minPart) continue;
+    const widths = part.map((p) => Math.min(hr[p], vr[p])).sort((a, b) => a - b);
+    const mid = widths[widths.length >> 1];
+    // Narrower than 4 pixels is a soft edge, not a part.
+    if (mid >= 4 && mid < thin) thin = mid;
+  }
+  return thin;
+}
+
 type Grid = string[][];
 
 /** Trim a motif to the bounding box of its stitches. */
@@ -169,7 +263,7 @@ export function trellisThreads(codes: string[], hexOf: (code: string) => string 
 /** Crop a generated picture to its subject (everything that differs from the
  *  corner colour), with a small margin, so the motif fills the stitches it is
  *  charted at. Returns the cropped picture and its width / height. */
-export async function cropToSubject(url: string): Promise<{ url: string; aspect: number }> {
+export async function cropToSubject(url: string): Promise<{ url: string; aspect: number; longPx: number; shortPx: number; thinPx: number }> {
   const img = await new Promise<HTMLImageElement>((resolve, reject) => {
     const i = new Image();
     i.onload = () => resolve(i);
@@ -189,13 +283,15 @@ export async function cropToSubject(url: string): Promise<{ url: string; aspect:
     if (Math.abs(d[i] - bg[0]) + Math.abs(d[i + 1] - bg[1]) + Math.abs(d[i + 2] - bg[2]) < 60) continue;
     if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
   }
-  if (x1 < 0) return { url, aspect: W / H };
+  if (x1 < 0) return { url, aspect: W / H, longPx: Math.max(W, H), shortPx: Math.min(W, H), thinPx: Infinity };
   const pad = Math.round(Math.max(x1 - x0, y1 - y0) * 0.04);
   x0 = Math.max(0, x0 - pad); y0 = Math.max(0, y0 - pad);
   x1 = Math.min(W - 1, x1 + pad); y1 = Math.min(H - 1, y1 + pad);
   const cw = x1 - x0 + 1, ch = y1 - y0 + 1;
   const out = document.createElement("canvas");
   out.width = cw; out.height = ch;
-  out.getContext("2d")!.drawImage(c, x0, y0, cw, ch, 0, 0, cw, ch);
-  return { url: out.toDataURL("image/png"), aspect: cw / ch };
+  const octx = out.getContext("2d")!;
+  octx.drawImage(c, x0, y0, cw, ch, 0, 0, cw, ch);
+  const thinPx = thinnestPart(octx.getImageData(0, 0, cw, ch).data, cw, ch);
+  return { url: out.toDataURL("image/png"), aspect: cw / ch, longPx: Math.max(cw, ch), shortPx: Math.min(cw, ch), thinPx };
 }

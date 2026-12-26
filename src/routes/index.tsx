@@ -103,7 +103,7 @@ import {
 } from "@/lib/canvasShapes";
 import { outlineMarginFraction, STOCKING_ASPECT, STOCKING_SAFE_RECT, drawShapeOutline } from "@/lib/canvasShapeOutline";
 import { shapeMask, applyShapeMask, NOT_STITCHABLE } from "@/lib/canvas-shape-mask";
-import { composePattern, cropToSubject, motifBudget, trellisThreads, PATTERN_LAYOUTS, type PatternLayout } from "@/lib/repeat-pattern";
+import { composePattern, cropToSubject, motifSize, trellisThreads, PATTERN_LAYOUTS, type PatternLayout } from "@/lib/repeat-pattern";
 import { ciede2000, hexToLab } from "@/lib/thread-match";
 import { buildBrickSlotPrompt, type BrickPatternMode, type BrickSlotKind, type BrickSlotContentMode } from "@/lib/brick-layout";
 import { drawBrickComposition, type BrickSlotImages } from "@/lib/brick-compose";
@@ -3442,9 +3442,10 @@ function Index() {
       // across the whole canvas in the chosen layout (repeat-pattern.ts).
       const isPattern = imageArtStyle === "pattern" && imageMode !== "upload" && canvasShape !== "brick" && !!generatedImageUrl;
       if (isPattern) {
-        // The motif's longer side gets the layout's stitch budget.
+        // The motif's longer side gets as many stitches as its thinnest part
+        // needs, within what the canvas holds (repeat-pattern.ts).
         const crop = await cropToSubject(generatedImageUrl!);
-        const side = motifBudget(patternLayout, w) / meshCount;
+        const side = motifSize(patternLayout, w, h, crop.longPx, crop.shortPx, crop.thinPx) / meshCount;
         Object.assign(chartPayload, {
           imageUrl: crop.url,
           finishedWidthInches: crop.aspect >= 1 ? side : side * crop.aspect,
