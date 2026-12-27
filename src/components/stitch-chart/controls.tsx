@@ -42,15 +42,19 @@ export function SymbolSwatch({
 /** A small drawing of a decorative stitch: two tiles each way on canvas holes. */
 export function StitchDiagram({ id, size = 44 }: { id: string; size?: number }) {
   const st = STITCH_BY_ID.get(id);
-  const cols = st ? st.tileW * 2 : 3,
-    rows = st ? st.tileH * 2 : 3;
-  const n = Math.max(cols, rows);
+  // A square window of 4 to 8 stitches, filled with as many repeats as it
+  // takes: a long, narrow repeat (Corduroy) fills the square instead of a
+  // strip along the top, and a large one (Milanese, twenty stitches across)
+  // is shown as a readable corner rather than a solid block.
+  const n = st ? Math.min(8, Math.max(4, 2 * Math.max(st.tileW, st.tileH))) : 3;
+  const cols = n,
+    rows = n;
   const u = size / (n + 0.6),
     o = u * 0.3;
   const segs: [number, number, number, number][] = [];
   if (st) {
-    for (let ty = 0; ty < 2; ty++)
-      for (let tx = 0; tx < 2; tx++)
+    for (let ty = 0; ty < Math.ceil(rows / st.tileH) + 1; ty++)
+      for (let tx = 0; tx < Math.ceil(cols / st.tileW) + 1; tx++)
         for (const [a, b, c, d] of st.segments) {
           const seg: [number, number, number, number] = [
             a + tx * st.tileW,
@@ -58,7 +62,7 @@ export function StitchDiagram({ id, size = 44 }: { id: string; size?: number }) 
             c + tx * st.tileW,
             d + ty * st.tileH,
           ];
-          if (Math.max(seg[0], seg[2]) <= cols && Math.max(seg[1], seg[3]) <= rows) segs.push(seg);
+          if (Math.min(seg[0], seg[2]) >= 0 && Math.min(seg[1], seg[3]) >= 0 && Math.max(seg[0], seg[2]) <= cols && Math.max(seg[1], seg[3]) <= rows) segs.push(seg);
         }
   } else {
     for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) segs.push([x, y + 1, x + 1, y]);

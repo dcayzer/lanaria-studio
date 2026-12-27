@@ -1,5 +1,6 @@
 import { alignBox, type Box as AlignBox, type Guide as AlignGuide } from "@/lib/align-guides";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { usePointerKind } from "@/lib/input-device";
 import { NumberInput } from "@/components/NumberInput";
 import { bargelloAt, bargelloRepeat, type BargelloPattern } from "@/lib/bargello";
 import type { ThreadColor } from "@/data/threadPalettes";
@@ -387,6 +388,13 @@ export function StitchChart({
   const [chartWindowHeight, setChartWindowHeight] = useState(480);
   // Highlight one colour (others dimmed) -- for stitching a colour at a time.
   const [highlightIdx, setHighlightIdx] = useState<number | null>(null);
+  // Instructions match the device: click and scroll with a mouse or
+  // trackpad, tap and fingers on a touch screen (input-device.ts).
+  const { mouse, mac } = usePointerKind();
+  const Tap = mouse ? "Click" : "Tap";
+  const tap = mouse ? "click" : "tap";
+  const modKey = mac ? "⌘" : "Ctrl";
+  const altClick = mac ? "Option-click" : "Alt-click";
   // Stitches tool: which decorative stitch, applied by area or brush.
   const [stitchChoice, setStitchChoice] = useState<string>("scotch");
   const [stitchApply, setStitchApply] = useState<"area" | "brush">("area");
@@ -441,6 +449,7 @@ export function StitchChart({
   // Paint sub-tool: brush, fill an area, or pick a colour from the chart.
   const [paintTool, setPaintTool] = useState<"brush" | "fill" | "pick">("brush");
   const pixels = useMemo(() => expandRLE(chart.pixelsRLE, chart.width * chart.height), [chart]);
+  const chartBlank = useMemo(() => pixels.every((v) => v === pixels[0]), [pixels]);
   const stitchLayer = useMemo(
     () => decodeStitchLayer(chart.stitchLayer, chart.width, chart.height),
     [chart.stitchLayer, chart.width, chart.height],
@@ -668,8 +677,13 @@ export function StitchChart({
   const [floating, setFloating] = useState<Floating | null>(null);
   // Tracing guide: a picture shown faintly over the stitches so they can be
   // painted to match it. Display only; it is never saved into the chart.
+  // One faint strength, with Compare held for full strength (Delaney, 27 Dec
+  // 2026: a strength slider was a fiddly control for a two-position job).
+  // On a blank canvas there are no stitches to see past, so it starts
+  // stronger there.
   const [traceUrl, setTraceUrl] = useState<string | null>(null);
-  const [traceOpacity, setTraceOpacity] = useState(0.4);
+  const [traceComparing, setTraceComparing] = useState(false);
+  const traceOpacity = traceComparing ? 1 : chartBlank ? 0.5 : 0.25;
   const [traceTick, setTraceTick] = useState(0);
   const traceImgRef = useRef<HTMLImageElement | null>(null);
   const traceInputRef = useRef<HTMLInputElement | null>(null);
@@ -2633,6 +2647,17 @@ export function StitchChart({
       }
     }
 
+    // A mouse or pen has no hold: Option-click (Alt-click) does what holding
+    // a stitch does on a touch screen (pick its colour, mark its whole
+    // patch, or show only its colour).
+    if (e.pointerType !== "touch" && e.altKey && e.button === 0 && (mode === "none" || mode === "paint" || mode === "progress")) {
+      const c = cellFromEvent(e);
+      if (c) {
+        if (mode === "progress") progressDragRef.current = { add: !(progress?.[c.y]?.[c.x] ?? false), active: false };
+        onLongPress(c);
+        return;
+      }
+    }
     if (mode === "none") {
       // Peek select -- drag to measure, nothing is written to the chart.
       // Touch-only: skip this entirely so a single-finger touch swipe with
@@ -4262,7 +4287,7 @@ export function StitchChart({
             ? "border-primary bg-primary text-primary-foreground"
             : "border-border bg-background"
         }`}
-        title="When on, tap or drag to mark stitches done; when off, one finger moves the chart"
+        title={mouse ? "When on, click or drag to mark stitches done; when off, scroll to move the chart" : "When on, tap or drag to mark stitches done; when off, one finger moves the chart"}
       >
         {markingOn ? "Marking on" : "Marking off"}
       </button>
@@ -4305,7 +4330,9 @@ export function StitchChart({
           </>
         )}
         <span className="ml-auto text-[11px] text-muted-foreground">
-          {markingOn ? "Tap or drag to mark · hold for a patch" : "One finger moves · two zoom"}
+          {mouse
+            ? markingOn ? `Click or drag to mark · ${altClick} for a patch` : `Scroll moves · ${modKey} + scroll zooms`
+            : markingOn ? "Tap or drag to mark · hold for a patch" : "One finger moves · two zoom"}
         </span>
       </div>
       <div className="-mx-2 flex gap-1.5 overflow-x-auto px-2 pb-1" aria-label="Colours">
@@ -4557,29 +4584,60 @@ export function StitchChart({
               )}
             </div>
           )}
-          {/* Tracing guide: a picture laid faintly over the stitches. */}
-          <div className="space-y-2">
+          {/* Guides: rulers, geographic centre mark, centre lines (chart-guides.ts) --
+          off by default, a viewing aid like Zoom/View, not an edit tool. */}
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-muted-foreground">Guides:</span>
+            <button
+              type="button"
+              onClick={() => setShowGuides((v) => !v)}
+              className={`rounded border px-3 py-1 text-xs ${
+                showGuides
+                  ? "border-primary bg-primary text-primary-foreground"
+                  : "border-border bg-card text-foreground"
+              }`}
+            >
+              {showGuides ? "On" : "Off"}
+            </button>
+            {showGuides && (
+              <span className="text-xs text-muted-foreground">
+                Rulers, centre mark & guide lines — a tick's number counts stitches, matching how
+                you'd count on the physical canvas.
+              </span>
+            )}
+          </div>
+          {/* For canvas painters: a picture laid faintly over the stitches to
+          paint by. Display only; never stitched or saved. */}
+          <div className="space-y-2 border-t border-border pt-3">
+            <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+              For canvas painters
+            </p>
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs text-muted-foreground">Tracing picture:</span>
+              <span className="text-xs text-muted-foreground">Picture guide:</span>
               {traceSourceUrl && (
                 <button
                   type="button"
                   onClick={() => setTraceUrl(traceUrl === traceSourceUrl ? null : traceSourceUrl)}
+                  aria-pressed={traceUrl === traceSourceUrl}
                   className={`rounded border px-3 py-1 text-xs ${
                     traceUrl === traceSourceUrl
                       ? "border-primary bg-primary text-primary-foreground"
                       : "border-border bg-card text-foreground"
                   }`}
                 >
-                  Design picture
+                  Your design
                 </button>
               )}
               <button
                 type="button"
                 onClick={() => traceInputRef.current?.click()}
-                className="rounded border border-border bg-card px-3 py-1 text-xs"
+                className={`rounded border px-3 py-1 text-xs ${
+                  traceUrl && traceUrl !== traceSourceUrl
+                    ? "border-primary bg-primary text-primary-foreground"
+                    : "border-border bg-card text-foreground"
+                }`}
               >
-                Choose a photo
+                Your own photo
               </button>
               {traceUrl && (
                 <button
@@ -4603,47 +4661,35 @@ export function StitchChart({
               />
             </div>
             {traceUrl && (
-              <label className="flex items-center gap-2 text-xs text-muted-foreground">
-                Strength
-                <input
-                  type="range"
-                  min={0.1}
-                  max={0.9}
-                  step={0.05}
-                  value={traceOpacity}
-                  onChange={(e) => setTraceOpacity(Number(e.target.value))}
-                  aria-label="Tracing picture strength"
-                />
-                <span className="w-8 tabular-nums">{Math.round(traceOpacity * 100)}%</span>
-              </label>
+              <button
+                type="button"
+                aria-pressed={traceComparing}
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* noop */ }
+                  setTraceComparing(true);
+                }}
+                onPointerUp={() => setTraceComparing(false)}
+                onPointerCancel={() => setTraceComparing(false)}
+                onLostPointerCapture={() => setTraceComparing(false)}
+                onKeyDown={(e) => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); setTraceComparing(true); } }}
+                onKeyUp={() => setTraceComparing(false)}
+                onBlur={() => setTraceComparing(false)}
+                onContextMenu={(e) => e.preventDefault()}
+                className={`w-full touch-none select-none rounded border px-3 py-2 text-xs ${
+                  traceComparing
+                    ? "border-primary bg-primary text-primary-foreground"
+                    : "border-border bg-card text-foreground"
+                }`}
+              >
+                {traceComparing ? "Showing the picture" : "Hold to compare"}
+              </button>
             )}
-            {traceUrl && (
-              <p className="text-[11px] italic text-muted-foreground">
-                The picture sits over the stitches as a guide while you paint. It is never stitched or saved.
-              </p>
-            )}
-          </div>
-          {/* Guides: rulers, geographic centre mark, centre lines (chart-guides.ts) --
-          off by default, a viewing aid like Zoom/View, not an edit tool. */}
-          <div className="flex items-center gap-2">
-            <span className="text-xs text-muted-foreground">Guides:</span>
-            <button
-              type="button"
-              onClick={() => setShowGuides((v) => !v)}
-              className={`rounded border px-3 py-1 text-xs ${
-                showGuides
-                  ? "border-primary bg-primary text-primary-foreground"
-                  : "border-border bg-card text-foreground"
-              }`}
-            >
-              {showGuides ? "On" : "Off"}
-            </button>
-            {showGuides && (
-              <span className="text-xs text-muted-foreground">
-                Rulers, centre mark & guide lines — a tick's number counts stitches, matching how
-                you'd count on the physical canvas.
-              </span>
-            )}
+            <p className="text-[11px] italic text-muted-foreground">
+              {traceUrl
+                ? "The picture sits faintly over the stitches while you paint. Hold Compare to see it at full strength. It is never stitched or saved."
+                : "Lay your design, or a photo of your own, faintly over the chart to paint by. It is never stitched or saved."}
+            </p>
           </div>
         </div>
       )}
@@ -4724,10 +4770,12 @@ export function StitchChart({
           {symmetryControl}
           <span className="text-xs text-muted-foreground">
             {paintTool === "fill"
-              ? "Tap an area to fill every touching stitch of that colour."
+              ? `${Tap} an area to fill every touching stitch of that colour.`
               : paintTool === "pick"
-                ? "Tap a stitch to paint with its colour."
-                : "Tap or drag with one finger; two fingers move and zoom. One undo reverses the whole stroke."}
+                ? `${Tap} a stitch to paint with its colour.`
+                : mouse
+                  ? `Click or drag to paint; scroll moves and ${modKey} + scroll zooms. ${altClick} a stitch to paint with its colour. One undo reverses the whole stroke.`
+                  : "Tap or drag with one finger; two fingers move and zoom. One undo reverses the whole stroke."}
           </span>
         </div>
       )}
@@ -4742,7 +4790,7 @@ export function StitchChart({
             {(
               [
                 ["brush", "Tidy brush"],
-                ["tap", "Tap a speck · scan"],
+                ["tap", `${Tap} a speck · scan`],
               ] as const
             ).map(([id, label]) => (
               <button
@@ -4768,7 +4816,7 @@ export function StitchChart({
             </p>
           ) : (
             <p className="text-xs text-muted-foreground">
-              Tap any stray stitch to clean just that spot, or scan the whole chart and review each
+              {Tap} any stray stitch to clean just that spot, or scan the whole chart and review each
               flagged spot one at a time. Some flagged spots are real detail (an eye, a highlight),
               so nothing changes until you say so.
             </p>
@@ -5000,7 +5048,7 @@ export function StitchChart({
           ) : (
             <>
               <p className="text-xs text-muted-foreground">
-                Tap a motif, lettering or monogram on the chart to select it, then drag to move. Use Size to make it bigger or smaller.
+                {Tap} a motif, lettering or monogram on the chart to select it, then drag to move. Use Size to make it bigger or smaller.
               </p>
               {[
                 { title: "Text", items: [...placedMotifs].reverse().filter((pm) => pm.lettering || pm.id.startsWith("text-")) },
@@ -5446,7 +5494,7 @@ export function StitchChart({
             Start stitching (full screen)
           </button>
           <span className="text-xs text-muted-foreground">
-            Tap or drag to mark stitches complete.
+            {Tap} or drag to mark stitches complete.
           </span>
           {progressSaveState && (
             <span className="text-xs text-muted-foreground" aria-live="polite">
@@ -5460,7 +5508,7 @@ export function StitchChart({
             </span>
           )}
           <span className="w-full text-xs text-muted-foreground">
-            Long-press a stitch to mark its whole patch. Tap a colour to see only it.
+            {mouse ? `${altClick} a stitch to mark its whole patch.` : "Long-press a stitch to mark its whole patch."} {Tap} a colour to see only it.
           </span>
           {colourProgress.size > 0 && (
             <ul className="w-full space-y-1" aria-label="Stitches left per colour">
@@ -5512,7 +5560,7 @@ export function StitchChart({
         <div className="space-y-3 rounded-md border border-border bg-card p-3">
           <p className="text-xs text-muted-foreground">
             Outlines are stitched over the top, hole to hole (backstitch), for faces, lettering and fine
-            detail. Tap a hole to start, tap each corner in turn, then tap the last hole again or press
+            detail. {Tap} a hole to start, {tap} each corner in turn, then {tap} the last hole again or press
             Finish. Press and drag draws a single straight line.
           </p>
           <div className="flex w-full gap-1" role="group" aria-label="Outline tool">
@@ -5577,21 +5625,26 @@ export function StitchChart({
             continental as chosen in the shopping list. Yarn amounts and the printed stitch guide
             follow what you set here.
           </p>
-          <div className="grid grid-cols-4 gap-1.5 sm:grid-cols-8">
+          {/* As many tiles across as the panel has room for, each at least
+              5.25rem wide: three in the desktop side panel, four on a phone
+              (Delaney, 27 Dec 2026: eight across the desktop panel overlapped).
+              Sized by the panel, not the screen, which is wide on desktop
+              while the panel is narrow. */}
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(5.25rem,1fr))] gap-2">
             {[{ id: "tent", name: "Tent (standard)" }, ...DECORATIVE_STITCHES].map((st) => (
               <button
                 key={st.id}
                 type="button"
                 aria-pressed={stitchChoice === st.id}
                 onClick={() => setStitchChoice(st.id)}
-                className={`flex flex-col items-center gap-1 rounded border p-1.5 text-[11px] leading-tight ${
+                className={`flex min-w-0 flex-col items-center justify-start gap-1.5 overflow-hidden rounded border px-1.5 py-2 text-center text-xs leading-tight ${
                   stitchChoice === st.id
                     ? "border-primary bg-primary/10 text-foreground"
                     : "border-border bg-background text-foreground"
                 }`}
               >
-                <StitchDiagram id={st.id} />
-                {st.name}
+                <span className="shrink-0"><StitchDiagram id={st.id} size={48} /></span>
+                <span className="w-full break-words">{st.name}</span>
               </button>
             ))}
           </div>
@@ -5603,7 +5656,7 @@ export function StitchChart({
           <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Apply by">
             {(
               [
-                ["area", "Tap an area"],
+                ["area", `${Tap} an area`],
                 ["brush", "Brush"],
               ] as const
             ).map(([id, label]) => (
@@ -5623,7 +5676,7 @@ export function StitchChart({
             ))}
             <span className="text-xs text-muted-foreground">
               {stitchApply === "area"
-                ? "Tap a patch of colour (the background works well). Tap again to clear it."
+                ? `${Tap} a patch of colour (the background works well). ${Tap} again to clear it.`
                 : "Drag over the stitches to change."}
             </span>
           </div>
@@ -5672,7 +5725,7 @@ export function StitchChart({
       {mode === "tileFill" && canEdit && (
         <div className="flex flex-wrap items-center gap-3 rounded-md border border-border bg-card p-3">
           <span className="text-xs text-muted-foreground">
-            Tap any coloured area to select it — the whole connected patch fills at once.
+            {Tap} any coloured area to select it — the whole connected patch fills at once.
           </span>
           <span className="text-xs text-muted-foreground">
             Selected: {tileFillSelection.size} st
@@ -5750,7 +5803,7 @@ export function StitchChart({
         <div className="flex flex-wrap items-center gap-3 rounded-md border border-border bg-card p-3">
           <span className="w-full text-xs text-muted-foreground">
             {bgSelectBy === "area"
-              ? "Tap an area on the chart to add it to the selection; tap it again to remove it."
+              ? `${Tap} an area on the chart to add it to the selection; ${tap} it again to remove it.`
               : "Drag over stitches to select them one by one."}
           </span>
           <div className="flex gap-1">
@@ -5766,7 +5819,7 @@ export function StitchChart({
                     : "border-border bg-background"
                 }`}
               >
-                {m === "area" ? "Tap areas" : "Stitch by stitch"}
+                {m === "area" ? `${Tap} areas` : "Stitch by stitch"}
               </button>
             ))}
           </div>
@@ -6044,7 +6097,7 @@ export function StitchChart({
           <div className="mt-4 flex flex-wrap items-center justify-end gap-3">
             {lastFillRef.current && selection.size === 0 && (
               <span className="w-full text-xs text-muted-foreground">
-                Tap another pattern or thread to try it on the same area. Undo goes back to before the fill.
+                {Tap} another pattern or thread to try it on the same area. Undo goes back to before the fill.
               </span>
             )}
             {!fillReady && !(lastFillRef.current && selection.size === 0) && (
@@ -6139,8 +6192,9 @@ export function StitchChart({
           opening or closing a tool panel never shifts the canvas. */}
       {mode === "none" && !stitching && (
         <p className="text-xs text-muted-foreground">
-          No tool selected. One finger moves the chart, two fingers zoom; with a mouse, drag to
-          measure an area.
+          {mouse
+            ? `No tool selected. Scroll to move the chart, ${modKey} + scroll or pinch to zoom, and drag to measure an area.`
+            : "No tool selected. One finger moves the chart and two fingers zoom."}
         </p>
       )}
 
@@ -6272,23 +6326,51 @@ export function StitchChart({
               >
                 <p className="mb-1.5 font-serif text-sm">Working on the chart</p>
                 <ul className="space-y-1 text-muted-foreground">
-                  <li>
-                    <span className="font-medium text-foreground">Two fingers</span> move and zoom,
-                    in any tool.
-                  </li>
-                  <li>
-                    <span className="font-medium text-foreground">One finger</span> uses the tool
-                    you have open; with no tool open it moves the chart.
-                  </li>
-                  <li>
-                    <span className="font-medium text-foreground">Hold a stitch</span> to pick its
-                    colour (Paint), mark its whole patch (Progress) or show only its colour (no
-                    tool).
-                  </li>
-                  <li>
-                    <span className="font-medium text-foreground">Undo, zoom and Fit</span> are in
-                    the top corner.
-                  </li>
+                  {mouse ? (
+                    <>
+                      <li>
+                        <span className="font-medium text-foreground">Scroll</span> to move the chart,
+                        with the mouse wheel or two fingers on the trackpad.
+                      </li>
+                      <li>
+                        <span className="font-medium text-foreground">{modKey} + scroll</span> or a
+                        trackpad pinch zooms; + and − zoom too, and 0 fits the chart.
+                      </li>
+                      <li>
+                        <span className="font-medium text-foreground">Click or drag</span> to use the
+                        tool you have open; with no tool open, drag to measure an area.
+                      </li>
+                      <li>
+                        <span className="font-medium text-foreground">{altClick} a stitch</span> to
+                        pick its colour (Paint), mark its whole patch (Progress) or show only its
+                        colour (no tool).
+                      </li>
+                      <li>
+                        <span className="font-medium text-foreground">Undo, zoom and Fit</span> are in
+                        the top corner; {modKey}+Z undoes.
+                      </li>
+                    </>
+                  ) : (
+                    <>
+                      <li>
+                        <span className="font-medium text-foreground">Two fingers</span> move and zoom,
+                        in any tool.
+                      </li>
+                      <li>
+                        <span className="font-medium text-foreground">One finger</span> uses the tool
+                        you have open; with no tool open it moves the chart.
+                      </li>
+                      <li>
+                        <span className="font-medium text-foreground">Hold a stitch</span> to pick its
+                        colour (Paint), mark its whole patch (Progress) or show only its colour (no
+                        tool).
+                      </li>
+                      <li>
+                        <span className="font-medium text-foreground">Undo, zoom and Fit</span> are in
+                        the top corner.
+                      </li>
+                    </>
+                  )}
                 </ul>
                 <button
                   type="button"
@@ -6428,13 +6510,13 @@ export function StitchChart({
         )}
         {canEdit && mode === "none" && (
           <p className="mt-1 text-xs text-muted-foreground">
-            Tap Change on a colour to swap every stitch of it for another shade; the eye shows only
+            {Tap} Change on a colour to swap every stitch of it for another shade; the eye shows only
             that colour on the chart.
           </p>
         )}
         {mode === "background" && (
           <p className="mt-1 text-xs text-muted-foreground">
-            Tap a colour row to add or remove every stitch of that shade.
+            {Tap} a colour row to add or remove every stitch of that shade.
           </p>
         )}
         <div className="mt-4 space-y-6">
