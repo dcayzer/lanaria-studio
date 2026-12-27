@@ -23,6 +23,7 @@ import { traceDrawnLines } from "./drawn-lines.ts";
 import { closeOutlines } from "./outline-close.ts";
 import { fitSilhouettes } from "./silhouette-steps.ts";
 import { keepDetails } from "./detail-keep.ts";
+import { trimToPicture } from "./edge-trim.ts";
 import { holeFill, gapBridge } from "./cleanup-passes.ts";
 import { mergeNearDuplicatePaletteEntries, cullTinyEntries } from "./palette-merge.ts";
 import { ciede2000 } from "./chartability.ts";
@@ -2612,6 +2613,10 @@ Deno.serve(async (req) => {
         const ground = [...edgeTally.entries()].sort((a, b) => b[1] - a[1])[0][0];
         const locked = new Uint8Array(gridW * gridH);
         if (mirrored) for (let i = 0; i < locked.length; i++) locked[i] = mirrored.outsideEvened[i] || mirrored.straightened[i] ? 1 : 0;
+        // What the steps so far placed on purpose, for the trim below.
+        const placed = new Uint8Array(gridW * gridH);
+        for (let i = 0; i < placed.length; i++) if (locked[i] || structuralProtected.has(i)) placed[i] = 1;
+        const before = Uint16Array.from(remapped);
         const kept = keepDetails(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, prgb, ground, outUsage, (rgb) => {
           const palIdx = nearestPaletteIndex(rgb, palRgb);
           const existing = oldToNew.get(palIdx);
@@ -2629,6 +2634,10 @@ Deno.serve(async (req) => {
           return newIdx;
         }, locked);
         console.log("details kept:", JSON.stringify(kept));
+        // Shapes trimmed back to the picture's own size (edge-trim.ts),
+        // leaving alone every stitch the detail step just placed.
+        for (let i = 0; i < placed.length; i++) if (remapped[i] !== before[i]) placed[i] = 1;
+        console.log("edges trimmed to the picture:", JSON.stringify(trimToPicture(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, prgb, ground, outUsage, placed)));
       }
     }
 
