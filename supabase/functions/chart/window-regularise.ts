@@ -68,6 +68,8 @@ interface Rect { x0: number; y0: number; x1: number; y1: number }
 
 interface Glass extends Rect {
   label: number;
+  /** The shade families of its panes (upper and lower sashes can differ). */
+  fams: number[];
   /** Vertical and horizontal bars (count). */
   nv: number; nh: number;
   panes: number;
@@ -257,6 +259,7 @@ export function regulariseWindows(
   // its shadow edge, a frame and its lighter side) count as one while
   // looking for shapes; the stitches still use the exact shades.
   const fam = new Int16Array(paletteRgb.length).fill(-1);
+  const famSeed: number[] = [];
   {
     const seen = new Map<number, number>();
     for (let p = 0; p < P; p++) seen.set(label[p], (seen.get(label[p]) ?? 0) + 1);
@@ -269,7 +272,7 @@ export function regulariseWindows(
         const b = labs[seeds[f]]!;
         if ((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2 < 13 * 13) { joined = f; break; }
       }
-      if (joined < 0) { joined = seeds.length; seeds.push(k); }
+      if (joined < 0) { joined = seeds.length; seeds.push(k); famSeed.push(k); }
       fam[k] = joined;
     }
   }
@@ -330,7 +333,12 @@ export function regulariseWindows(
   for (let i = 0; i < panes.length; i++) {
     for (let j = i + 1; j < panes.length; j++) {
       const a = panes[i], b = panes[j];
-      if (clab[a] !== clab[b]) continue;
+      // Panes of one window are alike but need not match: the upper sash
+      // often catches more light than the lower.
+      if (clab[a] !== clab[b]) {
+        const A = labs[famSeed[clab[a]]]!, B = labs[famSeed[clab[b]]]!;
+        if ((A[0] - B[0]) ** 2 + (A[1] - B[1]) ** 2 + (A[2] - B[2]) ** 2 > 30 * 30) continue;
+      }
       const wa = cx1[a] - cx0[a] + 1, wb = cx1[b] - cx0[b] + 1, ha = cy1[a] - cy0[a] + 1, hb = cy1[b] - cy0[b] + 1;
       // Side by side: same top and bottom, a thin gap of one colour.
       const tolH = Math.max(2, 0.12 * Math.min(ha, hb));
@@ -339,7 +347,7 @@ export function regulariseWindows(
         const gap = cx0[r] - cx1[l] - 1;
         if (gap >= 1 && gap <= 0.5 * Math.min(wa, wb)) {
           const [gl, share] = strip(cx1[l] + 1, Math.max(cy0[a], cy0[b]), cx0[r] - 1, Math.min(cy1[a], cy1[b]), flabel);
-          if (share >= 0.75 && gl !== clab[a]) parent[find(i)] = find(j);
+          if (share >= 0.75 && gl !== clab[a] && gl !== clab[b]) parent[find(i)] = find(j);
         }
       }
       // One above the other.
@@ -349,7 +357,7 @@ export function regulariseWindows(
         const gap = cy0[u] - cy1[t] - 1;
         if (gap >= 1 && gap <= 0.5 * Math.min(ha, hb)) {
           const [gl, share] = strip(Math.max(cx0[a], cx0[b]), cy1[t] + 1, Math.min(cx1[a], cx1[b]), cy0[u] - 1, flabel);
-          if (share >= 0.75 && gl !== clab[a]) parent[find(i)] = find(j);
+          if (share >= 0.75 && gl !== clab[a] && gl !== clab[b]) parent[find(i)] = find(j);
         }
       }
     }
@@ -377,7 +385,7 @@ export function regulariseWindows(
     glasses.push({
       x0: Math.min(...members.map((c) => cx0[c])), y0: Math.min(...members.map((c) => cy0[c])),
       x1: Math.max(...members.map((c) => cx1[c])), y1: Math.max(...members.map((c) => cy1[c])),
-      label: clab[members[0]], nv: nc - 1, nh: nr - 1, panes: members.length,
+      label: clab[members[0]], fams: [...new Set(members.map((c) => clab[c]))].sort((a, b) => a - b), nv: nc - 1, nh: nr - 1, panes: members.length,
     });
   }
   if (!glasses.length) return report;
@@ -398,7 +406,7 @@ export function regulariseWindows(
     let placed = false;
     for (const k of kinds) {
       const r = glassList[k[0]], w0 = r.x1 - r.x0 + 1, h0 = r.y1 - r.y0 + 1;
-      if (r.nv !== g.nv || r.nh !== g.nh || r.label !== g.label) continue;
+      if (r.nv !== g.nv || r.nh !== g.nh || r.fams.join() !== g.fams.join()) continue;
       if (Math.abs(gw - w0) > Math.max(0.6 * sx, 0.1 * w0) || Math.abs(gh - h0) > Math.max(0.6 * sy, 0.1 * h0)) continue;
       k.push(i); placed = true; break;
     }
@@ -417,6 +425,7 @@ export function regulariseWindows(
     out: { l: number; r: number; t: number; b: number };
   }
   const plans: Plan[] = [];
+  const acrossDone: { widths: number[]; line: boolean[]; k: number[] }[] = [];
   const labelsUsed: number[] = [];
   const idOf = new Map<number, number>();
   for (const members of kinds) {
@@ -487,8 +496,7 @@ export function regulariseWindows(
     if (wall < 0) continue;
     // Frame and surround: out from the glass on each side until the wall
     // starts and carries on.
-    const sideOut = (side: "l" | "r" | "t" | "b") => {
-      const run = Math.max(2, Math.round(stitch * 0.4));
+    const sideOut = (side: "l" | "r" | "t" | "b", run = Math.max(2, Math.round(stitch * 0.4))) => {
       const isWall = (d: number) => {
         let n = 0, w = 0;
         if (side === "l" || side === "r") {
@@ -512,6 +520,16 @@ export function regulariseWindows(
       return -1;
     };
     const out = { l: sideOut("l"), r: sideOut("r"), t: sideOut("t"), b: sideOut("b") };
+    // Something else close against one side (a band of brick under the
+    // eaves just above the top windows): the wall shows there only briefly,
+    // or not at all. Then that side is as deep as its opposite, or as the
+    // sides either side of it.
+    for (const k of ["l", "r", "t", "b"] as const) if (out[k] < 0) out[k] = sideOut(k, 1);
+    const across = [out.l, out.r].filter((v) => v >= 0), down = [out.t, out.b].filter((v) => v >= 0);
+    if (out.l < 0 && out.r >= 0) out.l = out.r;
+    if (out.r < 0 && out.l >= 0) out.r = out.l;
+    if (out.t < 0) out.t = across.length ? Math.min(...across) : out.b;
+    if (out.b < 0) out.b = down.length && out.t >= 0 ? out.t : across.length ? Math.min(...across) : -1;
     if (out.l < 0 || out.r < 0 || out.t < 0 || out.b < 0) continue; // no wall round it
     const ringed = out.l > 0 && out.r > 0 && out.t > 0 && out.b > 0;
     // Plain glass needs a frame and a twin; glass with bars needs one or the other.
@@ -537,7 +555,9 @@ export function regulariseWindows(
     // ---- Step 4: bands across and down, in whole stitches. ----
     // Bands follow the window's colours as the eye groups them (a sill and
     // its shadow are one band); each stitch still takes the exact shade.
-    const famAt = (q: number) => (avg[q] >= 0 ? fam[avg[q]] : -1);
+    // All the panes' shades count as one: glass is glass, lit or not.
+    const glassFams = new Set(g0.fams);
+    const famAt = (q: number) => (avg[q] >= 0 ? (glassFams.has(fam[avg[q]]) ? g0.fams[0] : fam[avg[q]]) : -1);
     const colSig = (u: number) => { const s = new Int16Array(Bh); for (let v = 0; v < Bh; v++) s[v] = famAt((v + by) * FW + u + bx); return s; };
     const rowSig = (v: number) => { const s = new Int16Array(Bw); for (let u = 0; u < Bw; u++) s[u] = famAt((v + by) * FW + u + bx); return s; };
     const xb0 = readBands(colSig, Bw, sx);
@@ -562,7 +582,7 @@ export function regulariseWindows(
       return -1;
     });
     // Bands alike in colour and width share a width, and so do partners.
-    const classes = (bands: Band[], at: (p: number) => Int16Array, pair: number[]) => {
+    const classes = (bands: Band[], at: (p: number) => Int16Array, pair: number[], glass?: [number, number]) => {
       const sigs = bands.map((bd) => at(Math.floor((bd.a + bd.b - 1) / 2)));
       const n = bands.length;
       const par = bands.map((_, i) => i);
@@ -576,6 +596,12 @@ export function regulariseWindows(
         if (s / sigs[i].length >= 0.85 && alikeWidth(i, j)) par[root(j)] = root(i);
       }
       for (let i = 0; i < n; i++) if (pair[i] >= 0 && pair[pair[i]] === i) par[root(pair[i])] = root(i);
+      // Every pane of the glass is the same size, so the bars sit evenly
+      // (even where the picture draws one row of panes taller).
+      if (glass && bands.some((bd) => bd.line && bd.a >= glass[0] - 2 && bd.b <= glass[1] + 2)) {
+        const panes = bands.map((bd, i) => (!bd.line && bd.a >= glass[0] - 2 && bd.b <= glass[1] + 2 && (bd.b - bd.a) >= 0.3 * (glass[1] - glass[0]) / (bands.filter((o) => o.line).length + 1) ? i : -1)).filter((i) => i >= 0);
+        for (const i of panes.slice(1)) par[root(i)] = root(panes[0]);
+      }
       const ids = new Map<number, number>();
       return bands.map((_, i) => { const r = root(i); if (!ids.has(r)) ids.set(r, ids.size); return ids.get(r)!; });
     };
@@ -603,14 +629,15 @@ export function regulariseWindows(
       if (lines.length) sets.push({ bands: merge(new Set()), removed: lines.length, none: true });
       return sets;
     };
-    const solve = (bands0: Band[], at: (p: number) => Int16Array, px: number, glassMid: number) => {
+    const solve = (bands0: Band[], at: (p: number) => Int16Array, px: number, glassStart: number, glassLen: number) => {
+      const glassMid = glassStart + glassLen / 2;
       const all: { bands: Band[]; k: number[]; cost: number }[] = [];
       for (const set of barSets(bands0)) {
         const bands = set.bands;
         const widths = bands.map((bd) => (bd.b - bd.a) / px);
         const line = bands.map((bd) => bd.line);
         const pair = partners(bands, glassMid);
-        const cls = classes(bands, at, pair);
+        const cls = classes(bands, at, pair, [glassStart, glassStart + glassLen]);
         // A narrow band on one side only (a bevel, a lit edge) may give up
         // its stitch; the frame, the panes and the bars may not.
         const optional = bands.map((bd, i) => !bd.line && pair[i] < 0 && widths[i] < 0.5);
@@ -621,7 +648,12 @@ export function regulariseWindows(
       }
       return all.sort((a, b) => a.cost - b.cost).slice(0, 12);
     };
-    const xo = solve(xb0, colSig, sx, out.l + gwM / 2), yo = solve(yb0, rowSig, sy, out.t + ghM / 2);
+    // Windows of another kind that are as wide (upstairs and downstairs
+    // windows of one front) are given the same widths across.
+    const twin = acrossDone.find((d) => d.widths.length === xb0.length &&
+      d.widths.every((w, i) => xb0[i].line === d.line[i] && (xb0[i].line || Math.abs(w - (xb0[i].b - xb0[i].a) / sx) <= Math.max(0.35, 0.3 * w))));
+    const xo = twin ? [{ bands: xb0, k: twin.k, cost: 0 }] : solve(xb0, colSig, sx, out.l, gwM);
+    const yo = solve(yb0, rowSig, sy, out.t, ghM);
     // The frame and surround are one ring each: a ring band gets the same
     // stitches across as down, unless its sides really differ (a deep sill).
     const domFam = (bd: Band, across: boolean) => {
@@ -671,6 +703,7 @@ export function regulariseWindows(
       }
     }
     if (!kx || !ky) continue;
+    if (!twin && xb.length === xb0.length) acrossDone.push({ widths: xb0.map((bd) => (bd.b - bd.a) / sx), line: xb0.map((bd) => bd.line), k: kx });
     const tw0 = kx.reduce((s, k) => s + k, 0), th0 = ky.reduce((s, k) => s + k, 0);
     if (tw0 < 3 || th0 < 3) continue;
 
@@ -773,7 +806,7 @@ export function regulariseWindows(
         if (box.x0 < 0 || box.y0 < 0 || box.x1 >= srcW || box.y1 >= srcH) continue;
         if (boxes().some((b) => overlaps(b, box))) continue;
         const g0 = glassList[pl.members[0]];
-        glassList.push({ x0: f.x, y0: f.y, x1: f.x + gw - 1, y1: f.y + gh - 1, label: g0.label, nv: g0.nv, nh: g0.nh, panes: g0.panes });
+        glassList.push({ x0: f.x, y0: f.y, x1: f.x + gw - 1, y1: f.y + gh - 1, label: g0.label, fams: g0.fams, nv: g0.nv, nh: g0.nh, panes: g0.panes });
         pl.members.push(glassList.length - 1);
         report.kinds[plans.indexOf(pl)].windows++;
       }

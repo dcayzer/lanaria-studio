@@ -13343,6 +13343,7 @@ function regulariseWindows(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteR
     label[p] = t;
   }
   const fam = new Int16Array(paletteRgb.length).fill(-1);
+  const famSeed = [];
   {
     const seen = /* @__PURE__ */ new Map();
     for (let p = 0; p < P; p++) seen.set(label[p], (seen.get(label[p]) ?? 0) + 1);
@@ -13361,6 +13362,7 @@ function regulariseWindows(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteR
       if (joined < 0) {
         joined = seeds.length;
         seeds.push(k);
+        famSeed.push(k);
       }
       fam[k] = joined;
     }
@@ -13448,7 +13450,10 @@ function regulariseWindows(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteR
   for (let i = 0; i < panes.length; i++) {
     for (let j = i + 1; j < panes.length; j++) {
       const a = panes[i], b = panes[j];
-      if (clab[a] !== clab[b]) continue;
+      if (clab[a] !== clab[b]) {
+        const A = labs[famSeed[clab[a]]], B = labs[famSeed[clab[b]]];
+        if ((A[0] - B[0]) ** 2 + (A[1] - B[1]) ** 2 + (A[2] - B[2]) ** 2 > 30 * 30) continue;
+      }
       const wa = cx1[a] - cx0[a] + 1, wb = cx1[b] - cx0[b] + 1, ha = cy1[a] - cy0[a] + 1, hb = cy1[b] - cy0[b] + 1;
       const tolH = Math.max(2, 0.12 * Math.min(ha, hb));
       if (Math.abs(cy0[a] - cy0[b]) <= tolH && Math.abs(cy1[a] - cy1[b]) <= tolH && Math.min(wa, wb) / Math.max(wa, wb) >= 0.6) {
@@ -13456,7 +13461,7 @@ function regulariseWindows(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteR
         const gap = cx0[r] - cx1[l] - 1;
         if (gap >= 1 && gap <= 0.5 * Math.min(wa, wb)) {
           const [gl, share] = strip(cx1[l] + 1, Math.max(cy0[a], cy0[b]), cx0[r] - 1, Math.min(cy1[a], cy1[b]), flabel);
-          if (share >= 0.75 && gl !== clab[a]) parent[find(i)] = find(j);
+          if (share >= 0.75 && gl !== clab[a] && gl !== clab[b]) parent[find(i)] = find(j);
         }
       }
       const tolW = Math.max(2, 0.12 * Math.min(wa, wb));
@@ -13465,7 +13470,7 @@ function regulariseWindows(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteR
         const gap = cy0[u] - cy1[t] - 1;
         if (gap >= 1 && gap <= 0.5 * Math.min(ha, hb)) {
           const [gl, share] = strip(Math.max(cx0[a], cx0[b]), cy1[t] + 1, Math.min(cx1[a], cx1[b]), cy0[u] - 1, flabel);
-          if (share >= 0.75 && gl !== clab[a]) parent[find(i)] = find(j);
+          if (share >= 0.75 && gl !== clab[a] && gl !== clab[b]) parent[find(i)] = find(j);
         }
       }
     }
@@ -13495,6 +13500,7 @@ function regulariseWindows(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteR
       x1: Math.max(...members.map((c) => cx1[c])),
       y1: Math.max(...members.map((c) => cy1[c])),
       label: clab[members[0]],
+      fams: [...new Set(members.map((c) => clab[c]))].sort((a, b) => a - b),
       nv: nc - 1,
       nh: nr - 1,
       panes: members.length
@@ -13513,7 +13519,7 @@ function regulariseWindows(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteR
     let placed = false;
     for (const k of kinds) {
       const r = glassList[k[0]], w0 = r.x1 - r.x0 + 1, h0 = r.y1 - r.y0 + 1;
-      if (r.nv !== g.nv || r.nh !== g.nh || r.label !== g.label) continue;
+      if (r.nv !== g.nv || r.nh !== g.nh || r.fams.join() !== g.fams.join()) continue;
       if (Math.abs(gw - w0) > Math.max(0.6 * sx, 0.1 * w0) || Math.abs(gh - h0) > Math.max(0.6 * sy, 0.1 * h0)) continue;
       k.push(i);
       placed = true;
@@ -13526,6 +13532,7 @@ function regulariseWindows(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteR
     return s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2;
   };
   const plans = [];
+  const acrossDone = [];
   const labelsUsed = [];
   const idOf = /* @__PURE__ */ new Map();
   for (const members of kinds) {
@@ -13597,8 +13604,7 @@ function regulariseWindows(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteR
       }
     }
     if (wall < 0) continue;
-    const sideOut = (side) => {
-      const run = Math.max(2, Math.round(stitch * 0.4));
+    const sideOut = (side, run = Math.max(2, Math.round(stitch * 0.4))) => {
       const isWall = (d) => {
         let n = 0, w2 = 0;
         if (side === "l" || side === "r") {
@@ -13631,6 +13637,12 @@ function regulariseWindows(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteR
       return -1;
     };
     const out = { l: sideOut("l"), r: sideOut("r"), t: sideOut("t"), b: sideOut("b") };
+    for (const k of ["l", "r", "t", "b"]) if (out[k] < 0) out[k] = sideOut(k, 1);
+    const across = [out.l, out.r].filter((v) => v >= 0), down = [out.t, out.b].filter((v) => v >= 0);
+    if (out.l < 0 && out.r >= 0) out.l = out.r;
+    if (out.r < 0 && out.l >= 0) out.r = out.l;
+    if (out.t < 0) out.t = across.length ? Math.min(...across) : out.b;
+    if (out.b < 0) out.b = down.length && out.t >= 0 ? out.t : across.length ? Math.min(...across) : -1;
     if (out.l < 0 || out.r < 0 || out.t < 0 || out.b < 0) continue;
     const ringed = out.l > 0 && out.r > 0 && out.t > 0 && out.b > 0;
     if (!bars && !(ringed && members.length >= 2)) continue;
@@ -13652,7 +13664,8 @@ function regulariseWindows(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteR
     const Bw = gwM + out.l + out.r, Bh = ghM + out.t + out.b;
     const bx = ext - out.l, by = ext - out.t;
     const mx = Math.min(bx, Math.round(sx)), my = Math.min(by, Math.round(sy));
-    const famAt = (q) => avg[q] >= 0 ? fam[avg[q]] : -1;
+    const glassFams = new Set(g0.fams);
+    const famAt = (q) => avg[q] >= 0 ? glassFams.has(fam[avg[q]]) ? g0.fams[0] : fam[avg[q]] : -1;
     const colSig = (u) => {
       const s = new Int16Array(Bh);
       for (let v = 0; v < Bh; v++) s[v] = famAt((v + by) * FW + u + bx);
@@ -13678,7 +13691,7 @@ function regulariseWindows(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteR
       }
       return -1;
     });
-    const classes = (bands, at, pair) => {
+    const classes = (bands, at, pair, glass) => {
       const sigs = bands.map((bd) => at(Math.floor((bd.a + bd.b - 1) / 2)));
       const n = bands.length;
       const par = bands.map((_, i) => i);
@@ -13695,6 +13708,10 @@ function regulariseWindows(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteR
         if (s / sigs[i].length >= 0.85 && alikeWidth(i, j)) par[root(j)] = root(i);
       }
       for (let i = 0; i < n; i++) if (pair[i] >= 0 && pair[pair[i]] === i) par[root(pair[i])] = root(i);
+      if (glass && bands.some((bd) => bd.line && bd.a >= glass[0] - 2 && bd.b <= glass[1] + 2)) {
+        const panes2 = bands.map((bd, i) => !bd.line && bd.a >= glass[0] - 2 && bd.b <= glass[1] + 2 && bd.b - bd.a >= 0.3 * (glass[1] - glass[0]) / (bands.filter((o) => o.line).length + 1) ? i : -1).filter((i) => i >= 0);
+        for (const i of panes2.slice(1)) par[root(i)] = root(panes2[0]);
+      }
       const ids = /* @__PURE__ */ new Map();
       return bands.map((_, i) => {
         const r = root(i);
@@ -13723,25 +13740,28 @@ function regulariseWindows(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteR
       if (lines.length) sets.push({ bands: merge(/* @__PURE__ */ new Set()), removed: lines.length, none: true });
       return sets;
     };
-    const solve = (bands0, at, px, glassMid) => {
+    const solve = (bands0, at, px, glassStart, glassLen) => {
+      const glassMid = glassStart + glassLen / 2;
       const all = [];
       for (const set of barSets(bands0)) {
         const bands = set.bands;
         const widths = bands.map((bd) => (bd.b - bd.a) / px);
         const line = bands.map((bd) => bd.line);
         const pair = partners(bands, glassMid);
-        const cls = classes(bands, at, pair);
+        const cls = classes(bands, at, pair, [glassStart, glassStart + glassLen]);
         const optional = bands.map((bd, i) => !bd.line && pair[i] < 0 && widths[i] < 0.5);
         const penalty = set.none ? 6 * set.removed : 1 * set.removed;
         for (const o of quantise(widths, line, cls, false, optional)) all.push({ bands, k: o.k, cost: o.cost + penalty });
       }
       return all.sort((a, b) => a.cost - b.cost).slice(0, 12);
     };
-    const xo = solve(xb0, colSig, sx, out.l + gwM / 2), yo = solve(yb0, rowSig, sy, out.t + ghM / 2);
-    const domFam = (bd, across) => {
+    const twin = acrossDone.find((d) => d.widths.length === xb0.length && d.widths.every((w2, i) => xb0[i].line === d.line[i] && (xb0[i].line || Math.abs(w2 - (xb0[i].b - xb0[i].a) / sx) <= Math.max(0.35, 0.3 * w2))));
+    const xo = twin ? [{ bands: xb0, k: twin.k, cost: 0 }] : solve(xb0, colSig, sx, out.l, gwM);
+    const yo = solve(yb0, rowSig, sy, out.t, ghM);
+    const domFam = (bd, across2) => {
       const tally = /* @__PURE__ */ new Map();
       for (let p = bd.a; p < bd.b; p++) {
-        const sig = across ? colSig(p) : rowSig(p);
+        const sig = across2 ? colSig(p) : rowSig(p);
         for (const f of sig) tally.set(f, (tally.get(f) ?? 0) + 1);
       }
       let best = -1, bn = 0;
@@ -13794,6 +13814,7 @@ function regulariseWindows(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteR
       }
     }
     if (!kx || !ky) continue;
+    if (!twin && xb.length === xb0.length) acrossDone.push({ widths: xb0.map((bd) => (bd.b - bd.a) / sx), line: xb0.map((bd) => bd.line), k: kx });
     const tw0 = kx.reduce((s, k) => s + k, 0), th0 = ky.reduce((s, k) => s + k, 0);
     if (tw0 < 3 || th0 < 3) continue;
     const xs = [[bx - mx, bx]], ys = [[by - my, by]];
@@ -13905,7 +13926,7 @@ function regulariseWindows(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteR
         if (box.x0 < 0 || box.y0 < 0 || box.x1 >= srcW || box.y1 >= srcH) continue;
         if (boxes().some((b) => overlaps2(b, box))) continue;
         const g0 = glassList[pl.members[0]];
-        glassList.push({ x0: f.x, y0: f.y, x1: f.x + gw - 1, y1: f.y + gh - 1, label: g0.label, nv: g0.nv, nh: g0.nh, panes: g0.panes });
+        glassList.push({ x0: f.x, y0: f.y, x1: f.x + gw - 1, y1: f.y + gh - 1, label: g0.label, fams: g0.fams, nv: g0.nv, nh: g0.nh, panes: g0.panes });
         pl.members.push(glassList.length - 1);
         report.kinds[plans.indexOf(pl)].windows++;
       }

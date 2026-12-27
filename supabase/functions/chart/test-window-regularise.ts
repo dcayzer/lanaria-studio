@@ -6,7 +6,8 @@ type Rgb = [number, number, number];
 const W = 60, H = 40, S = 16; // 16 picture pixels a stitch
 const WHITE: Rgb = [255, 255, 255], WALL: Rgb = [214, 200, 170], STONE: Rgb = [170, 140, 100],
   FRAME: Rgb = [92, 64, 37], GLASS: Rgb = [96, 90, 84], RED: Rgb = [190, 40, 40], BLACK: Rgb = [20, 20, 20];
-const PAL: (Rgb | null)[] = [WHITE, WALL, STONE, FRAME, GLASS, RED, BLACK];
+const LIT: Rgb = [128, 140, 138];
+const PAL: (Rgb | null)[] = [WHITE, WALL, STONE, FRAME, GLASS, RED, BLACK, LIT];
 
 function picture(paint: (put: (x0: number, y0: number, x1: number, y1: number, c: Rgb) => void) => void, ground: Rgb = WALL) {
   const src = new Uint8Array(W * S * H * S * 3);
@@ -142,4 +143,26 @@ Deno.test("something in front of a window is left alone", () => {
   let red = 0;
   for (let y = 11; y < 15; y++) for (let x = 44; x < 50; x++) if (g[y * W + x] === 5) red++;
   assert(red >= 8, `red covered: ${red}`);
+});
+
+Deno.test("a lighter upper sash and uneven rows still make one window with even bars", () => {
+  // Two short rows of lit panes over one tall row of darker panes, under
+  // a band of brick close above the windows.
+  const tall = (put: (x0: number, y0: number, x1: number, y1: number, c: Rgb) => void, x: number, y: number) => {
+    put(x - 7, y - 7, x + 76 + 7, y + 150 + 7, FRAME);
+    put(x, y, x + 36, y + 36, LIT); put(x + 40, y, x + 76, y + 36, LIT);
+    put(x, y + 40, x + 36, y + 80, LIT); put(x + 40, y + 40, x + 76, y + 80, LIT);
+    put(x, y + 84, x + 36, y + 150, GLASS); put(x + 40, y + 84, x + 76, y + 150, GLASS);
+  };
+  const src = picture((put) => {
+    put(0, 90, W * S, 104, RED);
+    tall(put, 100, 112); tall(put, 403, 112); tall(put, 709, 112);
+  });
+  const g = chart(src);
+  const rep = run(src, g);
+  assertEquals(rep.found, 3);
+  assertEquals(rep.kinds.length, 1);
+  assertEquals(rep.kinds[0].bars, [1, 2]);
+  // Equal panes: glass height is two bars plus three equal rows.
+  assertEquals((rep.kinds[0].glass[1] - 2) % 3, 0);
 });
