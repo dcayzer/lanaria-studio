@@ -1723,7 +1723,36 @@ function Index() {
   useEffect(() => { setPreviewBig(null); }, [openStep]);
   const previewLarge = previewBig ?? openStep === "text-lettering";
   const [isBuildingPreview, setIsBuildingPreview] = useState(false);
+  // Motifs placed on the chart are part of the design too: the preview draws
+  // them, so nothing turns up on the chart that the preview didn't show
+  // (Delaney, 27 Dec 2026: motifs kept from an earlier session appeared only
+  // once the chart was made). The picture's own lifted copy is left out.
+  const extraMotifs = placedMotifs.filter((m) => !m.instanceId.startsWith("picture-"));
+  function drawPlacedMotifs(canvas: HTMLCanvasElement) {
+    if (!extraMotifs.length) return;
+    const gw = Math.max(1, Math.round(canvasDims.width * meshCount));
+    const gh = Math.max(1, Math.round(canvasDims.height * meshCount));
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    const sx = canvas.width / gw, sy = canvas.height / gh;
+    const hexOf = (code: string) =>
+      palette.find((t) => t.code === code)?.hex ??
+      Object.values(THREAD_PALETTES).flat().find((t) => t.code === code)?.hex;
+    for (const m of extraMotifs) {
+      const cells = rotateCells(placedMotifCells(m), m.rotation ?? 0);
+      const scale = m.scale || 1;
+      cells.forEach((row, cy) => row.forEach((code, cx) => {
+        if (code === LAYER_SENTINEL || code === NOT_STITCHABLE) return;
+        const hex = hexOf(code);
+        if (!hex) return;
+        ctx.fillStyle = hex;
+        const x = (m.offset.x + cx * scale) * sx, y = (m.offset.y + cy * scale) * sy;
+        ctx.fillRect(Math.floor(x), Math.floor(y), Math.ceil(scale * sx), Math.ceil(scale * sy));
+      }));
+    }
+  }
   const previewDepKey = JSON.stringify({
+    placedMotifs: extraMotifs.map((m) => [m.instanceId, m.offset, m.scale, m.rotation, m.shrink, m.keepBackground]),
     generatedImageUrl,
     imageMode,
     imageRect,
@@ -1766,6 +1795,7 @@ function Index() {
     let cancelled = false;
     const hasContent =
       !!generatedImageUrl ||
+      extraMotifs.length > 0 ||
       !!textValue.trim() ||
       initials.slice(0, monogramCount).some((v) => v) ||
       borderStyle !== "none" ||
@@ -1779,6 +1809,7 @@ function Index() {
     const t = setTimeout(async () => {
       try {
         const canvas = await buildComposite(512, false);
+        drawPlacedMotifs(canvas);
         if (!cancelled) setPreviewUrl(canvas.toDataURL("image/png"));
       } catch (e) {
         console.warn("Live preview failed", e);
@@ -5509,6 +5540,26 @@ function Index() {
                 <p className="text-[11px] italic text-muted-foreground">
                   This is exactly what will be sent to the chart.
                 </p>
+                {extraMotifs.length > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-card px-3 py-2">
+                    <p className="text-xs text-muted-foreground">
+                      {extraMotifs.length === 1
+                        ? "Also on this design: 1 motif you placed on the chart."
+                        : `Also on this design: ${extraMotifs.length} motifs you placed on the chart.`}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const gone = new Set(extraMotifs.map((m) => m.instanceId));
+                        setPlacedMotifs((ms) => ms.filter((m) => !gone.has(m.instanceId)));
+                        setOverlayOrder((o) => o.filter((k) => !gone.has(k)));
+                      }}
+                      className="rounded border border-border bg-background px-3 py-1 text-xs"
+                    >
+                      {extraMotifs.length === 1 ? "Remove it" : "Remove them"}
+                    </button>
+                  </div>
+                )}
               </div>
 
               {fromSavedDesign && (
