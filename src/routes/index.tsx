@@ -116,6 +116,9 @@ import { parseTuning, tuneCanvas, tunedCopy } from "@/lib/image-tuning";
 import { bakeEditedLettering, editsUnderLettering, letteringRecolours, letteringCopiedElsewhere } from "@/lib/bake-lettering";
 import { useAuth } from "@/lib/auth-context";
 import { buildChartPdf } from "@/lib/chart-pdf";
+import { changedColours, drawStitches } from "@/lib/painting-picture";
+import { expandRLE } from "@/lib/chart-data";
+import { isBackgroundUnchosen } from "@/lib/background";
 import { buildAlignmentTest, buildPrintFile, defaultCalibration, driftWithoutCorrection, type PrintCalibration } from "@/lib/print-file";
 import { AuthModal } from "@/components/AuthModal";
 import { MyDesignsDialog, type DesignSummary } from "@/components/MyDesignsDialog";
@@ -3649,16 +3652,43 @@ function Index() {
     );
   }
 
-  // The design as a picture, at the canvas's shape, for freehand painters to
-  // print at actual size (chart-pdf.ts). Not for patterns: their picture is
-  // one motif, not the repeat that is charted.
+  // The design as a picture at the canvas's shape, for freehand painters to
+  // print at actual size (chart-pdf.ts), showing the design as it is now:
+  // the picture it was charted from, with every stitch changed since drawn
+  // in its thread colour (painting-picture.ts). A pattern's picture is one
+  // motif rather than the repeat, and a blank canvas has none, so those are
+  // drawn entirely from the chart.
   const isPatternDesign = imageArtStyle === "pattern" && imageMode !== "upload";
-  const hasPaintingPicture = (!!generatedImageUrl && imageMode !== "none" && !isPatternDesign) ||
+  const hasDesignPicture = (!!generatedImageUrl && imageMode !== "none" && !isPatternDesign) ||
     (canvasShape === "brick" && Object.values(brickSlots).some((v) => !!v?.url));
+  const hasPaintingPicture = !!chartData;
   async function paintingPictureForPdf() {
+    if (!chartData) return undefined;
     // About 150 pixels an inch, enough to paint by, kept to a sensible size.
     const longest = Math.min(3000, Math.max(600, Math.round(Math.max(canvasDims.width, canvasDims.height) * 150)));
-    const canvas = await buildComposite(longest, false);
+    let canvas: HTMLCanvasElement;
+    if (hasDesignPicture) canvas = await buildComposite(longest, false);
+    else {
+      const a = chartData.width / chartData.height;
+      canvas = document.createElement("canvas");
+      canvas.width = a >= 1 ? longest : Math.round(longest * a);
+      canvas.height = a >= 1 ? Math.round(longest / a) : longest;
+      const c = canvas.getContext("2d")!;
+      c.fillStyle = "#FFFFFF";
+      c.fillRect(0, 0, canvas.width, canvas.height);
+    }
+    const ctx = canvas.getContext("2d")!;
+    const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const total = chartData.width * chartData.height;
+    const base = hasDesignPicture ? chartBaseRef.current : null;
+    const colourOf = changedColours(
+      { width: chartData.width, height: chartData.height, palette: chartData.palette, cells: expandRLE(chartData.pixelsRLE, total) },
+      base ? { width: base.width, height: base.height, palette: base.palette, cells: expandRLE(base.pixelsRLE, base.width * base.height) } : null,
+      // Never drawn: outside a shaped canvas, or a background not yet chosen.
+      (c) => chartData.palette[c]?.id === NOT_STITCHABLE || (!hasDesignPicture && isBackgroundUnchosen(chartData.palette[c])),
+    );
+    drawStitches(img.data, canvas.width, canvas.height, chartData.width, chartData.height, colourOf);
+    ctx.putImageData(img, 0, 0);
     const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, "image/jpeg", 0.9));
     if (!blob) return undefined;
     return { jpeg: new Uint8Array(await blob.arrayBuffer()), width: canvas.width, height: canvas.height };
@@ -5916,11 +5946,7 @@ function Index() {
                         Add your picture at actual size
                       </label>
                       <p className="text-[11px] italic text-muted-foreground">
-                        {hasPaintingPicture
-                          ? "Adds your design as a picture, at exactly the size of your canvas, split across A4 pages. Print them at 100% (Actual size), tape them together and lay your canvas on top: the mesh is open, so you can see the picture through it and paint straight over it. A lightbox or a bright window helps. It shows the design as you made it, not changes made on the chart since."
-                          : isPatternDesign
-                            ? "Not for patterns: the picture is a single motif, not the repeat. Use the painting template instead."
-                            : "Your design needs a picture for this. Use the painting template instead."}
+                        {"Adds your design as a picture, at exactly the size of your canvas, split across A4 pages, with every change you made on the chart drawn in. Print them at 100% (Actual size), tape them together and lay your canvas on top: the mesh is open, so you can see the picture through it and paint straight over it. A lightbox or a bright window helps."}
                       </p>
                     </div>
                   </details>
