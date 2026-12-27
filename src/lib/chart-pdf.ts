@@ -35,6 +35,16 @@ export interface ChartPdfOptions {
   };
   /** Add pages showing only the outlines on the grid (when there are any). */
   outlinesOnlyPages?: boolean;
+  /** The design picture, covering the whole canvas, printed at actual size
+   *  for freehand painters to lay under the canvas and paint over. */
+  paintingPicture?: PdfImage;
+}
+
+/** A JPEG picture to place on pages. */
+export interface PdfImage {
+  jpeg: Uint8Array;
+  width: number;
+  height: number;
 }
 
 const PAGE_W = 595.28; // A4 portrait, points
@@ -73,6 +83,16 @@ function textWidth(s: string, size: number): number {
 /** Page drawing surface with a top-left origin. */
 export class Page {
   ops: string[] = [];
+  /** Pictures drawn on this page, by the name its drawing uses. */
+  images = new Map<PdfImage, string>();
+  /** `img` drawn into the box (x, y, w, h), showing only what falls inside
+   *  `clip` when given. */
+  image(img: PdfImage, x: number, y: number, w: number, h: number, clip?: { x: number; y: number; w: number; h: number }) {
+    let name = this.images.get(img);
+    if (!name) { name = `Im${this.images.size}`; this.images.set(img, name); }
+    const c = clip ? `${n(clip.x)} ${n(this.h - clip.y - clip.h)} ${n(clip.w)} ${n(clip.h)} re W n ` : "";
+    this.ops.push(`q ${c}${n(w)} 0 0 ${n(h)} ${n(x)} ${n(this.h - y - h)} cm /${name} Do Q`);
+  }
   /** A chart symbol centred at (cx, cy): letters as text, shapes (hearts,
    *  stars...) drawn, since the PDF's standard fonts have no such glyphs. */
   symbol(cx: number, cy: number, s: string, size: number, opts: { bold?: boolean; colour?: Rgb } = {}) {
@@ -163,6 +183,9 @@ export async function writePdf(pages: Page[]): Promise<Uint8Array> {
   };
 
   push("%PDF-1.4\n");
+  // Each picture is stored once, after the pages, however many pages use it.
+  const imageIds = new Map<PdfImage, number>();
+  for (const pg of pages) for (const img of pg.images.keys()) if (!imageIds.has(img)) imageIds.set(img, 5 + pages.length * 2 + imageIds.size);
   const kids = pages.map((_, i) => `${5 + i * 2} 0 R`).join(" ");
   obj(1, "<< /Type /Catalog /Pages 2 0 R /ViewerPreferences << /PrintScaling /None >> >>");
   obj(2, `<< /Type /Pages /Kids [${kids}] /Count ${pages.length} >>`);
@@ -172,14 +195,19 @@ export async function writePdf(pages: Page[]): Promise<Uint8Array> {
     const pageId = 5 + i * 2;
     obj(
       pageId,
-      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${n(pages[i].w)} ${n(pages[i].h)}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${pageId + 1} 0 R >>`,
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${n(pages[i].w)} ${n(pages[i].h)}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >>${
+        pages[i].images.size ? ` /XObject << ${[...pages[i].images].map(([img, name]) => `/${name} ${imageIds.get(img)} 0 R`).join(" ")} >>` : ""
+      } >> /Contents ${pageId + 1} 0 R >>`,
     );
     const raw = latin1(pages[i].ops.join("\n"));
     const packed = await deflate(raw);
     const body = packed ?? raw;
     obj(pageId + 1, `<< /Length ${body.length}${packed ? " /Filter /FlateDecode" : ""} >>`, body);
   }
-  const count = 5 + pages.length * 2;
+  for (const [img, id] of imageIds) {
+    obj(id, `<< /Type /XObject /Subtype /Image /Width ${img.width} /Height ${img.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${img.jpeg.length} >>`, img.jpeg);
+  }
+  const count = 5 + pages.length * 2 + imageIds.size;
   const xref = length;
   push(`xref\n0 ${count}\n0000000000 65535 f \n`);
   for (let id = 1; id < count; id++) push(`${String(offsets[id]).padStart(10, "0")} 00000 n \n`);
@@ -714,6 +742,77 @@ function templatePages(m: Model, o: ChartPdfOptions): Page[] {
   return pages;
 }
 
+/** Overlap between picture pages, in points (10 mm). */
+const PICTURE_OVERLAP = 10 * MM;
+
+/** Start and end (in points) of each page's share of a length, overlapping,
+ *  shared out evenly so no page carries only a sliver. */
+export function pictureTiles(total: number, perPage: number, overlap: number): Array<[number, number]> {
+  const pages = total <= perPage ? 1 : Math.ceil((total - overlap) / (perPage - overlap));
+  const share = (total + (pages - 1) * overlap) / pages;
+  return Array.from({ length: pages }, (_, i) => {
+    const start = i * (share - overlap);
+    return [start, Math.min(total, start + share)] as [number, number];
+  });
+}
+
+/**
+ * The design picture at actual size, for painting freehand: the pages are
+ * joined, laid under the canvas, and the picture painted straight onto the
+ * open mesh (Delaney, 27 Dec 2026). It covers the whole canvas, split across
+ * A4 pages that overlap by 10 mm.
+ */
+function picturePages(m: Model, o: ChartPdfOptions, img: PdfImage): Page[] {
+  const pw = (m.width / o.meshCount) * 72, ph = (m.height / o.meshCount) * 72;
+  const perX = PAGE_W - 2 * M, perY = PAGE_H - TOP - BOTTOM;
+  const xs = pictureTiles(pw, perX, PICTURE_OVERLAP);
+  const ys = pictureTiles(ph, perY, PICTURE_OVERLAP);
+  const total = xs.length * ys.length;
+  const pages: Page[] = [];
+  ys.forEach(([y0, y1], row) => {
+    xs.forEach(([x0, x1], col) => {
+      const p = new Page();
+      const left = (PAGE_W - (x1 - x0)) / 2;
+      heading(
+        p,
+        o,
+        "picture for freehand painting (actual size)",
+        `Page ${pages.length + 1} of ${total}: column ${col + 1}, row ${row + 1}.` +
+          (total > 1 ? " Overlap each page with the next by 10 mm, matching the picture." : ""),
+      );
+      p.text(M, 78, "Print at 100% (Actual size). Lay the canvas on top, threads square to the edges, and paint over the picture.", 8.5, { bold: true });
+      p.image(img, left - x0, TOP - y0, pw, ph, { x: left, y: TOP, w: x1 - x0, h: y1 - y0 });
+      // Frame, the overlap edges, and corner marks.
+      const fx0 = left, fy0 = TOP, fx1 = left + (x1 - x0), fy1 = TOP + (y1 - y0);
+      p.line(fx0, fy0, fx1, fy0, 0.3, GREY);
+      p.line(fx0, fy1, fx1, fy1, 0.3, GREY);
+      p.line(fx0, fy0, fx0, fy1, 0.3, GREY);
+      p.line(fx1, fy0, fx1, fy1, 0.3, GREY);
+      if (col < xs.length - 1) p.line(fx1 - PICTURE_OVERLAP, fy0 - 6, fx1 - PICTURE_OVERLAP, fy0, 0.6, GREY);
+      if (row < ys.length - 1) p.line(fx0 - 6, fy1 - PICTURE_OVERLAP, fx0, fy1 - PICTURE_OVERLAP, 0.6, GREY);
+      for (const [cx, cy] of [[fx0, fy0], [fx1, fy0], [fx0, fy1], [fx1, fy1]]) {
+        p.line(cx - 8, cy, cx + 8, cy, 0.4, GREY);
+        p.line(cx, cy - 8, cx, cy + 8, 0.4, GREY);
+      }
+      // The canvas's centre, to line up with the middle of the canvas.
+      const cxp = pw / 2, cyp = ph / 2;
+      if (cxp >= x0 && cxp <= x1 && cyp >= y0 && cyp <= y1) {
+        const ax = left + (cxp - x0), ay = TOP + (cyp - y0);
+        p.line(ax - 10, ay, ax + 10, ay, 0.8, BLACK);
+        p.line(ax, ay - 10, ax, ay + 10, 0.8, BLACK);
+        p.text(ax + 12, ay - 3, "centre", 7, { colour: GREY });
+      }
+      const sy = PAGE_H - 30;
+      p.line(M, sy, M + 50 * MM, sy, 1);
+      p.line(M, sy - 4, M, sy + 4, 1);
+      p.line(M + 50 * MM, sy - 4, M + 50 * MM, sy + 4, 1);
+      p.text(M + 50 * MM + 8, sy + 3, "This line must measure exactly 50 mm.", 8);
+      pages.push(p);
+    });
+  });
+  return pages;
+}
+
 /** Stitches repeated from the previous page, so pages line up when joined. */
 const CHART_OVERLAP = 3;
 
@@ -1200,6 +1299,7 @@ function stitchGuidePages(m: Model, o: ChartPdfOptions): Page[] {
 export async function buildChartPdf(chart: ChartData, o: ChartPdfOptions): Promise<Uint8Array> {
   const m = buildPdfModel(chart);
   const template = templatePages(m, o);
+  const picture = o.paintingPicture ? picturePages(m, o, o.paintingPicture) : [];
   const symbols = chartPages(m, o);
   const outlineOnly = o.outlinesOnlyPages && m.lines.length ? chartPages(m, o, true) : [];
   const outlineKey = outlineKeyPages(m, o);
@@ -1209,6 +1309,7 @@ export async function buildChartPdf(chart: ChartData, o: ChartPdfOptions): Promi
   const count = (k: number) => `${k} page${k === 1 ? "" : "s"}`;
   const cover = coverPage(m, o, [
     `Painting template, actual size: ${count(template.length)}`,
+    ...(picture.length ? [`Picture for freehand painting, actual size: ${count(picture.length)}`] : []),
     `Symbol chart: ${count(symbols.length)}`,
     ...(outlineOnly.length ? [`Outlines only: ${count(outlineOnly.length)}`] : []),
     `Thread key: ${count(key.length)}`,
@@ -1216,7 +1317,7 @@ export async function buildChartPdf(chart: ChartData, o: ChartPdfOptions): Promi
     ...(shades.length ? [`Close-shade guides: ${count(shades.length)}`] : []),
     ...(guide.length ? [`Stitch guide: ${count(guide.length)}`] : []),
   ]);
-  const all = [cover, ...template, ...symbols, ...outlineOnly, ...key, ...outlineKey, ...shades, ...guide];
+  const all = [cover, ...template, ...picture, ...symbols, ...outlineOnly, ...key, ...outlineKey, ...shades, ...guide];
   const shopName = o.shop?.name?.trim();
   if (shopName) {
     const line = clean(

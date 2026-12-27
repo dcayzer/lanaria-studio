@@ -3588,8 +3588,8 @@ function Index() {
   const [threadChoice, setThreadChoice] = useState<ThreadChoice | null>(null);
   // A seller's shop details for their chart PDFs, kept on this device.
   // Chart PDF style choices, kept on this device.
-  const [pdfStyle, setPdfStyle] = useState<{ large: boolean; boldGrid: boolean; blackAndWhite: boolean; outlinesOnly: boolean }>(() => {
-    const d = { large: false, boldGrid: false, blackAndWhite: false, outlinesOnly: false };
+  const [pdfStyle, setPdfStyle] = useState<{ large: boolean; boldGrid: boolean; blackAndWhite: boolean; outlinesOnly: boolean; paintingPicture: boolean }>(() => {
+    const d = { large: false, boldGrid: false, blackAndWhite: false, outlinesOnly: false, paintingPicture: false };
     try { return { ...d, ...JSON.parse(localStorage.getItem("lanaria.pdfStyle") ?? "{}") }; } catch { return d; }
   });
   useEffect(() => {
@@ -3649,12 +3649,28 @@ function Index() {
     );
   }
 
+  // The design as a picture, at the canvas's shape, for freehand painters to
+  // print at actual size (chart-pdf.ts). Not for patterns: their picture is
+  // one motif, not the repeat that is charted.
+  const isPatternDesign = imageArtStyle === "pattern" && imageMode !== "upload";
+  const hasPaintingPicture = (!!generatedImageUrl && imageMode !== "none" && !isPatternDesign) ||
+    (canvasShape === "brick" && Object.values(brickSlots).some((v) => !!v?.url));
+  async function paintingPictureForPdf() {
+    // About 150 pixels an inch, enough to paint by, kept to a sensible size.
+    const longest = Math.min(3000, Math.max(600, Math.round(Math.max(canvasDims.width, canvasDims.height) * 150)));
+    const canvas = await buildComposite(longest, false);
+    const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, "image/jpeg", 0.9));
+    if (!blob) return undefined;
+    return { jpeg: new Uint8Array(await blob.arrayBuffer()), width: canvas.width, height: canvas.height };
+  }
+
   async function handleDownloadPdf() {
     if (!chartData) return;
     setIsBuildingPdf(true);
     setPdfError(null);
     try {
       const title = currentDesignName || "Needlepoint chart";
+      const paintingPicture = pdfStyle.paintingPicture && hasPaintingPicture ? await paintingPictureForPdf() : undefined;
       const bytes = await buildChartPdf(chartData, {
         title,
         meshCount,
@@ -3665,6 +3681,7 @@ function Index() {
         shop: { name: pdfShopName, contact: pdfShopContact },
         chartStyle: { large: pdfStyle.large, boldGrid: pdfStyle.boldGrid, blackAndWhite: pdfStyle.blackAndWhite },
         outlinesOnlyPages: pdfStyle.outlinesOnly,
+        paintingPicture,
       });
       const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: "application/pdf" }));
       const link = document.createElement("a");
@@ -5882,6 +5899,30 @@ function Index() {
                       Choose each colour's symbol in the chart's View panel. Outlines print on every chart page, with
                       their own key.
                     </p>
+                  </details>
+                  {/* For painters who paint the picture freehand rather than
+                  square by square: the picture at actual size to go under the
+                  canvas (Delaney, 27 Dec 2026). */}
+                  <details className="mt-3 rounded-md border border-border bg-card p-3">
+                    <summary className="cursor-pointer text-sm">For freehand canvas painters</summary>
+                    <div className="mt-3 space-y-2 text-sm">
+                      <label className={`flex items-center gap-2 ${hasPaintingPicture ? "" : "opacity-50"}`}>
+                        <Checkbox
+                          checked={pdfStyle.paintingPicture && hasPaintingPicture}
+                          disabled={!hasPaintingPicture}
+                          onCheckedChange={(v) => setPdfStyle((s) => ({ ...s, paintingPicture: !!v }))}
+                          aria-label="Add your picture at actual size"
+                        />
+                        Add your picture at actual size
+                      </label>
+                      <p className="text-[11px] italic text-muted-foreground">
+                        {hasPaintingPicture
+                          ? "Adds your design as a picture, at exactly the size of your canvas, split across A4 pages. Print them at 100% (Actual size), tape them together and lay your canvas on top: the mesh is open, so you can see the picture through it and paint straight over it. A lightbox or a bright window helps. It shows the design as you made it, not changes made on the chart since."
+                          : isPatternDesign
+                            ? "Not for patterns: the picture is a single motif, not the repeat. Use the painting template instead."
+                            : "Your design needs a picture for this. Use the painting template instead."}
+                      </p>
+                    </div>
                   </details>
                   <details className="mt-3 rounded-md border border-border bg-card p-3">
                     <summary className="cursor-pointer text-sm">Selling this chart? Add your shop details</summary>

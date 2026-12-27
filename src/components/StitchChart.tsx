@@ -4606,12 +4606,11 @@ export function StitchChart({
               </span>
             )}
           </div>
-          {/* For canvas painters: a picture laid faintly over the stitches to
-          paint by. Display only; never stitched or saved. */}
+          {/* Picture guide: a picture laid faintly over the stitches, to check
+          the chart against it or paint stitches to match. Display only;
+          never stitched or saved. Freehand canvas painters print the picture
+          instead (the chart PDF's full-size picture). */}
           <div className="space-y-2 border-t border-border pt-3">
-            <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
-              For canvas painters
-            </p>
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs text-muted-foreground">Picture guide:</span>
               {traceSourceUrl && (
@@ -4688,7 +4687,7 @@ export function StitchChart({
             <p className="text-[11px] italic text-muted-foreground">
               {traceUrl
                 ? "The picture sits faintly over the stitches while you paint. Hold Compare to see it at full strength. It is never stitched or saved."
-                : "Lay your design, or a photo of your own, faintly over the chart to paint by. It is never stitched or saved."}
+                : "Lay your design, or a photo of your own, faintly over the chart to check the stitches against it. It is never stitched or saved."}
             </p>
           </div>
         </div>
