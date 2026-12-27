@@ -28,9 +28,13 @@ export const ART_STYLES: Record<string, string> = {
   // reflections and shadows). Matte, evenly lit, each colour in a few tones.
   heritage:
     "Painted as a traditional European storybook illustration, like a plate from an antique children's book or a Victorian card: graceful lifelike form, refined heritage colours, flat opaque matte gouache in soft even light. Each colour is painted in two or three clear tones only, a base with one darker and one lighter tone, laid as clean shapes with crisp edges. Matte surfaces without shine, gloss or reflections, and the subject sits on plain white without a cast shadow. Simple, elegant and timeless, with no washes, streaks, blending or speckled texture. Plain white background.",
-  // Pattern: one small motif that the app repeats across the canvas.
+  // Pattern: one small motif that the app repeats across the canvas, drawn
+  // in the same flat graphic look as Graphic so every preview matches
+  // (Delaney, 27 Dec 2026: pattern pictures came out as blocky stitch
+  // examples). No mention of cross-stitch or a stitch count, which made the
+  // model draw pixel art; the app sizes the motif to its detail.
   pattern:
-    "Drawn as one tiny, very simple stylised motif for a cross-stitch sampler, like a single little flower or sprig from a traditional sampler, simple enough to be stitched in about fourteen stitches: a few bold chunky shapes only, each a solid flat colour, three or four strong distinct colours, thick simple stem, no thin lines, no fine detail, no shading, nearly symmetrical, shown once only and centred with generous empty space all round. Plain white background.",
+    "Drawn as one small, simple motif in a modern flat vector graphic style, like a clean sticker or icon design: bold simplified shapes, smooth even outlines of one weight, flat solid colour fills with no shading, no gradients, no texture and no highlights, three or four distinct colours, sturdy shapes with no hairline strokes or fine detail, nearly symmetrical where the subject allows, shown once only and centred with generous empty space all round. Smooth curves, not pixel art. Plain white background.",
   realistic:
     "Realistic painterly rendering: lifelike proportions, natural colours and convincing light and form, painted with a limited palette so each area reads as a few clear tones.",
 };
@@ -46,5 +50,5 @@ export function artStyleText(id: unknown): string | null {
 export const ART_STYLE_LEAD: Record<string, string> = {
   classic: "Flat vector graphic illustration of",
   heritage: "Traditional storybook gouache illustration of",
-  pattern: "A single small stylised sampler motif of",
+  pattern: "Flat vector graphic illustration of a single small motif of",
 };
