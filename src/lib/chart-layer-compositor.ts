@@ -17,7 +17,8 @@
 // of today's stampTextOnChart / stampBorderOnChart — see the wiring sketch.
 
 import type { ChartData, ChartPaletteEntry } from "@/components/StitchChart";
-import type { ThreadColor } from "@/data/threadPalettes";
+import { THREAD_PALETTES, type ThreadColor } from "@/data/threadPalettes";
+import { ciede2000, hexToLab } from "./thread-match";
 import type { Layer } from "./layer-model";
 import { symbolForEntry } from "./background";
 
@@ -174,5 +175,55 @@ export function applyLayersToChart(
   const brandEntryByCode = new Map<string, ChartPaletteEntry>();
   for (const t of brandPalette) brandEntryByCode.set(t.code, threadToEntry(t));
 
+  // A layer can carry a thread from another brand: lettering, a border or a
+  // placed motif coloured before the brand was changed. Charting stopped
+  // with "no palette entry for code" (Delaney, 27 Dec 2026, Appletons 296).
+  // Such a thread becomes the nearest shade the chart's brand has; with no
+  // brand to match against, it is kept as it is.
+  const swap = resolveForeignCodes(grid, (code) => baseEntryByCode.has(code) || brandEntryByCode.has(code), brandPalette);
+  for (const t of swap.added) brandEntryByCode.set(t.code, threadToEntry(t));
   return codeGridToChart(grid, (code) => baseEntryByCode.get(code) ?? brandEntryByCode.get(code));
+}
+
+/** Rewrites, in place, every code in `grid` that `known` does not accept:
+ *  to the nearest thread in `brandPalette` by colour, or, with no brand
+ *  palette, to the thread of that code in whichever brand has it. Codes no
+ *  brand has are left for the caller to report. */
+export function resolveForeignCodes(
+  grid: string[][],
+  known: (code: string) => boolean,
+  brandPalette: ThreadColor[],
+): { swapped: Map<string, string>; added: ThreadColor[] } {
+  const swapped = new Map<string, string>();
+  const added: ThreadColor[] = [];
+  const lookup = (code: string): ThreadColor | undefined => {
+    for (const list of Object.values(THREAD_PALETTES)) {
+      const t = list.find((c) => c.code === code);
+      if (t) return t;
+    }
+    return undefined;
+  };
+  const decide = (code: string): string | null => {
+    const from = lookup(code);
+    if (!from) return null;
+    if (brandPalette.length === 0) { added.push(from); return code; }
+    const lab = hexToLab(from.hex);
+    let best = brandPalette[0], bestD = Infinity;
+    for (const t of brandPalette) {
+      const d = ciede2000(lab, hexToLab(t.hex));
+      if (d < bestD) { bestD = d; best = t; }
+    }
+    return best.code;
+  };
+  const memo = new Map<string, string | null>();
+  for (const row of grid) {
+    for (let x = 0; x < row.length; x++) {
+      const code = row[x];
+      if (known(code)) continue;
+      let to = memo.get(code);
+      if (to === undefined) { to = decide(code); memo.set(code, to); if (to && to !== code) swapped.set(code, to); }
+      if (to) row[x] = to;
+    }
+  }
+  return { swapped, added };
 }
