@@ -13161,6 +13161,884 @@ function trimToPicture(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteRgb, 
   return report;
 }
 
+// ../../supabase/functions/chart/window-regularise.ts
+function lab10(r, g, b) {
+  const f = (c) => {
+    c /= 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  };
+  const R = f(r), G = f(g), B = f(b);
+  const X = (R * 0.4124 + G * 0.3576 + B * 0.1805) / 0.95047, Y = R * 0.2126 + G * 0.7152 + B * 0.0722, Z = (R * 0.0193 + G * 0.1192 + B * 0.9505) / 1.08883;
+  const h2 = (t) => t > 8856e-6 ? Math.cbrt(t) : 7.787 * t + 16 / 116;
+  return [116 * h2(Y) - 16, 500 * (h2(X) - h2(Y)), 200 * (h2(Y) - h2(Z))];
+}
+function readBands(sigAt, len, stitch) {
+  if (len <= 0) return [];
+  const change = new Float32Array(len);
+  let prev = sigAt(0);
+  for (let p = 1; p < len; p++) {
+    const cur = sigAt(p);
+    let n = 0;
+    for (let k = 0; k < cur.length; k++) if (cur[k] !== prev[k]) n++;
+    change[p] = n / cur.length;
+    prev = cur;
+  }
+  const cutSet = /* @__PURE__ */ new Set();
+  for (let p = 1; p < len; p++) {
+    if (change[p] >= 0.2) {
+      cutSet.add(p);
+      continue;
+    }
+    for (const span of [2, 3]) {
+      if (p + span - 1 >= len) continue;
+      let sum = 0, at = p, top = -1;
+      for (let q = p; q < p + span; q++) {
+        sum += change[q];
+        if (change[q] > top) {
+          top = change[q];
+          at = q;
+        }
+      }
+      if (sum >= 0.1 + 0.1 * span && top >= 0.08) cutSet.add(at);
+    }
+  }
+  const sorted = [...cutSet].sort((a, b) => a - b);
+  const cuts = [0];
+  for (const p of sorted) {
+    const last = cuts[cuts.length - 1];
+    if (last > 0 && p - last <= 1) {
+      if (change[p] > change[last]) cuts[cuts.length - 1] = p;
+      continue;
+    }
+    cuts.push(p);
+  }
+  cuts.push(len);
+  let bands = [];
+  for (let i = 0; i + 1 < cuts.length; i++) if (cuts[i + 1] > cuts[i]) bands.push({ a: cuts[i], b: cuts[i + 1], line: false });
+  const sig = (bd) => {
+    const first = sigAt(bd.a);
+    const out = new Int16Array(first.length);
+    for (let k = 0; k < first.length; k++) {
+      const tally = /* @__PURE__ */ new Map();
+      for (let p = bd.a; p < bd.b; p++) {
+        const v = sigAt(p)[k];
+        tally.set(v, (tally.get(v) ?? 0) + 1);
+      }
+      let best = -1, bn = -1;
+      for (const [v, n] of tally) if (n > bn) {
+        bn = n;
+        best = v;
+      }
+      out[k] = best;
+    }
+    return out;
+  };
+  const same = (a, b) => {
+    let n = 0;
+    for (let k = 0; k < a.length; k++) if (a[k] === b[k]) n++;
+    return n / a.length;
+  };
+  const sliver = Math.max(1.5, stitch * 0.2);
+  const lineMax = stitch * 1.5;
+  for (let guard = 0; guard < 200; guard++) {
+    const sigs = bands.map(sig);
+    for (let i2 = 0; i2 < bands.length; i2++) {
+      const w2 = bands[i2].b - bands[i2].a;
+      bands[i2].line = i2 > 0 && i2 < bands.length - 1 && w2 < lineMax && w2 < 0.75 * Math.min(bands[i2 - 1].b - bands[i2 - 1].a, bands[i2 + 1].b - bands[i2 + 1].a) && same(sigs[i2 - 1], sigs[i2 + 1]) >= 0.85 && same(sigs[i2], sigs[i2 - 1]) < 0.75;
+    }
+    let worst = -1, ww = Infinity;
+    for (let i2 = 0; i2 < bands.length; i2++) {
+      const w2 = bands[i2].b - bands[i2].a;
+      if (!bands[i2].line && w2 < sliver && w2 < ww && bands.length > 1) {
+        ww = w2;
+        worst = i2;
+      }
+    }
+    if (worst < 0) break;
+    const i = worst;
+    const left = i > 0 ? same(sigs[i], sigs[i - 1]) : -1;
+    const right = i < bands.length - 1 ? same(sigs[i], sigs[i + 1]) : -1;
+    const into = right > left || right === left && i < bands.length - 1 && bands[i + 1].b - bands[i + 1].a > (i > 0 ? bands[i - 1].b - bands[i - 1].a : -1) ? i + 1 : i - 1;
+    const merged = { a: Math.min(bands[i].a, bands[into].a), b: Math.max(bands[i].b, bands[into].b), line: false };
+    bands = bands.filter((_, k) => k !== i && k !== into);
+    bands.splice(Math.min(i, into), 0, merged);
+  }
+  return bands;
+}
+function quantise(widths, line, cls, dropLines, optional) {
+  const nc = Math.max(...cls) + 1;
+  const n = new Array(nc).fill(0), w2 = new Array(nc).fill(0), isLine = new Array(nc).fill(false), opt = new Array(nc).fill(true);
+  for (let i = 0; i < widths.length; i++) {
+    n[cls[i]]++;
+    w2[cls[i]] += widths[i];
+    if (line[i]) isLine[cls[i]] = true;
+    if (!optional[i]) opt[cls[i]] = false;
+  }
+  for (let c = 0; c < nc; c++) w2[c] /= n[c];
+  const total = widths.reduce((s, x) => s + x, 0);
+  const options = [];
+  for (let c = 0; c < nc; c++) {
+    if (isLine[c]) {
+      options.push(dropLines ? [0] : [1]);
+      continue;
+    }
+    const lo = Math.max(1, Math.floor(w2[c]) - 1), hi = Math.max(1, Math.ceil(w2[c]) + 1);
+    const o = opt[c] ? [0] : [];
+    for (let k = lo; k <= hi; k++) o.push(k);
+    options.push(o);
+  }
+  const KEEP = 8;
+  const top = [];
+  const pick = new Array(nc).fill(0);
+  const bound = () => top.length < KEEP ? Infinity : top[top.length - 1].cost;
+  const walk = (c, cost, sum) => {
+    if (cost >= bound()) return;
+    if (c === nc) {
+      const t = cost + 1.5 * (sum - total) ** 2;
+      if (t < bound()) {
+        top.push({ pick: pick.slice(), cost: t });
+        top.sort((a, b) => a.cost - b.cost);
+        if (top.length > KEEP) top.pop();
+      }
+      return;
+    }
+    for (const k of options[c]) {
+      pick[c] = k;
+      const e = isLine[c] ? 0 : n[c] * (k - w2[c]) ** 2;
+      walk(c + 1, cost + e, sum + n[c] * k);
+    }
+  };
+  walk(0, 0, 0);
+  return top.map((t) => ({ k: widths.map((_, i) => t.pick[cls[i]]), cost: t.cost }));
+}
+function regulariseWindows(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteRgb, usage, keep) {
+  const report = { found: 0, kinds: [], stitches: 0 };
+  const P = srcW * srcH;
+  const sx = srcW / rw, sy = srcH / rh, stitch = Math.min(sx, sy);
+  if (stitch < 3) return report;
+  const rgb4 = unblendSoftEdges(src instanceof Uint8Array ? src : Uint8Array.from(src), srcW, srcH);
+  const threads = paletteRgb.map((c, i) => c ? i : -1).filter((i) => i >= 0);
+  if (!threads.length) return report;
+  const labs = paletteRgb.map((c) => c ? lab10(c[0], c[1], c[2]) : null);
+  const cache = /* @__PURE__ */ new Map();
+  const label = new Int16Array(P);
+  for (let p = 0; p < P; p++) {
+    const r = rgb4[p * 3], g = rgb4[p * 3 + 1], b = rgb4[p * 3 + 2];
+    const key = r >> 2 << 12 | g >> 2 << 6 | b >> 2;
+    let t = cache.get(key);
+    if (t === void 0) {
+      const l = lab10(r, g, b);
+      let best = -1, bd = Infinity;
+      for (const i of threads) {
+        const m = labs[i];
+        const d = (l[0] - m[0]) ** 2 + (l[1] - m[1]) ** 2 + (l[2] - m[2]) ** 2;
+        if (d < bd) {
+          bd = d;
+          best = i;
+        }
+      }
+      t = best;
+      cache.set(key, t);
+    }
+    label[p] = t;
+  }
+  const fam = new Int16Array(paletteRgb.length).fill(-1);
+  {
+    const seen = /* @__PURE__ */ new Map();
+    for (let p = 0; p < P; p++) seen.set(label[p], (seen.get(label[p]) ?? 0) + 1);
+    const byUse = [...seen.entries()].sort((a, b) => b[1] - a[1]).map(([k]) => k);
+    const seeds = [];
+    for (const k of byUse) {
+      const a = labs[k];
+      let joined = -1;
+      for (let f = 0; f < seeds.length; f++) {
+        const b = labs[seeds[f]];
+        if ((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2 < 13 * 13) {
+          joined = f;
+          break;
+        }
+      }
+      if (joined < 0) {
+        joined = seeds.length;
+        seeds.push(k);
+      }
+      fam[k] = joined;
+    }
+  }
+  const flabel = new Int16Array(P);
+  for (let p = 0; p < P; p++) flabel[p] = fam[label[p]];
+  const comp = new Int32Array(P).fill(-1);
+  const cx0 = [], cy0 = [], cx1 = [], cy1 = [], carea = [], clab = [];
+  {
+    const stack = new Int32Array(P);
+    for (let s = 0; s < P; s++) {
+      if (comp[s] >= 0) continue;
+      const id = carea.length, L = flabel[s];
+      let top = 0, area = 0, minx = srcW, miny = srcH, maxx = -1, maxy = -1;
+      stack[top++] = s;
+      comp[s] = id;
+      while (top) {
+        const p = stack[--top];
+        area++;
+        const x = p % srcW, y = p / srcW | 0;
+        if (x < minx) minx = x;
+        if (x > maxx) maxx = x;
+        if (y < miny) miny = y;
+        if (y > maxy) maxy = y;
+        if (x > 0 && comp[p - 1] < 0 && flabel[p - 1] === L) {
+          comp[p - 1] = id;
+          stack[top++] = p - 1;
+        }
+        if (x < srcW - 1 && comp[p + 1] < 0 && flabel[p + 1] === L) {
+          comp[p + 1] = id;
+          stack[top++] = p + 1;
+        }
+        if (y > 0 && comp[p - srcW] < 0 && flabel[p - srcW] === L) {
+          comp[p - srcW] = id;
+          stack[top++] = p - srcW;
+        }
+        if (y < srcH - 1 && comp[p + srcW] < 0 && flabel[p + srcW] === L) {
+          comp[p + srcW] = id;
+          stack[top++] = p + srcW;
+        }
+      }
+      cx0.push(minx);
+      cy0.push(miny);
+      cx1.push(maxx);
+      cy1.push(maxy);
+      carea.push(area);
+      clab.push(L);
+    }
+  }
+  const minSide = Math.max(4, stitch * 0.4);
+  const panes = [];
+  for (let c = 0; c < carea.length; c++) {
+    const w2 = cx1[c] - cx0[c] + 1, h2 = cy1[c] - cy0[c] + 1;
+    if (w2 < minSide || h2 < minSide) continue;
+    if (w2 > srcW * 0.4 || h2 > srcH * 0.4) continue;
+    if (cx0[c] === 0 || cy0[c] === 0 || cx1[c] === srcW - 1 || cy1[c] === srcH - 1) continue;
+    if (carea[c] / (w2 * h2) < 0.85) continue;
+    panes.push(c);
+  }
+  const strip = (x0, y0, x1, y1, map = label) => {
+    const tally = /* @__PURE__ */ new Map();
+    let n = 0;
+    for (let y = Math.max(0, y0); y <= Math.min(srcH - 1, y1); y++) {
+      for (let x = Math.max(0, x0); x <= Math.min(srcW - 1, x1); x++) {
+        const v = map[y * srcW + x];
+        tally.set(v, (tally.get(v) ?? 0) + 1);
+        n++;
+      }
+    }
+    let best = -1, bn = 0;
+    for (const [v, k] of tally) if (k > bn) {
+      bn = k;
+      best = v;
+    }
+    return [best, n ? bn / n : 0];
+  };
+  const parent = panes.map((_, i) => i);
+  const find = (i) => {
+    while (parent[i] !== i) {
+      parent[i] = parent[parent[i]];
+      i = parent[i];
+    }
+    return i;
+  };
+  for (let i = 0; i < panes.length; i++) {
+    for (let j = i + 1; j < panes.length; j++) {
+      const a = panes[i], b = panes[j];
+      if (clab[a] !== clab[b]) continue;
+      const wa = cx1[a] - cx0[a] + 1, wb = cx1[b] - cx0[b] + 1, ha = cy1[a] - cy0[a] + 1, hb = cy1[b] - cy0[b] + 1;
+      const tolH = Math.max(2, 0.12 * Math.min(ha, hb));
+      if (Math.abs(cy0[a] - cy0[b]) <= tolH && Math.abs(cy1[a] - cy1[b]) <= tolH && Math.min(wa, wb) / Math.max(wa, wb) >= 0.6) {
+        const [l, r] = cx0[a] < cx0[b] ? [a, b] : [b, a];
+        const gap = cx0[r] - cx1[l] - 1;
+        if (gap >= 1 && gap <= 0.5 * Math.min(wa, wb)) {
+          const [gl, share] = strip(cx1[l] + 1, Math.max(cy0[a], cy0[b]), cx0[r] - 1, Math.min(cy1[a], cy1[b]), flabel);
+          if (share >= 0.75 && gl !== clab[a]) parent[find(i)] = find(j);
+        }
+      }
+      const tolW = Math.max(2, 0.12 * Math.min(wa, wb));
+      if (Math.abs(cx0[a] - cx0[b]) <= tolW && Math.abs(cx1[a] - cx1[b]) <= tolW && Math.min(ha, hb) / Math.max(ha, hb) >= 0.6) {
+        const [t, u] = cy0[a] < cy0[b] ? [a, b] : [b, a];
+        const gap = cy0[u] - cy1[t] - 1;
+        if (gap >= 1 && gap <= 0.5 * Math.min(ha, hb)) {
+          const [gl, share] = strip(Math.max(cx0[a], cx0[b]), cy1[t] + 1, Math.min(cx1[a], cx1[b]), cy0[u] - 1, flabel);
+          if (share >= 0.75 && gl !== clab[a]) parent[find(i)] = find(j);
+        }
+      }
+    }
+  }
+  const clusters = /* @__PURE__ */ new Map();
+  for (let i = 0; i < panes.length; i++) {
+    const r = find(i);
+    if (!clusters.has(r)) clusters.set(r, []);
+    clusters.get(r).push(panes[i]);
+  }
+  const glasses = [];
+  const spread = (vals, tol) => {
+    const s = [...vals].sort((a, b) => a - b);
+    let n = 1;
+    for (let i = 1; i < s.length; i++) if (s[i] - s[i - 1] > tol) n++;
+    return n;
+  };
+  for (const members of clusters.values()) {
+    const tol = Math.max(2, stitch * 0.2);
+    const nc = spread(members.map((c) => cx0[c]), tol);
+    const nr = spread(members.map((c) => cy0[c]), tol);
+    if (nc * nr !== members.length) continue;
+    if (spread(members.map((c) => cx1[c]), tol) !== nc || spread(members.map((c) => cy1[c]), tol) !== nr) continue;
+    glasses.push({
+      x0: Math.min(...members.map((c) => cx0[c])),
+      y0: Math.min(...members.map((c) => cy0[c])),
+      x1: Math.max(...members.map((c) => cx1[c])),
+      y1: Math.max(...members.map((c) => cy1[c])),
+      label: clab[members[0]],
+      nv: nc - 1,
+      nh: nr - 1,
+      panes: members.length
+    });
+  }
+  if (!glasses.length) return report;
+  const inside = (a, b) => a !== b && a.x0 >= b.x0 && a.x1 <= b.x1 && a.y0 >= b.y0 && a.y1 <= b.y1;
+  const glassList = glasses.filter((g) => !glasses.some((o) => inside(g, o)));
+  const order = glassList.map((_, i) => i).sort((a, b) => {
+    const A = glassList[a], B = glassList[b];
+    return (B.x1 - B.x0) * (B.y1 - B.y0) - (A.x1 - A.x0) * (A.y1 - A.y0);
+  });
+  const kinds = [];
+  for (const i of order) {
+    const g = glassList[i], gw = g.x1 - g.x0 + 1, gh = g.y1 - g.y0 + 1;
+    let placed = false;
+    for (const k of kinds) {
+      const r = glassList[k[0]], w0 = r.x1 - r.x0 + 1, h0 = r.y1 - r.y0 + 1;
+      if (r.nv !== g.nv || r.nh !== g.nh || r.label !== g.label) continue;
+      if (Math.abs(gw - w0) > Math.max(0.6 * sx, 0.1 * w0) || Math.abs(gh - h0) > Math.max(0.6 * sy, 0.1 * h0)) continue;
+      k.push(i);
+      placed = true;
+      break;
+    }
+    if (!placed) kinds.push([i]);
+  }
+  const median3 = (v) => {
+    const s = [...v].sort((a, b) => a - b);
+    return s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2;
+  };
+  const plans = [];
+  const labelsUsed = [];
+  const idOf = /* @__PURE__ */ new Map();
+  for (const members of kinds) {
+    const g0 = glassList[members[0]];
+    const bars = g0.nv + g0.nh > 0;
+    if (!bars && members.length < 2) continue;
+    const gwM = Math.round(median3(members.map((i) => glassList[i].x1 - glassList[i].x0 + 1)));
+    const ghM = Math.round(median3(members.map((i) => glassList[i].y1 - glassList[i].y0 + 1)));
+    const ext = Math.max(Math.round(2 * stitch), Math.round(0.6 * Math.min(gwM, ghM)));
+    const FW = gwM + 2 * ext, FH = ghM + 2 * ext;
+    const mapX = (g, u) => {
+      const iw = g.x1 - g.x0 + 1;
+      if (u < ext) return g.x0 - (ext - u);
+      if (u >= ext + gwM) return g.x1 + 1 + (u - ext - gwM);
+      return Math.min(g.x1, Math.max(g.x0, Math.round(g.x0 + (u - ext + 0.5) * (iw / gwM) - 0.5)));
+    };
+    const mapY = (g, v) => {
+      const ih = g.y1 - g.y0 + 1;
+      if (v < ext) return g.y0 - (ext - v);
+      if (v >= ext + ghM) return g.y1 + 1 + (v - ext - ghM);
+      return Math.min(g.y1, Math.max(g.y0, Math.round(g.y0 + (v - ext + 0.5) * (ih / ghM) - 0.5)));
+    };
+    const votesFor = (mirror) => {
+      const tallies = [];
+      for (let q = 0; q < FW * FH; q++) tallies.push(/* @__PURE__ */ new Map());
+      for (const i of members) {
+        const g = glassList[i];
+        for (let v = 0; v < FH; v++) {
+          const y = mapY(g, v);
+          if (y < 0 || y >= srcH) continue;
+          for (let u = 0; u < FW; u++) {
+            const x = mapX(g, u);
+            if (x < 0 || x >= srcW) continue;
+            const L = label[y * srcW + x];
+            const t1 = tallies[v * FW + u];
+            t1.set(L, (t1.get(L) ?? 0) + 1);
+            if (mirror) {
+              const t2 = tallies[v * FW + (FW - 1 - u)];
+              t2.set(L, (t2.get(L) ?? 0) + 1);
+            }
+          }
+        }
+      }
+      const avg2 = new Int16Array(FW * FH).fill(-1);
+      for (let q = 0; q < FW * FH; q++) {
+        let best = -1, bn = 0;
+        for (const [k, n] of tallies[q]) if (n > bn) {
+          bn = n;
+          best = k;
+        }
+        avg2[q] = best;
+      }
+      return avg2;
+    };
+    let avg = votesFor(false);
+    let wall = -1;
+    {
+      const tally = /* @__PURE__ */ new Map();
+      const ring = Math.max(2, Math.round(stitch * 0.2));
+      for (let v = 0; v < FH; v++) for (let u = 0; u < FW; u++) {
+        if (u >= ring && v >= ring && u < FW - ring && v < FH - ring) continue;
+        const L = avg[v * FW + u];
+        if (L >= 0) tally.set(L, (tally.get(L) ?? 0) + 1);
+      }
+      let wn = 0;
+      for (const [k, n] of tally) if (n > wn) {
+        wn = n;
+        wall = k;
+      }
+    }
+    if (wall < 0) continue;
+    const sideOut = (side) => {
+      const run = Math.max(2, Math.round(stitch * 0.4));
+      const isWall = (d) => {
+        let n = 0, w2 = 0;
+        if (side === "l" || side === "r") {
+          const u = side === "l" ? ext - d : ext + gwM - 1 + d;
+          if (u < 0 || u >= FW) return true;
+          const inset = Math.round(ghM * 0.15);
+          for (let v = ext + inset; v < ext + ghM - inset; v++) {
+            n++;
+            if (avg[v * FW + u] === wall) w2++;
+          }
+        } else {
+          const v = side === "t" ? ext - d : ext + ghM - 1 + d;
+          if (v < 0 || v >= FH) return true;
+          const inset = Math.round(gwM * 0.15);
+          for (let u = ext + inset; u < ext + gwM - inset; u++) {
+            n++;
+            if (avg[v * FW + u] === wall) w2++;
+          }
+        }
+        return n > 0 && w2 / n >= 0.6;
+      };
+      for (let d = 1; d <= ext; d++) {
+        let all = true;
+        for (let e = d; e < d + run && e <= ext; e++) if (!isWall(e)) {
+          all = false;
+          break;
+        }
+        if (all) return d - 1;
+      }
+      return -1;
+    };
+    const out = { l: sideOut("l"), r: sideOut("r"), t: sideOut("t"), b: sideOut("b") };
+    if (out.l < 0 || out.r < 0 || out.t < 0 || out.b < 0) continue;
+    const ringed = out.l > 0 && out.r > 0 && out.t > 0 && out.b > 0;
+    if (!bars && !(ringed && members.length >= 2)) continue;
+    if (bars && !ringed && members.length < 2) continue;
+    {
+      let agree = 0, n = 0;
+      for (let v = ext - out.t; v < ext + ghM + out.b; v++) {
+        for (let u = ext - out.l; u < ext + gwM + out.r; u++) {
+          n++;
+          if (avg[v * FW + u] === avg[v * FW + (FW - 1 - u)]) agree++;
+        }
+      }
+      if (n && agree / n >= 0.9) avg = votesFor(true);
+    }
+    for (const L of avg) if (L >= 0 && !idOf.has(L)) {
+      idOf.set(L, labelsUsed.length);
+      labelsUsed.push(L);
+    }
+    const Bw = gwM + out.l + out.r, Bh = ghM + out.t + out.b;
+    const bx = ext - out.l, by = ext - out.t;
+    const mx = Math.min(bx, Math.round(sx)), my = Math.min(by, Math.round(sy));
+    const famAt = (q) => avg[q] >= 0 ? fam[avg[q]] : -1;
+    const colSig = (u) => {
+      const s = new Int16Array(Bh);
+      for (let v = 0; v < Bh; v++) s[v] = famAt((v + by) * FW + u + bx);
+      return s;
+    };
+    const rowSig = (v) => {
+      const s = new Int16Array(Bw);
+      for (let u = 0; u < Bw; u++) s[u] = famAt((v + by) * FW + u + bx);
+      return s;
+    };
+    const xb0 = readBands(colSig, Bw, sx);
+    const yb0 = readBands(rowSig, Bh, sy);
+    if (xb0.length < 1 || yb0.length < 1) continue;
+    const partners = (bands, glassMid) => bands.map((bd, i) => {
+      const w2 = bd.b - bd.a, m = 2 * glassMid - (bd.a + bd.b) / 2;
+      if (Math.abs(m - (bd.a + bd.b) / 2) <= Math.max(2, w2 * 0.25)) return i;
+      for (let j = 0; j < bands.length; j++) {
+        if (j === i) continue;
+        const o = bands[j];
+        if (o.line !== bd.line || m < o.a - 1 || m > o.b + 1) continue;
+        const ow = o.b - o.a;
+        if (Math.min(w2, ow) / Math.max(w2, ow) >= 0.6 || Math.abs(w2 - ow) <= 2) return j;
+      }
+      return -1;
+    });
+    const classes = (bands, at, pair) => {
+      const sigs = bands.map((bd) => at(Math.floor((bd.a + bd.b - 1) / 2)));
+      const n = bands.length;
+      const par = bands.map((_, i) => i);
+      const root = (i) => {
+        while (par[i] !== i) i = par[i] = par[par[i]];
+        return i;
+      };
+      const width = (i) => bands[i].b - bands[i].a;
+      const alikeWidth = (i, j) => Math.min(width(i), width(j)) / Math.max(width(i), width(j)) >= 0.7 || Math.abs(width(i) - width(j)) <= 2;
+      for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+        if (bands[i].line !== bands[j].line || pair[i] < 0 !== pair[j] < 0) continue;
+        let s = 0;
+        for (let k = 0; k < sigs[i].length; k++) if (sigs[i][k] === sigs[j][k]) s++;
+        if (s / sigs[i].length >= 0.85 && alikeWidth(i, j)) par[root(j)] = root(i);
+      }
+      for (let i = 0; i < n; i++) if (pair[i] >= 0 && pair[pair[i]] === i) par[root(pair[i])] = root(i);
+      const ids = /* @__PURE__ */ new Map();
+      return bands.map((_, i) => {
+        const r = root(i);
+        if (!ids.has(r)) ids.set(r, ids.size);
+        return ids.get(r);
+      });
+    };
+    const barSets = (bands) => {
+      const lines = bands.map((bd, i) => bd.line ? i : -1).filter((i) => i >= 0);
+      const merge = (keep2) => {
+        const out2 = [];
+        for (let i = 0; i < bands.length; i++) {
+          const bd = bands[i];
+          if (bd.line && !keep2.has(i) && out2.length && i + 1 < bands.length) {
+            const prev = out2.pop();
+            const next = bands[++i];
+            out2.push({ a: prev.a, b: next.b, line: false });
+          } else out2.push({ ...bd });
+        }
+        return out2;
+      };
+      const sets = [{ bands, removed: 0, none: false }];
+      if (lines.length >= 3 && lines.length % 2 === 1) {
+        sets.push({ bands: merge(/* @__PURE__ */ new Set([lines[(lines.length - 1) / 2]])), removed: lines.length - 1, none: false });
+      }
+      if (lines.length) sets.push({ bands: merge(/* @__PURE__ */ new Set()), removed: lines.length, none: true });
+      return sets;
+    };
+    const solve = (bands0, at, px, glassMid) => {
+      const all = [];
+      for (const set of barSets(bands0)) {
+        const bands = set.bands;
+        const widths = bands.map((bd) => (bd.b - bd.a) / px);
+        const line = bands.map((bd) => bd.line);
+        const pair = partners(bands, glassMid);
+        const cls = classes(bands, at, pair);
+        const optional = bands.map((bd, i) => !bd.line && pair[i] < 0 && widths[i] < 0.5);
+        const penalty = set.none ? 6 * set.removed : 1 * set.removed;
+        for (const o of quantise(widths, line, cls, false, optional)) all.push({ bands, k: o.k, cost: o.cost + penalty });
+      }
+      return all.sort((a, b) => a.cost - b.cost).slice(0, 12);
+    };
+    const xo = solve(xb0, colSig, sx, out.l + gwM / 2), yo = solve(yb0, rowSig, sy, out.t + ghM / 2);
+    const domFam = (bd, across) => {
+      const tally = /* @__PURE__ */ new Map();
+      for (let p = bd.a; p < bd.b; p++) {
+        const sig = across ? colSig(p) : rowSig(p);
+        for (const f of sig) tally.set(f, (tally.get(f) ?? 0) + 1);
+      }
+      let best = -1, bn = 0;
+      for (const [k, n] of tally) if (n > bn) {
+        bn = n;
+        best = k;
+      }
+      return best;
+    };
+    const ringPairsFor = (xb2, yb2) => {
+      const pairs = [];
+      const outerX = (i) => xb2[i].b <= out.l + 1 || xb2[i].a >= out.l + gwM - 1;
+      const outerY = (j) => yb2[j].b <= out.t + 1 || yb2[j].a >= out.t + ghM - 1;
+      for (const [xi, yj] of [[0, 0], [1, 1], [2, 2], [xb2.length - 1, 0], [xb2.length - 2, 1], [xb2.length - 3, 2], [0, yb2.length - 1], [1, yb2.length - 2], [2, yb2.length - 3]]) {
+        if (xi < 0 || yj < 0 || xi >= xb2.length || yj >= yb2.length || !outerX(xi) || !outerY(yj)) continue;
+        const wx = (xb2[xi].b - xb2[xi].a) / sx, wy = (yb2[yj].b - yb2[yj].a) / sy;
+        if (Math.min(wx, wy) / Math.max(wx, wy) < 0.65) continue;
+        if (domFam(xb2[xi], true) === domFam(yb2[yj], false)) pairs.push([xi, yj]);
+      }
+      return pairs;
+    };
+    const glassOf = (bands, k, start, len) => {
+      let all = 0, pane = 0;
+      bands.forEach((bd, i) => {
+        if (bd.a >= start - 1 && bd.b <= start + len + 1) {
+          all += k[i];
+          if (!bd.line) pane += k[i];
+        }
+      });
+      return [all, pane];
+    };
+    let kx = null, ky = null;
+    let xb = xb0, yb = yb0;
+    {
+      let bestCost = Infinity;
+      for (const a of xo) for (const b of yo) {
+        let c = a.cost + b.cost;
+        for (const [xi, yj] of ringPairsFor(a.bands, b.bands)) c += 2 * Math.abs(a.k[xi] - b.k[yj]);
+        const [gxAll, gxPane] = glassOf(a.bands, a.k, out.l, gwM);
+        const [gyAll, gyPane] = glassOf(b.bands, b.k, out.t, ghM);
+        const share = gxAll && gyAll ? gxPane * gyPane / (gxAll * gyAll) : 1;
+        c += 30 * Math.max(0, 0.45 - share);
+        if (c < bestCost) {
+          bestCost = c;
+          kx = a.k;
+          ky = b.k;
+          xb = a.bands;
+          yb = b.bands;
+        }
+      }
+    }
+    if (!kx || !ky) continue;
+    const tw0 = kx.reduce((s, k) => s + k, 0), th0 = ky.reduce((s, k) => s + k, 0);
+    if (tw0 < 3 || th0 < 3) continue;
+    const xs = [[bx - mx, bx]], ys = [[by - my, by]];
+    xb.forEach((bd, i) => {
+      for (let k = 0; k < kx[i]; k++) xs.push([bd.a + bx, bd.b + bx]);
+    });
+    yb.forEach((bd, i) => {
+      for (let k = 0; k < ky[i]; k++) ys.push([bd.a + by, bd.b + by]);
+    });
+    xs.push([bx + Bw, Math.min(FW, bx + Bw + mx)]);
+    ys.push([by + Bh, Math.min(FH, by + Bh + my)]);
+    const tw = xs.length, th = ys.length;
+    const tpl = new Int16Array(tw * th).fill(-1);
+    for (let j = 0; j < th; j++) for (let i = 0; i < tw; i++) {
+      const tally = /* @__PURE__ */ new Map();
+      for (let v = ys[j][0]; v < ys[j][1]; v++) for (let u = xs[i][0]; u < xs[i][1]; u++) {
+        const L = avg[v * FW + u];
+        if (L >= 0) tally.set(L, (tally.get(L) ?? 0) + 1);
+      }
+      let best = -1, bn = 0;
+      for (const [k, n] of tally) if (n > bn) {
+        bn = n;
+        best = k;
+      }
+      tpl[j * tw + i] = best;
+    }
+    const colours = /* @__PURE__ */ new Set();
+    for (let j = 1; j < th - 1; j++) for (let i = 1; i < tw - 1; i++) if (tpl[j * tw + i] >= 0) colours.add(tpl[j * tw + i]);
+    let gx = 0, gy = 0;
+    xb.forEach((bd, i) => {
+      if (bd.a >= out.l - 1 && bd.b <= out.l + gwM + 1) gx += kx[i];
+    });
+    yb.forEach((bd, i) => {
+      if (bd.a >= out.t - 1 && bd.b <= out.t + ghM + 1) gy += ky[i];
+    });
+    plans.push({ members, tpl, tw, th, wall, colours, shift: [(out.r - out.l) / 2 / sx, (out.b - out.t) / 2 / sy], avg, FW, ext, gw: gwM, gh: ghM, out });
+    report.kinds.push({ windows: members.length, size: [tw - 2, th - 2], glass: [gx, gy], bars: [xb.filter((bd) => bd.line).length, yb.filter((bd) => bd.line).length] });
+  }
+  if (!plans.length) return report;
+  {
+    const boxes = () => plans.flatMap((pl) => pl.members.map((i) => {
+      const g = glassList[i];
+      return { x0: g.x0 - pl.out.l, y0: g.y0 - pl.out.t, x1: g.x1 + pl.out.r, y1: g.y1 + pl.out.b };
+    }));
+    const overlaps2 = (a, b) => a.x0 <= b.x1 && b.x0 <= a.x1 && a.y0 <= b.y1 && b.y0 <= a.y1;
+    for (const pl of plans) {
+      const { avg, FW, ext, gw, gh, out } = pl;
+      if (!(out.l > 0 && out.r > 0 && out.t > 0 && out.b > 0)) continue;
+      const pts = [];
+      const step = Math.max(1, Math.round(stitch / 6));
+      const rim = Math.max(2, Math.round(stitch * 0.5));
+      for (let v = ext - out.t - rim; v < ext + gh + out.b + rim; v += step) {
+        for (let u = ext - out.l - rim; u < ext + gw + out.r + rim; u += step) {
+          const inBox = v >= ext - out.t && v < ext + gh + out.b && u >= ext - out.l && u < ext + gw + out.r;
+          if (!inBox) {
+            pts.push(u - ext, v - ext, fam[pl.wall]);
+            continue;
+          }
+          const L = v >= 0 && u >= 0 && v < avg.length / FW && u < FW ? avg[v * FW + u] : -1;
+          if (L >= 0) pts.push(u - ext, v - ext, fam[L]);
+        }
+      }
+      if (pts.length < 30) continue;
+      const score = (gx0, gy0) => {
+        let n = 0, a = 0;
+        for (let k = 0; k < pts.length; k += 3) {
+          const x = gx0 + pts[k], y = gy0 + pts[k + 1];
+          n++;
+          if (x >= 0 && y >= 0 && x < srcW && y < srcH && flabel[y * srcW + x] === pts[k + 2]) a++;
+        }
+        return n ? a / n : 0;
+      };
+      const own = pl.members.map((i) => score(glassList[i].x0, glassList[i].y0)).sort((a, b) => a - b);
+      const bar = Math.max(0.75, Math.min(0.85, own[0] - 0.05));
+      const rows = [...new Set(pl.members.map((i) => glassList[i].y0))];
+      const colsX = [...new Set(plans.flatMap((p2) => p2.members.map((i) => Math.round((glassList[i].x0 + glassList[i].x1) / 2 - gw / 2))))];
+      const found = [];
+      const scan = (fixedY, fixedX) => {
+        const coarse = Math.max(1, Math.round(stitch / 8));
+        const lim = fixedY !== null ? srcW - gw : srcH - gh;
+        let prevBest = null;
+        for (let t = 0; t <= lim; t += coarse) {
+          const x = fixedY !== null ? t : fixedX, y = fixedY !== null ? fixedY : t;
+          const s0 = score(x, y);
+          if (s0 < bar - 0.1) continue;
+          let best = { x, y, s: s0 };
+          for (let dy = -2; dy <= 2; dy++) for (let dx = -coarse; dx <= coarse; dx++) {
+            const s1 = score(x + dx, y + dy);
+            if (s1 > best.s) best = { x: x + dx, y: y + dy, s: s1 };
+          }
+          if (best.s < bar) continue;
+          if (prevBest && Math.abs(prevBest.x - best.x) < gw / 2 && Math.abs(prevBest.y - best.y) < gh / 2) {
+            if (best.s > prevBest.s) {
+              prevBest.x = best.x;
+              prevBest.y = best.y;
+              prevBest.s = best.s;
+            }
+            continue;
+          }
+          prevBest = best;
+          found.push(best);
+        }
+      };
+      for (const y of rows) scan(y, null);
+      for (const x of colsX) scan(null, x);
+      found.sort((a, b) => b.s - a.s);
+      for (const f of found) {
+        const box = { x0: f.x - out.l, y0: f.y - out.t, x1: f.x + gw - 1 + out.r, y1: f.y + gh - 1 + out.b };
+        if (box.x0 < 0 || box.y0 < 0 || box.x1 >= srcW || box.y1 >= srcH) continue;
+        if (boxes().some((b) => overlaps2(b, box))) continue;
+        const g0 = glassList[pl.members[0]];
+        glassList.push({ x0: f.x, y0: f.y, x1: f.x + gw - 1, y1: f.y + gh - 1, label: g0.label, nv: g0.nv, nh: g0.nh, panes: g0.panes });
+        pl.members.push(glassList.length - 1);
+        report.kinds[plans.indexOf(pl)].windows++;
+      }
+    }
+  }
+  const spots = [];
+  plans.forEach((pl, pi) => {
+    for (const i of pl.members) {
+      const g = glassList[i];
+      const gcx = (g.x0 + g.x1 + 1) / 2, gcy = (g.y0 + g.y1 + 1) / 2;
+      spots.push({ plan: pi, win: i, cx: ox + gcx / sx + pl.shift[0], cy: oy + gcy / sy + pl.shift[1] });
+    }
+  });
+  const cluster1 = (vals, tol) => {
+    const idx = vals.map((_, i) => i).sort((a, b) => vals[a] - vals[b]);
+    const out = new Array(vals.length);
+    let start = 0;
+    for (let k = 1; k <= idx.length; k++) {
+      if (k === idx.length || vals[idx[k]] - vals[idx[k - 1]] > tol) {
+        const group = idx.slice(start, k);
+        const m = group.reduce((s, i) => s + vals[i], 0) / group.length;
+        for (const i of group) out[i] = m;
+        start = k;
+      }
+    }
+    return out;
+  };
+  plans.forEach((pl, pi) => {
+    const mine = spots.filter((s) => s.plan === pi);
+    const ys = cluster1(mine.map((s) => s.cy), Math.max(0.6, (pl.th - 2) * 0.3));
+    mine.forEach((s, k) => {
+      s.cy = ys[k];
+    });
+  });
+  {
+    const xs = cluster1(spots.map((s) => s.cx), 0.75);
+    spots.forEach((s, k) => {
+      s.cx = xs[k];
+    });
+  }
+  const cols = [...new Set(spots.map((s) => s.cx))].sort((a, b) => a - b);
+  let axis = null;
+  if (cols.length >= 2) {
+    let bestA = 0, bestScore = -1, bestErr = Infinity;
+    const cands = [];
+    for (let i = 0; i < cols.length; i++) for (let j = i; j < cols.length; j++) cands.push((cols[i] + cols[j]) / 2);
+    for (const a of cands) {
+      let score = 0, err2 = 0;
+      for (const c of cols) {
+        const m = 2 * a - c;
+        const d = Math.min(...cols.map((o) => Math.abs(o - m)));
+        if (d <= 0.75) {
+          score++;
+          err2 += d;
+        }
+      }
+      if (score > bestScore || score === bestScore && err2 < bestErr) {
+        bestScore = score;
+        bestErr = err2;
+        bestA = a;
+      }
+    }
+    if (bestScore === cols.length) axis = Math.round(bestA * 2) / 2;
+  }
+  const placeX = /* @__PURE__ */ new Map();
+  if (axis !== null) {
+    const a = axis;
+    for (const c of cols) {
+      if (placeX.has(c)) continue;
+      const partner = cols.reduce((p, o) => Math.abs(o - (2 * a - c)) < Math.abs(p - (2 * a - c)) ? o : p, cols[0]);
+      const d = (a - Math.min(c, partner) + (Math.max(c, partner) - a)) / 2;
+      placeX.set(Math.min(c, partner), a - d);
+      placeX.set(Math.max(c, partner), a + d);
+    }
+  }
+  const farFrom = (c, pl) => {
+    const a = labs[c];
+    if (!a) return false;
+    for (const k of [...pl.colours, pl.wall]) {
+      const b = labs[k];
+      if (b && (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2 < 25 * 25) return false;
+    }
+    return true;
+  };
+  let stitches = 0;
+  for (const s of spots) {
+    const pl = plans[s.plan];
+    const bw = pl.tw - 2, bh = pl.th - 2;
+    let left;
+    const cxs = placeX.has(s.cx) ? placeX.get(s.cx) : s.cx;
+    if (axis !== null && placeX.has(s.cx)) {
+      if (cxs <= axis) left = Math.round(cxs - bw / 2);
+      else left = Math.round(2 * axis - bw - Math.round(2 * axis - cxs - bw / 2));
+    } else left = Math.round(cxs - bw / 2);
+    const top = Math.round(s.cy - bh / 2);
+    for (let j = 0; j < pl.th; j++) for (let i = 0; i < pl.tw; i++) {
+      const gx = left - 1 + i, gy = top - 1 + j;
+      if (gx < 0 || gy < 0 || gx >= W || gy >= H) continue;
+      const cell = gy * W + gx;
+      if (keep && keep[cell]) continue;
+      const want = pl.tpl[j * pl.tw + i];
+      if (want < 0) continue;
+      const px0 = Math.floor((gx - ox) * sx), px1 = Math.ceil((gx - ox + 1) * sx) - 1;
+      const py0 = Math.floor((gy - oy) * sy), py1 = Math.ceil((gy - oy + 1) * sy) - 1;
+      const [own, ownShare] = strip(px0, py0, px1, py1);
+      const margin = i === 0 || j === 0 || i === pl.tw - 1 || j === pl.th - 1;
+      if (margin) {
+        if (want === pl.wall && pl.colours.has(grid[cell]) && grid[cell] !== pl.wall && own === pl.wall && ownShare >= 0.5) {
+          usage[String(grid[cell])] = Math.max(0, (usage[String(grid[cell])] ?? 0) - 1);
+          grid[cell] = pl.wall;
+          usage[String(pl.wall)] = (usage[String(pl.wall)] ?? 0) + 1;
+          stitches++;
+        } else if (want !== pl.wall && pl.colours.has(own) && grid[cell] !== want) {
+          usage[String(grid[cell])] = Math.max(0, (usage[String(grid[cell])] ?? 0) - 1);
+          grid[cell] = want;
+          usage[String(want)] = (usage[String(want)] ?? 0) + 1;
+          stitches++;
+        }
+        continue;
+      }
+      if (ownShare >= 0.5 && own >= 0 && farFrom(own, pl)) continue;
+      if (grid[cell] === want) continue;
+      usage[String(grid[cell])] = Math.max(0, (usage[String(grid[cell])] ?? 0) - 1);
+      grid[cell] = want;
+      usage[String(want)] = (usage[String(want)] ?? 0) + 1;
+      stitches++;
+    }
+    report.found++;
+  }
+  report.stitches = stitches;
+  return report;
+}
+
 // ../../supabase/functions/chart/cleanup-passes.ts
 function borderReachableBackground(grid, W, H, bgIds) {
   const mask = new Uint8Array(W * H);
@@ -13807,10 +14685,10 @@ function reserveNeutralTones(samples, alreadyUsed) {
   const bands = /* @__PURE__ */ new Map();
   for (let i = 0; i < samples.length; i++) {
     if (alreadyUsed.has(i)) continue;
-    const lab11 = rgbToLabLocal(samples[i][0], samples[i][1], samples[i][2]);
-    const chroma = Math.sqrt(lab11[1] * lab11[1] + lab11[2] * lab11[2]);
+    const lab12 = rgbToLabLocal(samples[i][0], samples[i][1], samples[i][2]);
+    const chroma = Math.sqrt(lab12[1] * lab12[1] + lab12[2] * lab12[2]);
     if (chroma > NEUTRAL_MAX_CHROMA) continue;
-    const band = Math.floor(lab11[0] / NEUTRAL_BAND_L);
+    const band = Math.floor(lab12[0] / NEUTRAL_BAND_L);
     let e = bands.get(band);
     if (!e) {
       e = { idx: [], r: 0, g: 0, b: 0 };
@@ -14398,7 +15276,7 @@ async function findEyePoints(imageDataUri) {
     clearTimeout(timer);
   }
 }
-function lab10(r, g, b) {
+function lab11(r, g, b) {
   const f = (v) => {
     v /= 255;
     return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
@@ -14416,11 +15294,11 @@ var EYE_STEP = 8;
 var GOOD_MATCH = 15;
 function placeEyes(points, src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy, palette, usage, excludeIds, addThread) {
   const pxPerCell = srcW / rw;
-  const L = (i) => lab10(src[i * 3], src[i * 3 + 1], src[i * 3 + 2])[0];
+  const L = (i) => lab11(src[i * 3], src[i * 3 + 1], src[i * 3 + 2])[0];
   const placed = [];
   const palLab = () => palette.map((p) => {
     const [r, g, b] = hexRgb(p.hex);
-    return lab10(r, g, b);
+    return lab11(r, g, b);
   });
   for (const p of points) {
     const px = Math.round(p.x * (srcW - 1)), py = Math.round(p.y * (srcH - 1));
@@ -14461,7 +15339,7 @@ function placeEyes(points, src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy, 
     }
     const ex = sx / core.length, ey = sy / core.length;
     const pupil = [cr / core.length, cg / core.length, cb / core.length];
-    const pupilLab = lab10(...pupil);
+    const pupilLab = lab11(...pupil);
     const gx = Math.floor(ex * rw / srcW) + ox, gy = Math.floor(ey * rh / srcH) + oy;
     if (gx < 0 || gy < 0 || gx >= gridW || gy >= gridH) continue;
     const cell = gy * gridW + gx;
@@ -16574,10 +17452,10 @@ function rgbToLab2(r, g, b) {
     const key = r << 16 | g << 8 | b;
     const hit = LAB_CACHE.get(key);
     if (hit) return [hit[0], hit[1], hit[2]];
-    const lab11 = rgbToLabExact(r, g, b);
+    const lab12 = rgbToLabExact(r, g, b);
     if (LAB_CACHE.size > 2e5) LAB_CACHE.clear();
-    LAB_CACHE.set(key, lab11);
-    return [lab11[0], lab11[1], lab11[2]];
+    LAB_CACHE.set(key, lab12);
+    return [lab12[0], lab12[1], lab12[2]];
   }
   return rgbToLabExact(r, g, b);
 }
@@ -16728,12 +17606,12 @@ function enforceColourCeiling(colours, ceiling) {
 }
 var labCache = /* @__PURE__ */ new WeakMap();
 function getLabs(colours) {
-  let lab11 = labCache.get(colours);
-  if (!lab11) {
-    lab11 = colours.map((c) => rgbToLab2(c[0], c[1], c[2]));
-    labCache.set(colours, lab11);
+  let lab12 = labCache.get(colours);
+  if (!lab12) {
+    lab12 = colours.map((c) => rgbToLab2(c[0], c[1], c[2]));
+    labCache.set(colours, lab12);
   }
-  return lab11;
+  return lab12;
 }
 function nearestRgbIndex(rgb4, colours) {
   const labs = getLabs(colours);
@@ -17808,10 +18686,10 @@ function areaAverageResize(src, rw, rh) {
           pxG[i] = pg;
           pxB[i] = pb;
           pxA[i] = pa;
-          const lab11 = rgbToLab2(pr, pg, pb);
-          pxL[i] = lab11[0];
-          pxLa[i] = lab11[1];
-          pxLb[i] = lab11[2];
+          const lab12 = rgbToLab2(pr, pg, pb);
+          pxL[i] = lab12[0];
+          pxLa[i] = lab12[1];
+          pxLb[i] = lab12[2];
           rSum += pr;
           gSum += pg;
           bSum += pb;
@@ -20008,6 +20886,15 @@ Deno.serve(async (req) => {
         console.log("details kept:", JSON.stringify(kept2));
         for (let i = 0; i < placed.length; i++) if (remapped[i] !== before[i]) placed[i] = 1;
         console.log("edges trimmed to the picture:", JSON.stringify(trimToPicture(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, prgb, ground, outUsage, placed)));
+      }
+    }
+    if (!geometric) {
+      try {
+        const wprgb = outPalette.map((p) => !p || p.id === "BG" || String(p.id).includes("NOT_STITCHABLE") ? null : hexToRgb2(p.hex));
+        const win = regulariseWindows(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, wprgb, outUsage);
+        if (win.found) console.log("windows:", JSON.stringify(win));
+      } catch (e) {
+        console.log("windows: skipped after an error:", String(e));
       }
     }
     {

@@ -24,6 +24,7 @@ import { closeOutlines } from "./outline-close.ts";
 import { fitSilhouettes } from "./silhouette-steps.ts";
 import { keepDetails } from "./detail-keep.ts";
 import { trimToPicture } from "./edge-trim.ts";
+import { regulariseWindows } from "./window-regularise.ts";
 import { holeFill, gapBridge } from "./cleanup-passes.ts";
 import { mergeNearDuplicatePaletteEntries, cullTinyEntries } from "./palette-merge.ts";
 import { ciede2000 } from "./chartability.ts";
@@ -2638,6 +2639,20 @@ Deno.serve(async (req) => {
         // leaving alone every stitch the detail step just placed.
         for (let i = 0; i < placed.length; i++) if (remapped[i] !== before[i]) placed[i] = 1;
         console.log("edges trimmed to the picture:", JSON.stringify(trimToPicture(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, prgb, ground, outUsage, placed)));
+      }
+    }
+
+    // Windows charted as windows: one stitch version per kind of window, the
+    // same at every window of that kind, with straight frames and bars that
+    // make equal panes (window-regularise.ts). Any picture but a geometric
+    // design: a Heritage house is shaded, and a photo of a house has windows.
+    if (!geometric) {
+      try {
+        const wprgb = outPalette.map((p) => (!p || p.id === "BG" || String(p.id).includes("NOT_STITCHABLE") ? null : hexToRgb(p.hex))) as ([number, number, number] | null)[];
+        const win = regulariseWindows(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, wprgb, outUsage);
+        if (win.found) console.log("windows:", JSON.stringify(win));
+      } catch (e) {
+        console.log("windows: skipped after an error:", String(e));
       }
     }
 
