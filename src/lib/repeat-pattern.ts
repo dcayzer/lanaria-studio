@@ -23,20 +23,26 @@ export function motifBudget(layout: PatternLayout, w: number): number {
   return Math.max(MIN_MOTIF, Math.min(MAX_MOTIF, s));
 }
 
-/** The stitch count a motif needs along its longer side (Delaney, 26 Dec
- *  2026, of a bluebell charted as blue scraps: details must survive). The
- *  thinnest part of the picture (a stem, a bell's cap) should come out about
- *  three quarters of a stitch wide or more, which the chart keeps as a line;
- *  so the motif is as small as that allows, never under MIN_MOTIF, and never
- *  so big that the canvas holds fewer than about two repeats each way (two
- *  diamonds across for the trellis). */
-export const LINE_STITCH = 0.75;
+/** The stitch count a motif is charted at along its longer side.
+ *  Details must survive (Delaney, 26 Dec 2026, of a bluebell charted as
+ *  blue scraps), and a motif sized only for its thinnest part came out a
+ *  blob (27 Dec 2026, a bluebell 26 stitches tall on an 8 inch canvas: the
+ *  bells, leaves and stem ran together). The happy medium:
+ *  - the thinnest part of the picture (a stem, a bell's cap) gets at least a
+ *    full stitch;
+ *  - the motif is never under three quarters of the largest size, so it is
+ *    never small for its canvas;
+ *  - the largest size leaves about two repeats each way (two diamonds
+ *    across for the trellis). */
+export const LINE_STITCH = 1;
+export const SMALLEST_SHARE = 0.75;
 export function motifSize(layout: PatternLayout, w: number, h: number, longPx: number, shortPx: number, thinPx: number): number {
   const want = Number.isFinite(thinPx) && thinPx > 0 ? Math.round(longPx / (thinPx / LINE_STITCH)) : MIN_MOTIF;
   const aspect = longPx > 0 ? Math.min(1, shortPx / longPx) : 1;
   const side = Math.min(w, h);
-  const cap = layout === "trellis" ? Math.floor((side / 2 - 10) / (1 + aspect)) : Math.floor(side / 2.6);
-  return Math.max(MIN_MOTIF, Math.min(want, Math.max(MIN_MOTIF, cap)));
+  const cap = Math.max(MIN_MOTIF, layout === "trellis" ? Math.floor((side / 2 - 10) / (1 + aspect)) : Math.floor(side / 2.6));
+  const floor = Math.max(MIN_MOTIF, Math.round(cap * SMALLEST_SHARE));
+  return Math.min(cap, Math.max(floor, want));
 }
 
 /** How wide the thinnest part of a picture's subject is, in pixels. The

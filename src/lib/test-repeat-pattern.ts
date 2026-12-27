@@ -62,14 +62,18 @@ t("thinnest part: a stem's width is found, soft edges are not a part", () => {
   assert(thin >= 17 && thin <= 20, `thinnest ${thin}`);
 });
 
-t("motif size: as many stitches as the thinnest part needs, within the canvas", () => {
-  // A 400-pixel motif with an 18-pixel stem: 18 pixels should be at least
-  // three quarters of a stitch, so about 17 stitches.
-  assert(motifSize("halfdrop", 112, 112, 400, 200, 18) === 17, `got ${motifSize("halfdrop", 112, 112, 400, 200, 18)}`);
-  // A finer stem needs more, up to what the canvas holds two of.
+t("motif size: a full stitch for the thinnest part, never small for the canvas", () => {
+  // Delaney's bluebell (27 Dec 2026): an 8 inch canvas at 18 mesh, the motif
+  // about 35 times as tall as its thinnest part. It was charted 26 stitches
+  // tall and came out a blob; now it is 41, three quarters of the largest.
+  assert(motifSize("halfdrop", 144, 144, 985, 503, 985 / 34.7) === 41, `got ${motifSize("halfdrop", 144, 144, 985, 503, 985 / 34.7)}`);
+  // A finer part asks for more, up to what the canvas holds two of.
+  assert(motifSize("halfdrop", 144, 144, 985, 503, 15) === 55, `got ${motifSize("halfdrop", 144, 144, 985, 503, 15)}`);
   assert(motifSize("halfdrop", 78, 78, 400, 200, 4) === 30, `got ${motifSize("halfdrop", 78, 78, 400, 200, 4)}`);
-  // A chunky motif stays small, never under the floor.
-  assert(motifSize("halfdrop", 112, 112, 400, 400, 200) === MIN_MOTIF, "below the floor");
+  // A chunky motif still takes three quarters of the largest size.
+  assert(motifSize("halfdrop", 112, 112, 400, 400, 200) === 32, `got ${motifSize("halfdrop", 112, 112, 400, 400, 200)}`);
+  // A small canvas never goes under the absolute floor.
+  assert(motifSize("halfdrop", 30, 30, 400, 400, 200) === MIN_MOTIF, "below the floor");
   // A trellis leaves room for its diamonds.
   assert(motifSize("trellis", 78, 78, 400, 200, 4) === 19, `got ${motifSize("trellis", 78, 78, 400, 200, 4)}`);
 });
