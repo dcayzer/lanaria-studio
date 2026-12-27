@@ -99,3 +99,30 @@ Deno.test("details: an opening inside the design that the chart filled is opened
   assert(res.openings >= 1, "nothing opened");
   assertEquals(g[mid - W - 1] === 0 || g[mid] === 0, true);
 });
+
+Deno.test("details: two parts that mirror each other are charted as mirror images", () => {
+  const pal: Rgb[] = [WHITE, OLIVE, BLACK];
+  // A bell-like shape either side of a stem, mirrored, and not centred on a
+  // stitch, so the two sides fall on the grid differently.
+  const cx = 240 + 5;
+  const src = picture((put) => {
+    for (let y = 120; y < 380; y++) for (let x = cx - 4; x < cx + 4; x++) put(x, y, OLIVE);
+    for (let y = 150; y < 260; y++) {
+      const reach = 30 + (y - 150) * 0.9;
+      for (let d = 12; d < 12 + reach; d++) { put(cx + d, y, BLACK); put(cx - d, y, BLACK); }
+    }
+  });
+  const g = vote(src, pal);
+  const res = run(src, g, pal);
+  assert(res.repeats >= 1, "no pair found");
+  // Find the mirror line from the stem and compare the two sides.
+  const stemCols = [...Array(W).keys()].filter((x) => g[25 * W + x] === 1);
+  const S = stemCols[0] + stemCols[stemCols.length - 1];
+  let diff = 0;
+  for (let y = 10; y < 24; y++) for (let x = 0; x < W; x++) {
+    const m = S - x;
+    if (m < 0 || m >= W || x * 2 >= S) continue;
+    if ((g[y * W + x] === 2) !== (g[y * W + m] === 2)) diff++;
+  }
+  assertEquals(diff, 0);
+});

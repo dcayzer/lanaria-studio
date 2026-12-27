@@ -475,23 +475,43 @@ export function keepDetails(
   }
 
   // ---- 5. Parts that are the same are charted the same --------------------
-  repeatParts(src, srcW, srcH, grid, W, H, cellOf, s, sx, sy, paletteRgb, cellLab, cellPix, ground, set, locked, out);
+  // For pairing, every pixel takes its nearest chart thread, however far:
+  // two bells shaded deeper than any thread still read as one colour.
+  const anyCache = new Int16Array(1 << 18).fill(-1);
+  const coarse = new Int16Array(P);
+  for (let p = 0; p < P; p++) {
+    if (label[p] >= 0) { coarse[p] = label[p]; continue; }
+    const r = src[p * 3], g = src[p * 3 + 1], b = src[p * 3 + 2];
+    const k = ((r >> 2) << 12) | ((g >> 2) << 6) | (b >> 2);
+    if (anyCache[k] < 0) {
+      const L = lab(r, g, b);
+      let best = threads[0], bd = Infinity;
+      for (const i of threads) { const d = dE(L, tLab.get(i)!); if (d < bd) { bd = d; best = i; } }
+      anyCache[k] = best;
+    }
+    coarse[p] = anyCache[k];
+  }
+  repeatParts(src, srcW, srcH, grid, W, H, cellOf, s, sx, sy, ox, paletteRgb, cellLab, cellPix, ground, set, locked, out, coarse);
 
   out.accents = accents;
   return out;
 }
 
-// Two wheels, two eyes, a pair of shoes: parts that are the same shape and
-// colour in the picture land on the stitch grid at different fractions of a
-// stitch, so they chart differently. They are found in the picture by their
+// Two wheels, two eyes, a pair of shoes, the two bells either side of a
+// stem: parts that are the same shape in the picture, or mirror images of
+// each other, land on the stitch grid at different fractions of a stitch, so
+// they chart differently. They are found in the picture twice over, by its
 // own colours (finer than the chart's threads, so a black tyre is told from
-// the dark arch above it), grouped by the step between them (a wheel's tyre
-// and hub move together), and the better charted one is copied to the rest.
+// the dark arch above it) and by the chart's threads (so two bells shaded a
+// little differently still pair), grouped by the step or the mirror line
+// between them (a wheel's tyre and hub move together; both bells and both
+// leaves mirror across one stem), and the better charted side is copied,
+// or mirrored, to the other.
 function repeatParts(
   src: Uint8Array | Uint8ClampedArray, srcW: number, srcH: number,
-  grid: Uint16Array, W: number, H: number, cellOf: Int32Array, s: number, sx: number, sy: number,
+  grid: Uint16Array, W: number, H: number, cellOf: Int32Array, s: number, sx: number, sy: number, ox: number,
   paletteRgb: (Rgb | null)[], cellLab: Map<number, Uint16Array>, cellPix: Uint16Array, ground: number,
-  set: (i: number, c: number) => boolean, locked: Uint8Array | undefined, out: DetailReport,
+  set: (i: number, c: number) => boolean, locked: Uint8Array | undefined, out: DetailReport, threadMap: Int16Array,
 ) {
   const P = srcW * srcH, N = W * H;
   // The picture's own colours: each 6-bit colour joins the first commoner
@@ -511,76 +531,101 @@ function repeatParts(
   }
   const fine = new Int16Array(P);
   for (let p = 0; p < P; p++) fine[p] = of.get(key(p)) ?? -1;
-  // Parts in those colours, away from the picture's edge.
-  const comp = new Int32Array(P).fill(-1);
+
+  // Parts in a colour map, away from the picture's edge.
   type Part = { c: number; n: number; x0: number; y0: number; x1: number; y1: number; cx: number; cy: number; px: number[] };
-  const parts: Part[] = [];
-  const stack: number[] = [];
   const minN = 5 * s * s;
-  for (let p0 = 0; p0 < P; p0++) {
-    if (comp[p0] >= 0 || fine[p0] < 0) continue;
-    const id = parts.length, c = fine[p0];
-    const pt: Part = { c, n: 0, x0: srcW, y0: srcH, x1: 0, y1: 0, cx: 0, cy: 0, px: [] };
-    comp[p0] = id; stack.push(p0);
-    while (stack.length) {
-      const p = stack.pop()!, x = p % srcW, y = (p / srcW) | 0;
-      pt.n++; pt.cx += x; pt.cy += y; pt.px.push(p);
-      if (x < pt.x0) pt.x0 = x; if (x > pt.x1) pt.x1 = x; if (y < pt.y0) pt.y0 = y; if (y > pt.y1) pt.y1 = y;
-      for (const q of [p - 1, p + 1, p - srcW, p + srcW]) {
-        if (q < 0 || q >= P || (q === p - 1 && x === 0) || (q === p + 1 && x === srcW - 1)) continue;
-        if (comp[q] < 0 && fine[q] === c) { comp[q] = id; stack.push(q); }
+  const segment = (map: Int16Array, skip: number) => {
+    const comp = new Int32Array(P).fill(-1), parts: Part[] = [], stack: number[] = [];
+    for (let p0 = 0; p0 < P; p0++) {
+      if (comp[p0] >= 0 || map[p0] < 0 || map[p0] === skip) continue;
+      const id = parts.length, c = map[p0];
+      const pt: Part = { c, n: 0, x0: srcW, y0: srcH, x1: 0, y1: 0, cx: 0, cy: 0, px: [] };
+      comp[p0] = id; stack.push(p0);
+      while (stack.length) {
+        const p = stack.pop()!, x = p % srcW, y = (p / srcW) | 0;
+        pt.n++; pt.cx += x; pt.cy += y; pt.px.push(p);
+        if (x < pt.x0) pt.x0 = x; if (x > pt.x1) pt.x1 = x; if (y < pt.y0) pt.y0 = y; if (y > pt.y1) pt.y1 = y;
+        for (const q of [p - 1, p + 1, p - srcW, p + srcW]) {
+          if (q < 0 || q >= P || (q === p - 1 && x === 0) || (q === p + 1 && x === srcW - 1)) continue;
+          if (comp[q] < 0 && map[q] === c) { comp[q] = id; stack.push(q); }
+        }
+      }
+      pt.cx /= pt.n; pt.cy /= pt.n;
+      if (pt.n < minN || pt.x0 === 0 || pt.y0 === 0 || pt.x1 === srcW - 1 || pt.y1 === srcH - 1) pt.px = [];
+      parts.push(pt);
+    }
+    return { comp, parts };
+  };
+  const segs = [segment(fine, -1), segment(threadMap, ground)];
+
+  // Pairs: same colour, same size, and the same shape (overlap at least 85%)
+  // when one is moved onto the other, or mirrored left to right onto it.
+  type Pair = { seg: number; a: number; b: number; mirror: boolean; dx: number; dy: number; sum: number };
+  const pairs: Pair[] = [];
+  segs.forEach(({ comp, parts }, si) => {
+    const big = parts.map((p, i) => i).filter((i) => parts[i].px.length);
+    for (let u = 0; u < big.length; u++) for (let v = u + 1; v < big.length; v++) {
+      const A = parts[big[u]], B = parts[big[v]];
+      if (A.c !== B.c || Math.max(A.n, B.n) / Math.min(A.n, B.n) > 1.15) continue;
+      const wa = A.x1 - A.x0 + 1, ha = A.y1 - A.y0 + 1, wb = B.x1 - B.x0 + 1, hb = B.y1 - B.y0 + 1;
+      if (Math.max(wa, wb) / Math.min(wa, wb) > 1.12 || Math.max(ha, hb) / Math.min(ha, hb) > 1.12) continue;
+      const dx = B.cx - A.cx, dy = B.cy - A.cy;
+      if (Math.hypot(dx, dy) < 2 * s) continue;
+      const ib = big[v];
+      for (const mirror of [false, true]) {
+        let both = 0;
+        for (const p of A.px) {
+          const px = p % srcW, py = (p / srcW) | 0;
+          const x = Math.round(mirror ? A.cx + B.cx - px : px + dx), y = Math.round(py + dy);
+          if (x >= 0 && y >= 0 && x < srcW && y < srcH && comp[y * srcW + x] === ib) both++;
+        }
+        if (both / (A.n + B.n - both) >= 0.85) { pairs.push({ seg: si, a: big[u], b: ib, mirror, dx, dy, sum: A.cx + B.cx }); break; }
       }
     }
-    pt.cx /= pt.n; pt.cy /= pt.n;
-    if (pt.n < minN || pt.x0 === 0 || pt.y0 === 0 || pt.x1 === srcW - 1 || pt.y1 === srcH - 1) pt.px = [];
-    parts.push(pt);
-  }
-  const big = parts.map((p, i) => i).filter((i) => parts[i].px.length);
-  // Pairs: same colour, same size and shape (overlap at least 85% when
-  // their centres are put together).
-  type Pair = { a: number; b: number; dx: number; dy: number };
-  const pairs: Pair[] = [];
-  for (let u = 0; u < big.length; u++) for (let v = u + 1; v < big.length; v++) {
-    const A = parts[big[u]], B = parts[big[v]];
-    if (A.c !== B.c || Math.max(A.n, B.n) / Math.min(A.n, B.n) > 1.15) continue;
-    const wa = A.x1 - A.x0 + 1, ha = A.y1 - A.y0 + 1, wb = B.x1 - B.x0 + 1, hb = B.y1 - B.y0 + 1;
-    if (Math.max(wa, wb) / Math.min(wa, wb) > 1.12 || Math.max(ha, hb) / Math.min(ha, hb) > 1.12) continue;
-    const dx = B.cx - A.cx, dy = B.cy - A.cy;
-    if (Math.hypot(dx, dy) < 2 * s) continue;
-    let both = 0;
-    const ia = big[u], ib = big[v];
-    for (const p of A.px) {
-      const x = Math.round((p % srcW) + dx), y = Math.round(((p / srcW) | 0) + dy);
-      if (x >= 0 && y >= 0 && x < srcW && y < srcH && comp[y * srcW + x] === ib) both++;
-    }
-    if (both / (A.n + B.n - both) >= 0.85) pairs.push({ a: ia, b: ib, dx, dy });
-  }
+  });
   if (!pairs.length) return;
-  // Group pairs that move by the same step (within half a stitch): the
-  // parts of one thing.
+  // Group pairs that move by the same step, or mirror across the same line
+  // (within half a stitch): the parts of one thing.
   const groups: Pair[][] = [];
   for (const pr of pairs) {
-    const g = groups.find((g) => Math.hypot(g[0].dx - pr.dx, g[0].dy - pr.dy) < s / 2);
+    const g = groups.find((g) => g[0].mirror === pr.mirror && (pr.mirror
+      ? Math.abs(g[0].sum - pr.sum) < s && Math.abs(Math.abs(g[0].dy) - Math.abs(pr.dy)) < s / 2
+      : Math.hypot(g[0].dx - pr.dx, g[0].dy - pr.dy) < s / 2));
     if (g) g.push(pr); else groups.push([pr]);
   }
+  const partOf = (pr: Pair, id: number) => segs[pr.seg].parts[id];
   // The biggest things first; a stitch is settled by the first copy that
   // writes it.
-  const area = (g: Pair[]) => g.reduce((a, p) => a + parts[p.a].n, 0);
+  const area = (g: Pair[]) => g.reduce((a, p) => a + partOf(p, p.a).n, 0);
   groups.sort((a, b) => area(b) - area(a));
   const written = new Uint8Array(N);
   for (const g of groups) {
-    const dc = Math.round(g[0].dx / sx), dr = Math.round(g[0].dy / sy);
-    const shift = dr * W + dc;
+    const g0 = g[0];
+    // Where a stitch on one side lands on the other.
+    const dc = Math.round(g0.dx / sx), dr = Math.round(g0.dy / sy);
+    const S = Math.round(g0.sum / sx - 1) + 2 * ox;
+    const across = (c: number, forward: boolean) => {
+      const x = c % W, y = (c / W) | 0;
+      const X = g0.mirror ? S - x : x + (forward ? dc : -dc), Y = y + (forward ? dr : -dr);
+      return X >= 0 && Y >= 0 && X < W && Y < H ? Y * W + X : -1;
+    };
     // Each side's stitches: those at least half covered by its parts, and
     // all those it touches.
-    const side = (ids: number[]) => {
+    const side = (ids: [Pair, number][]) => {
       const cnt = new Map<number, number>();
-      for (const id of ids) for (const p of parts[id].px) { const c = cellOf[p]; if (c >= 0) cnt.set(c, (cnt.get(c) ?? 0) + 1); }
+      const seen = new Set<number>();
+      for (const [pr, id] of ids) for (const p of partOf(pr, id).px) {
+        if (seen.has(p)) continue;
+        seen.add(p);
+        const c = cellOf[p];
+        if (c >= 0) cnt.set(c, (cnt.get(c) ?? 0) + 1);
+      }
       const solid = new Set<number>(), touched = new Set<number>();
       for (const [c, n] of cnt) { touched.add(c); if (n / cellPix[c] >= 0.5) solid.add(c); }
       return { solid, touched };
     };
-    const A = side(g.map((p) => p.a)), B = side(g.map((p) => p.b));
+    const A = side(g.map((p) => [p, p.a] as [Pair, number])), B = side(g.map((p) => [p, p.b] as [Pair, number]));
     // Threads the thing is charted in. Only these and the ground are
     // written, and only over these and the ground, so what is round the
     // thing (a window's frame, a car's body) is never touched.
@@ -592,11 +637,7 @@ function repeatParts(
     const pictureThread = (c: number) => { let best = -1, bn = 0; for (const [t, a] of cellLab) if (a[c] > bn) { bn = a[c]; best = t; } return best; };
     const miss = (S: Set<number>) => [...S].filter((c) => grid[c] !== pictureThread(c)).length / Math.max(1, S.size);
     const aBetter = miss(A.touched) <= miss(B.touched);
-    const from = aBetter ? A : B, to = aBetter ? B : A, k = aBetter ? shift : -shift;
-    const onGrid = (c: number) => {
-      const x = c % W + (aBetter ? dc : -dc), y = ((c / W) | 0) + (aBetter ? dr : -dr);
-      return x >= 0 && y >= 0 && x < W && y < H;
-    };
+    const from = aBetter ? A : B, to = aBetter ? B : A;
     // The copy covers the thing and the stitches round it, so the other
     // side ends up the same stitch for stitch (a stem charted two wide stays
     // two wide).
@@ -612,10 +653,10 @@ function repeatParts(
       return r;
     };
     const fromAll = around(from.touched), toAll = around(to.touched);
-    if (![...fromAll].every(onGrid)) continue;
+    if ([...fromAll].some((c) => across(c, aBetter) < 0)) continue;
     const change = new Map<number, number>();
     for (const c of fromAll) {
-      const t = c + k, v = grid[c];
+      const t = across(c, aBetter), v = grid[c];
       if (!free(v) || !free(grid[t]) || locked?.[t] || written[t]) continue;
       change.set(t, v);
     }
