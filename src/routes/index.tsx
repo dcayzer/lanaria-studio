@@ -1692,6 +1692,26 @@ function Index() {
   }
 
 
+  // An upload's kind (artwork, or photo or painting) is judged from what will
+  // actually be charted, so it follows the crop: a screenshot of artwork,
+  // checked whole, reads as a photo (its toolbars and the shrunken artwork),
+  // but cropped to the artwork it reads correctly (tested 27 Dec 2026: ten
+  // of ten screenshots of artwork once cropped, against none of ten whole).
+  useEffect(() => {
+    if (imageMode !== "upload" || !generatedImageUrl || canvasShape === "brick") return;
+    let cancelled = false;
+    const t = setTimeout(async () => {
+      try {
+        const canvas = await buildComposite(1024, true);
+        if (!cancelled) setDetectedInputType(detectInputType(canvas));
+      } catch {
+        // The upload's first check stands.
+      }
+    }, 400);
+    return () => { cancelled = true; clearTimeout(t); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [imageMode, generatedImageUrl, JSON.stringify(imageRect), canvasAspect, canvasShape]);
+
   // Live preview data URL — recomputed whenever any design input changes,
   // including canvas size / mesh, image crop rect, and tuning.
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
@@ -5043,9 +5063,12 @@ function Index() {
                               {generatedImageUrl && (() => {
                                 const effective: InputType =
                                   inputTypeOverride ?? detectedInputType?.inputType ?? "generated";
+                                // Named by what is IN the picture, not how it was taken: most
+                                // artwork arrives as a screenshot or a phone photo (Delaney,
+                                // 27 Dec 2026).
                                 const opts = [
-                                  { value: "generated" as InputType, label: "Flat artwork" },
-                                  { value: "photo" as InputType, label: "Photograph" },
+                                  { value: "generated" as InputType, label: "Artwork", note: "Drawings, prints, illustrations, logos and patterns, including a screenshot or photo of one. Charted with clean edges and fewer colours." },
+                                  { value: "photo" as InputType, label: "Photo or painting", note: "Real-life photos of people, pets and places, and paintings with soft shading. Keeps the shading, with more colours." },
                                 ];
                                 return (
                                   <div className="space-y-2">
@@ -5062,6 +5085,7 @@ function Index() {
                                           }`}
                                         >
                                           <p className="font-serif text-sm font-medium">{opt.label}</p>
+                                          <p className="mt-0.5 text-xs leading-snug">{opt.note}</p>
                                         </button>
                                       ))}
                                     </div>
@@ -5084,11 +5108,12 @@ function Index() {
                                     {detectedInputType && (
                                       <p className="text-xs italic text-muted-foreground">
                                         {detectedInputType.inputType === "generated"
-                                          ? "Detected: flat artwork — cleaner edges, fewer colours."
-                                          : "Detected: photograph — more colours, softer shading."}
+                                          ? "This looks like artwork."
+                                          : "This looks like a photo or painting."}
                                         {detectedInputType.confidence < 0.35
-                                          ? " — this one was a close call, switch it if the chart looks wrong."
-                                          : ""}
+                                          ? " It was a close call, so choose the other if that suits your picture better."
+                                          : " Choose the other if that suits your picture better."}
+                                        {" "}If it is a screenshot, crop it to just the picture first: that is what is checked.
                                       </p>
                                     )}
                                   </div>
