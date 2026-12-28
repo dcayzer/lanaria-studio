@@ -19,6 +19,10 @@ import { redrawSmallLettering } from "./lettering.ts";
 import { foldRareShades } from "./rare-shades.ts";
 import { tidyLoneStitches } from "./lone-stitches.ts";
 import { enforceMinimumPatch, foldMinorShades, holdColourCount } from "./min-patch.ts";
+// Heritage colour economy (see the step before the three-stitch minimum).
+const HERITAGE_SAME_SHADE = 7;   // CIELAB: shades this close look the same once stitched
+const HERITAGE_SLIVER = 0.01;    // share of the design below which a shade is a sliver
+const HERITAGE_NEAR_SHADE = 12;  // CIELAB: a sliver folds only into a shade this close
 import { traceSoftLines } from "./pale-lines.ts";
 import { traceDrawnLines } from "./drawn-lines.ts";
 import { closeOutlines } from "./outline-close.ts";
@@ -2754,6 +2758,20 @@ Deno.serve(async (req) => {
     if (userSetMaxColours) {
       const held = holdColourCount(remapped, outPalette, outUsage, maxColours, eyeCells);
       if (held.folded.length) console.log("colour count held:", JSON.stringify(held));
+    }
+
+    // A Heritage picture with no number of colours chosen drops the colours
+    // that add nothing, with no fixed number (Delaney, 28 Dec 2026: a duck
+    // came out with 21 colours, many very alike; "a reasonable amount where it
+    // doesn't lose the holistic picture or any details without being
+    // frivolous"). Shades that look the same once stitched are merged,
+    // closest first; then a shade used for a sliver of the design takes its
+    // near shade. A colour that stands apart stays, however little it is
+    // used; eyes and the background are never merged.
+    if (artStyle === "heritage" && !userSetMaxColours) {
+      const alike = holdColourCount(remapped, outPalette, outUsage, 1, eyeCells, HERITAGE_SAME_SHADE, Infinity);
+      const minor = foldMinorShades(remapped, outPalette, outUsage, HERITAGE_SLIVER, HERITAGE_NEAR_SHADE, eyeCells);
+      console.log("heritage colours:", JSON.stringify({ alike: alike.folded.length, minor: minor.folded.length, before: alike.before, after: minor.after }));
     }
 
     // A picture the stitcher uploads, with no number of colours chosen: shades
