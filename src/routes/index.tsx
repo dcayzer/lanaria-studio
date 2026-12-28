@@ -3465,7 +3465,12 @@ function Index() {
       // AI-generated images are always flat art by construction.
       // Geometric designs are always charted as flat artwork: a photo's soft
       // shading would only bring back the specks the geometric pass removes.
-      const inputType: InputType = geometricDesign
+      // The Geometric switch is shown only for an upload, so it counts only
+      // for an upload: a tick left from an earlier upload must not strip the
+      // lines from a generated picture (Delaney, 28 Dec 2026: a Graphic
+      // racket lost its frame and strings).
+      const geometricUpload = imageMode === "upload" && geometricDesign;
+      const inputType: InputType = geometricUpload
         ? "generated"
         : imageMode === "upload"
           ? (inputTypeOverride ?? detectedInputType?.inputType ?? "generated")
@@ -3486,7 +3491,7 @@ function Index() {
             : "scene",
         border: null, // border is stamped client-side after the chart returns (single authority; server stamp retired)
         inputType,
-        geometric: geometricDesign,
+        geometric: geometricUpload,
       };
       // A Heritage picture keeps all its shades and has its lone stitches
       // tidied (chart/lone-stitches.ts).
