@@ -97,3 +97,34 @@ Deno.test("lettering on the plain background and a sloping band are left alone",
   for (let i = 0; i < g.length; i++) if (g[i] !== before[i]) changed++;
   assert(changed <= 2, `${changed} stitches changed`);
 });
+
+Deno.test("a corner brick at the wall's edge never sticks out past the wall", () => {
+  // Dark corner bricks flush with the wall's left edge, set off the grid.
+  const DARK: Rgb = [133, 54, 29];
+  const pal: (Rgb | null)[] = [WHITE, BRICK2, CREAM, GREEN, NAVY, INK, BRICK, DARK];
+  const src = picture((put) => {
+    put(65, 60, 540, 560, BRICK);
+    for (let y = 100; y < 520; y += 60) put(65, y, 103, y + 26, DARK);
+  });
+  const g = new Uint16Array(W * H);
+  for (let cy = 0; cy < H; cy++) for (let cx = 0; cx < W; cx++) {
+    const n = new Array(pal.length).fill(0);
+    for (let y = cy * S; y < cy * S + S; y++) for (let x = cx * S; x < cx * S + S; x++) {
+      const o = (y * W * S + x) * 3;
+      let b = 0, bd = Infinity;
+      pal.forEach((p, i) => { if (i === 1) return; const d = (src[o] - p![0]) ** 2 + (src[o + 1] - p![1]) ** 2 + (src[o + 2] - p![2]) ** 2; if (d < bd) { bd = d; b = i; } });
+      n[b]++;
+    }
+    let best = 0;
+    for (let i = 1; i < n.length; i++) if (n[i] > n[best]) best = i;
+    g[cy * W + cx] = best === 6 ? 1 : best;
+  }
+  const edgeBefore = new Set<number>();
+  for (let y = 6; y < 46; y++) { for (let x = 0; x < W; x++) if (g[y * W + x]) { edgeBefore.add(x); break; } }
+  rectStructures(src, W * S, H * S, g, W, H, W, H, 0, 0, pal, {});
+  for (let y = 6; y < 46; y++) {
+    let l = -1;
+    for (let x = 0; x < W; x++) if (g[y * W + x]) { l = x; break; }
+    assert(l >= Math.min(...edgeBefore), `row ${y}: a stitch at ${l}, outside the wall`);
+  }
+});

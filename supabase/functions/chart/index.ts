@@ -2657,6 +2657,22 @@ Deno.serve(async (req) => {
       }
     }
 
+    if (inputType !== "photo" && shape !== "brick" && !geometric) {
+      // A flat picture's straight edges follow the picture, as a
+      // Heritage picture's do (silhouette-steps.ts): a wall is one straight
+      // column, not a stepping fringe of half-covered stitches (Delaney,
+      // 28 Dec 2026). Last of the shape steps, so none of them steps it
+      // again; shapes with a drawn dark outline are left to it.
+      const et = new Map<number, number>();
+      for (let x = 0; x < gridW; x++) for (const y of [0, gridH - 1]) { const v = remapped[y * gridW + x]; et.set(v, (et.get(v) ?? 0) + 1); }
+      for (let y = 0; y < gridH; y++) for (const x of [0, gridW - 1]) { const v = remapped[y * gridW + x]; et.set(v, (et.get(v) ?? 0) + 1); }
+      const flatBg = [...et].sort((a, b) => b[1] - a[1])[0]?.[0];
+      if (flatBg !== undefined) {
+        const fprgb = outPalette.map((p) => (!p || p.id === "BG" || String(p.id).includes("NOT_STITCHABLE") ? null : hexToRgb(p.hex))) as ([number, number, number] | null)[];
+        const fitFlat = fitSilhouettes(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, fprgb, flatBg, outUsage, structuralProtected, undefined, new Uint8Array(gridW * gridH), true);
+        console.log("flat straight edges fitted:", JSON.stringify(fitFlat));
+      }
+    }
     // Windows charted as windows: one stitch version per kind of window, the
     // same at every window of that kind, with straight frames and bars that
     // make equal panes (window-regularise.ts). Any picture but a geometric

@@ -39,6 +39,9 @@ export function fitSilhouettes(
   // blend of the shape and the ground (a pale fringe along a brick wall)
   // also take the shape's own colour there.
   skip?: Uint8Array,
+  // Leave out any shape with a dark outline most of the way round (flat
+  // art's drawn outlines: their stitches are not the edge's to move).
+  skipOutlined = false,
 ): { shapes: number; added: number; removed: number; recoloured: number } {
   const out = { shapes: 0, added: 0, removed: 0, recoloured: 0 };
   const N = W * H;
@@ -216,6 +219,19 @@ export function fitSilhouettes(
     if (shape.length < MIN_SHAPE) continue;
     if (only && !shape.some((i) => only[i])) continue;
     if (skip && shape.some((i) => skip[i])) continue;
+    if (skipOutlined) {
+      const rimT = new Map<number, number>();
+      let rimN = 0;
+      for (const i of shape) {
+        const x = i % W, y = (i / W) | 0;
+        if (x === 0 || y === 0 || x === W - 1 || y === H - 1 || grid[i - 1] === ground || grid[i + 1] === ground || grid[i - W] === ground || grid[i + W] === ground) {
+          rimN++; rimT.set(grid[i], (rimT.get(grid[i]) ?? 0) + 1);
+        }
+      }
+      let dark = 0;
+      for (const [c, n] of rimT) { const q = paletteRgb[c]; if (q && 0.299 * q[0] + 0.587 * q[1] + 0.114 * q[2] < 100) dark += n; }
+      if (rimN && dark >= rimN * 0.6) continue;
+    }
     const isEdge = (i: number) => n4(i).length < 4 || n4(i).some((j) => grid[j] === ground);
     const edge = shape.filter(isEdge);
     // The shape's rim: its commonest edge colour.
@@ -250,8 +266,13 @@ export function fitSilhouettes(
           if (skip && !straightAt(j)) continue;
           if (coverage(j, cut) >= HALF) add.push(j);
         }
-        if (locked?.has(i) || thin(i, id)) continue;
+        if (locked?.has(i)) continue;
         if (skip && !straightAt(i)) continue;
+        // Where the picture's edge is one straight line there is no stalk to
+        // keep: a stitch sticking out of it goes when the picture covers
+        // less than half of it. (A real stalk's two sides close together
+        // do not make one straight line, so it never gets here.)
+        if (!skip && thin(i, id)) continue;
         if (coverage(i, cut) < HALF) drop.push(i);
       }
       if (!add.length && !drop.length) break;
@@ -265,7 +286,7 @@ export function fitSilhouettes(
         out.added++; changed++;
       }
       for (const i of drop) {
-        if (thin(i, id)) continue;
+        if (!skip && thin(i, id)) continue;
         // The rim moves in with the edge, so an outline stays whole: the
         // stitch behind each open side takes it.
         if (grid[i] === rim && rimShare >= 0.5) {

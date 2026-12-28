@@ -286,6 +286,20 @@ export function rectStructures(
 
   // Stitches stamped by this step (for the tidy-up round them, below).
   const stamped = new Uint8Array(W * H);
+  // The chart's background thread (what most of its border is). This step
+  // never stitches over the background or takes stitches back to it: where
+  // the subject's outline runs is the edge fitting's to decide, and a
+  // rectangle at the edge of a wall (a corner brick) must not stick out past
+  // the wall.
+  let groundThread = -1;
+  {
+    const tally = new Map<number, number>();
+    const add = (i: number) => tally.set(grid[i], (tally.get(grid[i]) ?? 0) + 1);
+    for (let x = 0; x < W; x++) { add(x); add((H - 1) * W + x); }
+    for (let y = 0; y < H; y++) { add(y * W); add(y * W + W - 1); }
+    let bn = 0;
+    for (const [k, n] of tally) if (n > bn) { bn = n; groundThread = k; }
+  }
 
   for (const grp of groups) {
     const bb = grp.box;
@@ -398,6 +412,7 @@ export function rectStructures(
       if (want < 0 || gx < 0 || gy < 0 || gx >= W || gy >= H) continue;
       const cell = gy * W + gx;
       if (keep && keep[cell]) continue;
+      if (grid[cell] === groundThread || want === groundThread) continue;
       stamped[cell] = 1;
       if (grid[cell] === want) continue;
       if (dryRun) report.changes.push([cell, grid[cell], want]);
@@ -464,9 +479,10 @@ export function rectStructures(
         share.set(t, (share.get(t) ?? 0) + 1);
       }
       const g = grid[i];
+      if (g === groundThread) continue;
       if ((share.get(g) ?? 0) >= n * 0.25) continue;
       let best = -1, bn = 0;
-      for (const j of nb) { const c = grid[j]; const k = share.get(c) ?? 0; if (c !== g && k > bn) { bn = k; best = c; } }
+      for (const j of nb) { const c = grid[j]; const k = share.get(c) ?? 0; if (c !== g && c !== groundThread && k > bn) { bn = k; best = c; } }
       if (best >= 0 && bn >= n * 0.4 && paletteRgb[best]) fixes.push([i, best]);
     }
     for (const [i, c] of fixes) {

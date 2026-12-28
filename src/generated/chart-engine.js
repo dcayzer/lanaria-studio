@@ -12065,7 +12065,7 @@ var MIN_SHAPE2 = 60;
 var MIN_CONTRAST = 60;
 var HALF = 0.5;
 var GROUND_TOL = 40;
-function fitSilhouettes(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteRgb, ground, usage, locked, only, skip) {
+function fitSilhouettes(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteRgb, ground, usage, locked, only, skip, skipOutlined = false) {
   const out = { shapes: 0, added: 0, removed: 0, recoloured: 0 };
   const N = W * H;
   const sx = srcW / rw, sy = srcH / rh;
@@ -12236,6 +12236,23 @@ function fitSilhouettes(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteRgb,
     if (shape.length < MIN_SHAPE2) continue;
     if (only && !shape.some((i) => only[i])) continue;
     if (skip && shape.some((i) => skip[i])) continue;
+    if (skipOutlined) {
+      const rimT = /* @__PURE__ */ new Map();
+      let rimN2 = 0;
+      for (const i of shape) {
+        const x = i % W, y = i / W | 0;
+        if (x === 0 || y === 0 || x === W - 1 || y === H - 1 || grid[i - 1] === ground || grid[i + 1] === ground || grid[i - W] === ground || grid[i + W] === ground) {
+          rimN2++;
+          rimT.set(grid[i], (rimT.get(grid[i]) ?? 0) + 1);
+        }
+      }
+      let dark = 0;
+      for (const [c, n] of rimT) {
+        const q = paletteRgb[c];
+        if (q && 0.299 * q[0] + 0.587 * q[1] + 0.114 * q[2] < 100) dark += n;
+      }
+      if (rimN2 && dark >= rimN2 * 0.6) continue;
+    }
     const isEdge = (i) => n4(i).length < 4 || n4(i).some((j) => grid[j] === ground);
     const edge = shape.filter(isEdge);
     const rimCount = /* @__PURE__ */ new Map();
@@ -12260,8 +12277,9 @@ function fitSilhouettes(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteRgb,
           if (skip && !straightAt(j)) continue;
           if (coverage(j, cut) >= HALF) add.push(j);
         }
-        if (locked?.has(i) || thin(i, id)) continue;
+        if (locked?.has(i)) continue;
         if (skip && !straightAt(i)) continue;
+        if (!skip && thin(i, id)) continue;
         if (coverage(i, cut) < HALF) drop.push(i);
       }
       if (!add.length && !drop.length) break;
@@ -12276,7 +12294,7 @@ function fitSilhouettes(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteRgb,
         changed++;
       }
       for (const i of drop) {
-        if (thin(i, id)) continue;
+        if (!skip && thin(i, id)) continue;
         if (grid[i] === rim && rimShare >= 0.5) {
           const x = i % W, y = i / W | 0;
           for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
@@ -14496,6 +14514,24 @@ function rectStructures(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteRgb,
     return false;
   };
   const stamped = new Uint8Array(W * H);
+  let groundThread = -1;
+  {
+    const tally = /* @__PURE__ */ new Map();
+    const add = (i) => tally.set(grid[i], (tally.get(grid[i]) ?? 0) + 1);
+    for (let x = 0; x < W; x++) {
+      add(x);
+      add((H - 1) * W + x);
+    }
+    for (let y = 0; y < H; y++) {
+      add(y * W);
+      add(y * W + W - 1);
+    }
+    let bn = 0;
+    for (const [k, n] of tally) if (n > bn) {
+      bn = n;
+      groundThread = k;
+    }
+  }
   for (const grp of groups) {
     const bb = grp.box;
     const bw = bb.x1 - bb.x0 + 1, bh = bb.y1 - bb.y0 + 1;
@@ -14636,6 +14672,7 @@ function rectStructures(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteRgb,
       if (want < 0 || gx < 0 || gy < 0 || gx >= W || gy >= H) continue;
       const cell = gy * W + gx;
       if (keep && keep[cell]) continue;
+      if (grid[cell] === groundThread || want === groundThread) continue;
       stamped[cell] = 1;
       if (grid[cell] === want) continue;
       if (dryRun) report.changes.push([cell, grid[cell], want]);
@@ -14710,12 +14747,13 @@ function rectStructures(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteRgb,
         share.set(t, (share.get(t) ?? 0) + 1);
       }
       const g = grid[i];
+      if (g === groundThread) continue;
       if ((share.get(g) ?? 0) >= n * 0.25) continue;
       let best = -1, bn = 0;
       for (const j of nb) {
         const c = grid[j];
         const k = share.get(c) ?? 0;
-        if (c !== g && k > bn) {
+        if (c !== g && c !== groundThread && k > bn) {
           bn = k;
           best = c;
         }
@@ -21591,6 +21629,23 @@ Deno.serve(async (req) => {
         console.log("details kept:", JSON.stringify(kept2));
         for (let i = 0; i < placed.length; i++) if (remapped[i] !== before[i]) placed[i] = 1;
         console.log("edges trimmed to the picture:", JSON.stringify(trimToPicture(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, prgb, ground, outUsage, placed)));
+      }
+    }
+    if (inputType !== "photo" && shape !== "brick" && !geometric) {
+      const et = /* @__PURE__ */ new Map();
+      for (let x = 0; x < gridW; x++) for (const y of [0, gridH - 1]) {
+        const v = remapped[y * gridW + x];
+        et.set(v, (et.get(v) ?? 0) + 1);
+      }
+      for (let y = 0; y < gridH; y++) for (const x of [0, gridW - 1]) {
+        const v = remapped[y * gridW + x];
+        et.set(v, (et.get(v) ?? 0) + 1);
+      }
+      const flatBg = [...et].sort((a, b) => b[1] - a[1])[0]?.[0];
+      if (flatBg !== void 0) {
+        const fprgb = outPalette.map((p) => !p || p.id === "BG" || String(p.id).includes("NOT_STITCHABLE") ? null : hexToRgb2(p.hex));
+        const fitFlat = fitSilhouettes(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, fprgb, flatBg, outUsage, structuralProtected, void 0, new Uint8Array(gridW * gridH), true);
+        console.log("flat straight edges fitted:", JSON.stringify(fitFlat));
       }
     }
     if (!geometric) {
