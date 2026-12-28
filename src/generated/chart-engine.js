@@ -13610,9 +13610,174 @@ function regulariseWindows(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteR
       panes: members.length
     });
   }
+  {
+    const tol = Math.max(2, stitch * 0.2);
+    const lattices = [];
+    for (let c = 0; c < carea.length; c++) {
+      const x0 = cx0[c], y0 = cy0[c], x1 = cx1[c], y1 = cy1[c];
+      const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+      if (Math.min(bw, bh) < minSide + 2) continue;
+      if (bw > srcW * 0.4 || bh > srcH * 0.4) continue;
+      if (x0 === 0 || y0 === 0 || x1 === srcW - 1 || y1 === srcH - 1) continue;
+      if (carea[c] > 0.7 * bw * bh) continue;
+      const loc = new Int32Array(bw * bh);
+      const F = labs[famSeed[clab[c]]];
+      const nearFrame = paletteRgb.map((_, i) => {
+        const m = labs[i];
+        return !!m && (m[0] - F[0]) ** 2 + (m[1] - F[1]) ** 2 + (m[2] - F[2]) ** 2 < 20 * 20;
+      });
+      for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+        const p = y * srcW + x;
+        if (comp[p] === c || nearFrame[label[p]]) loc[(y - y0) * bw + (x - x0)] = -1;
+      }
+      const q = new Int32Array(bw * bh);
+      let qh = 0, qt = 0;
+      for (let y = 0; y < bh; y++) for (let x = 0; x < bw; x++) {
+        if (x > 0 && y > 0 && x < bw - 1 && y < bh - 1) continue;
+        const k = y * bw + x;
+        if (loc[k] === 0) {
+          loc[k] = -2;
+          q[qt++] = k;
+        }
+      }
+      while (qh < qt) {
+        const k = q[qh++], x = k % bw, y = k / bw | 0;
+        for (const n of [x > 0 ? k - 1 : -1, x < bw - 1 ? k + 1 : -1, y > 0 ? k - bw : -1, y < bh - 1 ? k + bw : -1]) {
+          if (n >= 0 && loc[n] === 0) {
+            loc[n] = -2;
+            q[qt++] = n;
+          }
+        }
+      }
+      const holes = [];
+      const famTally = /* @__PURE__ */ new Map();
+      let bad = false, holePx = 0;
+      for (let s0 = 0; s0 < bw * bh && !bad; s0++) {
+        if (loc[s0] !== 0) continue;
+        const id = holes.length + 1;
+        qh = 0;
+        qt = 0;
+        q[qt++] = s0;
+        loc[s0] = id;
+        let hx0 = bw, hy0 = bh, hx1 = -1, hy1 = -1, area = 0;
+        const tally = /* @__PURE__ */ new Map();
+        while (qh < qt) {
+          const k = q[qh++], x = k % bw, y = k / bw | 0;
+          area++;
+          if (x < hx0) hx0 = x;
+          if (x > hx1) hx1 = x;
+          if (y < hy0) hy0 = y;
+          if (y > hy1) hy1 = y;
+          const f = flabel[(y + y0) * srcW + x + x0];
+          tally.set(f, (tally.get(f) ?? 0) + 1);
+          for (const n of [x > 0 ? k - 1 : -1, x < bw - 1 ? k + 1 : -1, y > 0 ? k - bw : -1, y < bh - 1 ? k + bw : -1]) {
+            if (n >= 0 && loc[n] === 0) {
+              loc[n] = id;
+              q[qt++] = n;
+            }
+          }
+        }
+        {
+          const rows = new Int32Array(hy1 - hy0 + 1), cols2 = new Int32Array(hx1 - hx0 + 1);
+          for (let y = hy0; y <= hy1; y++) for (let x = hx0; x <= hx1; x++) if (loc[y * bw + x] === id) {
+            rows[y - hy0]++;
+            cols2[x - hx0]++;
+          }
+          const rMax = Math.max(...rows), cMax = Math.max(...cols2);
+          let r0 = 0, r1 = rows.length - 1, c0 = 0, c1 = cols2.length - 1;
+          while (r0 < r1 && rows[r0] < 0.5 * rMax) r0++;
+          while (r1 > r0 && rows[r1] < 0.5 * rMax) r1--;
+          while (c0 < c1 && cols2[c0] < 0.5 * cMax) c0++;
+          while (c1 > c0 && cols2[c1] < 0.5 * cMax) c1--;
+          let inside2 = 0;
+          for (let y = hy0 + r0; y <= hy0 + r1; y++) for (let x = hx0 + c0; x <= hx0 + c1; x++) if (loc[y * bw + x] === id) inside2++;
+          if (inside2 >= 0.75 * area) {
+            hx1 = hx0 + c1;
+            hy1 = hy0 + r1;
+            hx0 += c0;
+            hy0 += r0;
+            area = inside2;
+          }
+        }
+        const hw = hx1 - hx0 + 1, hh = hy1 - hy0 + 1;
+        if (hw < minSide || hh < minSide) {
+          if (area >= minSide * minSide) bad = true;
+          holes.push({ x0: -1, y0: -1, x1: -1, y1: -1 });
+          continue;
+        }
+        if (area / (hw * hh) < 0.85) {
+          bad = true;
+          break;
+        }
+        holes.push({ x0: hx0 + x0, y0: hy0 + y0, x1: hx1 + x0, y1: hy1 + y0 });
+        holePx += area;
+        for (const [f, n] of tally) famTally.set(f, (famTally.get(f) ?? 0) + n);
+      }
+      if (bad) continue;
+      const hs = holes.filter((h2) => h2.x0 >= 0);
+      if (hs.length < 2) continue;
+      const ws = hs.map((h2) => h2.x1 - h2.x0 + 1), hts = hs.map((h2) => h2.y1 - h2.y0 + 1);
+      if (Math.min(...ws) / Math.max(...ws) < 0.6 || Math.min(...hts) / Math.max(...hts) < 0.6) continue;
+      const gtol = Math.max(tol, 0.25 * Math.min(...ws, ...hts));
+      const nc = spread(hs.map((h2) => h2.x0), gtol), nr = spread(hs.map((h2) => h2.y0), gtol);
+      if (nc * nr !== hs.length) continue;
+      if (spread(hs.map((h2) => h2.x1), gtol) !== nc || spread(hs.map((h2) => h2.y1), gtol) !== nr) continue;
+      const group = (v) => {
+        const s1 = [...v].sort((a, b) => a - b);
+        const out = [];
+        for (const x of s1) {
+          const last = out[out.length - 1];
+          if (last && x - last[last.length - 1] <= gtol) last.push(x);
+          else out.push([x]);
+        }
+        return out;
+      };
+      const colStart = group(hs.map((h2) => h2.x0)), colEnd = group(hs.map((h2) => h2.x1));
+      const rowStart = group(hs.map((h2) => h2.y0)), rowEnd = group(hs.map((h2) => h2.y1));
+      const minW = Math.min(...ws), minH = Math.min(...hts);
+      let thin = true;
+      for (let i = 0; i + 1 < nc && thin; i++) {
+        const gap = Math.min(...colStart[i + 1]) - Math.max(...colEnd[i]) - 1;
+        if (gap < 1 || gap > 0.5 * minW) thin = false;
+      }
+      for (let i = 0; i + 1 < nr && thin; i++) {
+        const gap = Math.min(...rowStart[i + 1]) - Math.max(...rowEnd[i]) - 1;
+        if (gap < 1 || gap > 0.5 * minH) thin = false;
+      }
+      if (!thin) continue;
+      const fams = [...famTally.entries()].filter(([, n]) => n >= 0.08 * holePx).sort((a, b) => b[1] - a[1]);
+      if (!fams.length) continue;
+      {
+        const F2 = labs[famSeed[clab[c]]], G = labs[famSeed[fams[0][0]]];
+        if (fams.some(([f]) => f === clab[c]) || (F2[0] - G[0]) ** 2 + (F2[1] - G[1]) ** 2 + (F2[2] - G[2]) ** 2 < 25 * 25) continue;
+      }
+      const glass = {
+        x0: Math.min(...hs.map((h2) => h2.x0)),
+        y0: Math.min(...hs.map((h2) => h2.y0)),
+        x1: Math.max(...hs.map((h2) => h2.x1)),
+        y1: Math.max(...hs.map((h2) => h2.y1)),
+        label: fams[0][0],
+        fams: fams.map(([f]) => f).sort((a, b) => a - b),
+        nv: nc - 1,
+        nh: nr - 1,
+        panes: hs.length,
+        own: fams.length >= 2
+      };
+      lattices.push({ box: { x0, y0, x1, y1 }, holes: hs, glass });
+    }
+    const within = (a, b) => a.x0 >= b.x0 && a.x1 <= b.x1 && a.y0 >= b.y0 && a.y1 <= b.y1;
+    for (const L of lattices) {
+      if (lattices.some((o) => o !== L && L.holes.some((h2) => within(o.box, h2)))) continue;
+      const g = L.glass;
+      const same = glasses.some((o) => o.nv === g.nv && o.nh === g.nh && Math.abs(o.x0 - g.x0) <= tol && Math.abs(o.x1 - g.x1) <= tol && Math.abs(o.y0 - g.y0) <= tol && Math.abs(o.y1 - g.y1) <= tol);
+      if (!same) glasses.push(g);
+    }
+  }
   if (!glasses.length) return report;
-  const inside = (a, b) => a !== b && a.x0 >= b.x0 && a.x1 <= b.x1 && a.y0 >= b.y0 && a.y1 <= b.y1;
-  const glassList = glasses.filter((g) => !glasses.some((o) => inside(g, o)));
+  const tolIn = Math.max(2, 0.35 * stitch);
+  const inside = (a, b) => a !== b && a.x0 >= b.x0 - tolIn && a.x1 <= b.x1 + tolIn && a.y0 >= b.y0 - tolIn && a.y1 <= b.y1 + tolIn;
+  const areaOf = (g) => (g.x1 - g.x0 + 1) * (g.y1 - g.y0 + 1);
+  const glassList = glasses.filter((g, gi) => !glasses.some((o, oi) => inside(g, o) && (areaOf(o) > areaOf(g) || areaOf(o) === areaOf(g) && oi < gi)));
   const order = glassList.map((_, i) => i).sort((a, b) => {
     const A = glassList[a], B = glassList[b];
     return (B.x1 - B.x0) * (B.y1 - B.y0) - (A.x1 - A.x0) * (A.y1 - A.y0);
@@ -13623,7 +13788,9 @@ function regulariseWindows(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteR
     let placed = false;
     for (const k of kinds) {
       const r = glassList[k[0]], w0 = r.x1 - r.x0 + 1, h0 = r.y1 - r.y0 + 1;
-      if (r.nv !== g.nv || r.nh !== g.nh || r.fams.join() !== g.fams.join()) continue;
+      if (r.nv !== g.nv || r.nh !== g.nh) continue;
+      const sub = (a, b) => a.every((f) => b.includes(f));
+      if (r.fams.join() !== g.fams.join() && !((r.own || g.own) && (sub(r.fams, g.fams) || sub(g.fams, r.fams)))) continue;
       if (Math.abs(gw - w0) > Math.max(0.6 * sx, 0.1 * w0) || Math.abs(gh - h0) > Math.max(0.6 * sy, 0.1 * h0)) continue;
       k.push(i);
       placed = true;
@@ -13643,6 +13810,8 @@ function regulariseWindows(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteR
     const g0 = glassList[members[0]];
     const bars = g0.nv + g0.nh > 0;
     if (!bars && members.length < 2) continue;
+    const own = members.some((i) => glassList[i].own);
+    const glassFams = new Set(members.flatMap((i) => glassList[i].fams));
     const gwM = Math.round(median3(members.map((i) => glassList[i].x1 - glassList[i].x0 + 1)));
     const ghM = Math.round(median3(members.map((i) => glassList[i].y1 - glassList[i].y0 + 1)));
     const ext = Math.max(Math.round(2 * stitch), Math.round(0.6 * Math.min(gwM, ghM)));
@@ -13753,10 +13922,11 @@ function regulariseWindows(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteR
     if (bars && !ringed && members.length < 2) continue;
     {
       let agree = 0, n = 0;
+      const as = (L) => own && L >= 0 && glassFams.has(fam[L]) ? -2 : L;
       for (let v = ext - out.t; v < ext + ghM + out.b; v++) {
         for (let u = ext - out.l; u < ext + gwM + out.r; u++) {
           n++;
-          if (avg[v * FW + u] === avg[v * FW + (FW - 1 - u)]) agree++;
+          if (as(avg[v * FW + u]) === as(avg[v * FW + (FW - 1 - u)])) agree++;
         }
       }
       if (n && agree / n >= 0.9) avg = votesFor(true);
@@ -13768,7 +13938,6 @@ function regulariseWindows(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteR
     const Bw = gwM + out.l + out.r, Bh = ghM + out.t + out.b;
     const bx = ext - out.l, by = ext - out.t;
     const mx = Math.min(bx, Math.round(sx)), my = Math.min(by, Math.round(sy));
-    const glassFams = new Set(g0.fams);
     const famAt = (q) => avg[q] >= 0 ? glassFams.has(fam[avg[q]]) ? g0.fams[0] : fam[avg[q]] : -1;
     const colSig = (u) => {
       const s = new Int16Array(Bh);
@@ -13780,8 +13949,9 @@ function regulariseWindows(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteR
       for (let u = 0; u < Bw; u++) s[u] = famAt((v + by) * FW + u + bx);
       return s;
     };
-    const xb0 = readBands(colSig, Bw, sx);
-    const yb0 = readBands(rowSig, Bh, sy);
+    const barsOnly = (bands, px, glassStart, glassLen) => bands.map((bd) => bd.line && (bd.b - bd.a) / px < 0.5 && !(bd.a >= glassStart - 2 && bd.b <= glassStart + glassLen + 2) ? { ...bd, line: false } : bd);
+    const xb0 = barsOnly(readBands(colSig, Bw, sx), sx, out.l, gwM);
+    const yb0 = barsOnly(readBands(rowSig, Bh, sy), sy, out.t, ghM);
     if (xb0.length < 1 || yb0.length < 1) continue;
     const partners = (bands, glassMid) => bands.map((bd, i) => {
       const w2 = bd.b - bd.a, m = 2 * glassMid - (bd.a + bd.b) / 2;
@@ -13853,7 +14023,8 @@ function regulariseWindows(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteR
         const line = bands.map((bd) => bd.line);
         const pair = partners(bands, glassMid);
         const cls = classes(bands, at, pair, [glassStart, glassStart + glassLen]);
-        const optional = bands.map((bd, i) => !bd.line && pair[i] < 0 && widths[i] < 0.5);
+        const glassEnd = glassStart + glassLen;
+        const optional = bands.map((bd, i) => !bd.line && widths[i] < 0.5 && (pair[i] < 0 || !(bd.a >= glassStart - 2 && bd.b <= glassEnd + 2) && Math.abs(bd.b - glassStart) > 2 && Math.abs(bd.a - glassEnd) > 2));
         const penalty = set.none ? 6 * set.removed : 1 * set.removed;
         for (const o of quantise(widths, line, cls, false, optional)) all.push({ bands, k: o.k, cost: o.cost + penalty });
       }
@@ -13883,6 +14054,7 @@ function regulariseWindows(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteR
         if (xi < 0 || yj < 0 || xi >= xb2.length || yj >= yb2.length || !outerX(xi) || !outerY(yj)) continue;
         const wx = (xb2[xi].b - xb2[xi].a) / sx, wy = (yb2[yj].b - yb2[yj].a) / sy;
         if (Math.min(wx, wy) / Math.max(wx, wy) < 0.65) continue;
+        if (Math.min(wx, wy) < 0.5) continue;
         if (domFam(xb2[xi], true) === domFam(yb2[yj], false)) pairs.push([xi, yj]);
       }
       return pairs;
@@ -13918,15 +14090,30 @@ function regulariseWindows(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteR
       }
     }
     if (!kx || !ky) continue;
+    {
+      const gBars = xb.filter((bd) => bd.line && bd.a >= out.l - 1 && bd.b <= out.l + gwM + 1).length + yb.filter((bd) => bd.line && bd.a >= out.t - 1 && bd.b <= out.t + ghM + 1).length;
+      if (!gBars && !(ringed && members.length >= 2)) continue;
+    }
     if (!twin && xb.length === xb0.length) acrossDone.push({ widths: xb0.map((bd) => (bd.b - bd.a) / sx), line: xb0.map((bd) => bd.line), k: kx });
     const tw0 = kx.reduce((s, k) => s + k, 0), th0 = ky.reduce((s, k) => s + k, 0);
     if (tw0 < 3 || th0 < 3) continue;
     const xs = [[bx - mx, bx]], ys = [[by - my, by]];
+    const xsPart = [[bx - mx, bx]], ysPart = [[by - my, by]];
+    const part = (a, b, k, n) => {
+      const p0 = a + Math.round(k * (b - a) / n), p1 = a + Math.round((k + 1) * (b - a) / n);
+      return [p0, Math.max(p0 + 1, p1)];
+    };
     xb.forEach((bd, i) => {
-      for (let k = 0; k < kx[i]; k++) xs.push([bd.a + bx, bd.b + bx]);
+      for (let k = 0; k < kx[i]; k++) {
+        xs.push([bd.a + bx, bd.b + bx]);
+        xsPart.push(part(bd.a + bx, bd.b + bx, k, kx[i]));
+      }
     });
     yb.forEach((bd, i) => {
-      for (let k = 0; k < ky[i]; k++) ys.push([bd.a + by, bd.b + by]);
+      for (let k = 0; k < ky[i]; k++) {
+        ys.push([bd.a + by, bd.b + by]);
+        ysPart.push(part(bd.a + by, bd.b + by, k, ky[i]));
+      }
     });
     xs.push([bx + Bw, Math.min(FW, bx + Bw + mx)]);
     ys.push([by + Bh, Math.min(FH, by + Bh + my)]);
@@ -13964,6 +14151,42 @@ function regulariseWindows(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteR
     }
     const colours = /* @__PURE__ */ new Set();
     for (let j = 1; j < th - 1; j++) for (let i = 1; i < tw - 1; i++) if (tpl[j * tw + i] >= 0) colours.add(tpl[j * tw + i]);
+    const glassAt = (g, i, j) => {
+      const xa = mapX(g, xsPart[i][0]), xb2 = mapX(g, xsPart[i][1] - 1), ya = mapY(g, ysPart[j][0]), yb2 = mapY(g, ysPart[j][1] - 1);
+      const tally = /* @__PURE__ */ new Map();
+      let n = 0, inGlass = 0;
+      for (let y = Math.max(0, Math.min(ya, yb2)); y <= Math.min(srcH - 1, Math.max(ya, yb2)); y++) {
+        for (let x = Math.max(0, Math.min(xa, xb2)); x <= Math.min(srcW - 1, Math.max(xa, xb2)); x++) {
+          n++;
+          const L = label[y * srcW + x];
+          if (!glassFams.has(fam[L])) continue;
+          inGlass++;
+          tally.set(L, (tally.get(L) ?? 0) + 1);
+        }
+      }
+      if (!n || inGlass < 0.5 * n) return -1;
+      let best = -1, bn = 0;
+      for (const [k, c] of tally) if (c > bn) {
+        bn = c;
+        best = k;
+      }
+      return best;
+    };
+    if (own) {
+      for (const i of members) {
+        const g = glassList[i];
+        const tally = /* @__PURE__ */ new Map();
+        let n = 0;
+        for (let y = g.y0; y <= g.y1; y++) for (let x = g.x0; x <= g.x1; x++) {
+          const L = label[y * srcW + x];
+          if (glassFams.has(fam[L])) {
+            tally.set(L, (tally.get(L) ?? 0) + 1);
+            n++;
+          }
+        }
+        for (const [L, c] of tally) if (c >= 0.02 * n) colours.add(L);
+      }
+    }
     let gx = 0, gy = 0;
     xb.forEach((bd, i) => {
       if (bd.a >= out.l - 1 && bd.b <= out.l + gwM + 1) gx += kx[i];
@@ -13971,7 +14194,7 @@ function regulariseWindows(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteR
     yb.forEach((bd, i) => {
       if (bd.a >= out.t - 1 && bd.b <= out.t + ghM + 1) gy += ky[i];
     });
-    plans.push({ members, tpl, tw, th, wall, colours, shift: [(out.r - out.l) / 2 / sx, (out.b - out.t) / 2 / sy], avg, FW, ext, gw: gwM, gh: ghM, out });
+    plans.push({ members, tpl, tw, th, wall, colours, shift: [(out.r - out.l) / 2 / sx, (out.b - out.t) / 2 / sy], avg, FW, ext, gw: gwM, gh: ghM, out, own, glassFams, glassAt });
     report.kinds.push({ windows: members.length, size: [tw - 2, th - 2], glass: [gx, gy], bars: [xb.filter((bd) => bd.line).length, yb.filter((bd) => bd.line).length] });
   }
   if (!plans.length) return report;
@@ -14187,13 +14410,21 @@ function regulariseWindows(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteR
       if (gx < 0 || gy < 0 || gx >= W || gy >= H) continue;
       const cell = gy * W + gx;
       if (keep && keep[cell]) continue;
-      const wantPic = pl.tpl[j * pl.tw + i];
+      let wantPic = pl.tpl[j * pl.tw + i];
       if (wantPic < 0) continue;
+      const margin = i === 0 || j === 0 || i === pl.tw - 1 || j === pl.th - 1;
+      let ownGlass = false;
+      if (pl.own && !margin && pl.glassFams.has(fam[wantPic])) {
+        const L = pl.glassAt(g, i, j);
+        if (L >= 0) {
+          wantPic = L;
+          ownGlass = true;
+        }
+      }
       const want = wantPic === pl.wall ? wallT : wantPic;
       const px0 = Math.floor((gx - ox) * sx), px1 = Math.ceil((gx - ox + 1) * sx) - 1;
       const py0 = Math.floor((gy - oy) * sy), py1 = Math.ceil((gy - oy + 1) * sy) - 1;
       const [own, ownShare] = strip(px0, py0, px1, py1);
-      const margin = i === 0 || j === 0 || i === pl.tw - 1 || j === pl.th - 1;
       if (margin) {
         if (wantPic === pl.wall) {
           if (grid[cell] !== wallT && (coloursT.has(grid[cell]) && own === pl.wall && ownShare >= 0.5 || overOwn(gx, gy))) toWall(cell);
@@ -14205,7 +14436,7 @@ function regulariseWindows(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteR
         }
         continue;
       }
-      if (ownShare >= 0.5 && own >= 0 && farFrom(own, pl)) continue;
+      if (!ownGlass && ownShare >= 0.5 && own >= 0 && farFrom(own, pl)) continue;
       if (grid[cell] === want) continue;
       usage[String(grid[cell])] = Math.max(0, (usage[String(grid[cell])] ?? 0) - 1);
       grid[cell] = want;

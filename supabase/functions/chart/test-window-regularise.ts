@@ -188,3 +188,55 @@ Deno.test("a window placed in its mirrored spot leaves no frame beside it", () =
     assertEquals(stray, 0, `frame left beside window at ${JSON.stringify(b)}`);
   }
 });
+
+Deno.test("windows with curtains drawn are found, charted alike, and keep their own curtains", () => {
+  // A cream frame and bars, dark glass, and sage curtains drawn differently
+  // in each window: no pane is one colour, so only the frame shows the panes.
+  const CREAM: Rgb = [240, 232, 205], DARK: Rgb = [45, 48, 52], SAGE: Rgb = [112, 124, 106], TAN: Rgb = [200, 160, 105];
+  const pal: (Rgb | null)[] = [WHITE, TAN, CREAM, DARK, SAGE];
+  const gw = 118, gh = 178, fr = 11, bar = 4;
+  const src = picture((put) => {
+    for (const [x, y, side] of [[150, 140, "left"], [603, 137, "right"]] as [number, number, string][]) {
+      put(x - fr, y - fr, x + gw + fr, y + gh + fr, CREAM);
+      put(x, y, x + gw, y + gh, DARK);
+      if (side === "left") put(x, y, x + gw * 0.22, y + gh * 0.62, SAGE);
+      else put(x + gw * 0.8, y, x + gw, y + gh, SAGE);
+      put(x + gw / 2 - bar / 2, y, x + gw / 2 + bar / 2, y + gh, CREAM);
+      for (const f of [1 / 3, 2 / 3]) put(x, y + gh * f - bar / 2, x + gw, y + gh * f + bar / 2, CREAM);
+    }
+  }, TAN);
+  const g = new Uint16Array(W * H);
+  for (let cy = 0; cy < H; cy++) for (let cx = 0; cx < W; cx++) {
+    const n = new Array(pal.length).fill(0);
+    for (let y = cy * S; y < cy * S + S; y++) for (let x = cx * S; x < cx * S + S; x++) {
+      const o = (y * W * S + x) * 3;
+      let b = 0, bd = Infinity;
+      pal.forEach((p, i) => { const d = (src[o] - p![0]) ** 2 + (src[o + 1] - p![1]) ** 2 + (src[o + 2] - p![2]) ** 2; if (d < bd) { bd = d; b = i; } });
+      n[b]++;
+    }
+    let best = 0;
+    for (let i = 1; i < n.length; i++) if (n[i] > n[best]) best = i;
+    g[cy * W + cx] = best;
+  }
+  const rep = regulariseWindows(src, W * S, H * S, g, W, H, W, H, 0, 0, pal, {});
+  assertEquals(rep.found, 2);
+  assertEquals(rep.kinds.length, 1);
+  assertEquals(rep.kinds[0].bars, [1, 2]);
+  assertEquals((rep.kinds[0].glass[1] - 2) % 3, 0);
+  // Frame and bars the same in both; what the glass shows is each window's.
+  const [a, b] = [...rep.boxes].sort((p, q) => p.x0 - q.x0);
+  assertEquals(a.x1 - a.x0, b.x1 - b.x0);
+  assertEquals(a.y1 - a.y0, b.y1 - b.y0);
+  const shape = (bx: typeof a) => patch(g, bx.x0, bx.y0, bx.x1 - bx.x0 + 1, bx.y1 - bx.y0 + 1).replaceAll("4", "3");
+  assertEquals(shape(a), shape(b));
+  const sageIn = (bx: typeof a, half: "l" | "r") => {
+    let n = 0;
+    const mid = (bx.x0 + bx.x1) / 2;
+    for (let y = bx.y0; y <= bx.y1; y++) for (let x = bx.x0; x <= bx.x1; x++) {
+      if (g[y * W + x] === 4 && (half === "l" ? x < mid : x > mid)) n++;
+    }
+    return n;
+  };
+  assert(sageIn(a, "l") > 0 && sageIn(a, "r") === 0, "left window keeps its curtain on the left");
+  assert(sageIn(b, "r") > 0 && sageIn(b, "l") === 0, "right window keeps its curtain on the right");
+});
