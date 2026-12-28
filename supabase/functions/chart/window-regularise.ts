@@ -62,6 +62,8 @@ export interface WindowReport {
   found: number;
   kinds: WindowKind[];
   stitches: number;
+  /** Each window placed, in stitches, its one-stitch margin included. */
+  boxes: { x0: number; y0: number; x1: number; y1: number }[];
 }
 
 interface Rect { x0: number; y0: number; x1: number; y1: number }
@@ -75,10 +77,10 @@ interface Glass extends Rect {
   panes: number;
 }
 
-interface Band { a: number; b: number; line: boolean }
+export interface Band { a: number; b: number; line: boolean }
 
 /** Bands of a 1-D profile of the average window (see step 4). */
-function readBands(
+export function readBands(
   sigAt: (pos: number) => Int16Array, len: number, stitch: number,
 ): Band[] {
   if (len <= 0) return [];
@@ -174,7 +176,7 @@ function readBands(
  * bars thinner than a stitch get one; the total stays near the true size.
  * Returns null when no layout is possible.
  */
-function quantise(
+export function quantise(
   widths: number[], line: boolean[], cls: number[], dropLines: boolean, optional: boolean[],
 ): { k: number[]; cost: number }[] {
   const nc = Math.max(...cls) + 1;
@@ -225,7 +227,7 @@ export function regulariseWindows(
   usage: Record<string, number>,
   keep?: Uint8Array,
 ): WindowReport {
-  const report: WindowReport = { found: 0, kinds: [], stitches: 0 };
+  const report: WindowReport = { found: 0, kinds: [], stitches: 0, boxes: [] };
   const P = srcW * srcH;
   const sx = srcW / rw, sy = srcH / rh, stitch = Math.min(sx, sy);
   if (stitch < 3) return report; // the picture is too small to see bars in
@@ -939,6 +941,7 @@ export function regulariseWindows(
       stitches++;
     }
     report.found++;
+    report.boxes.push({ x0: left - 1, y0: top - 1, x1: left - 2 + pl.tw, y1: top - 2 + pl.th });
   }
   report.stitches = stitches;
   return report;

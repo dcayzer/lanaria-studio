@@ -25,6 +25,7 @@ import { fitSilhouettes } from "./silhouette-steps.ts";
 import { keepDetails } from "./detail-keep.ts";
 import { trimToPicture } from "./edge-trim.ts";
 import { regulariseWindows } from "./window-regularise.ts";
+import { rectStructures } from "./rect-structures.ts";
 import { holeFill, gapBridge } from "./cleanup-passes.ts";
 import { mergeNearDuplicatePaletteEntries, cullTinyEntries } from "./palette-merge.ts";
 import { ciede2000 } from "./chartability.ts";
@@ -2664,9 +2665,19 @@ Deno.serve(async (req) => {
       try {
         const wprgb = outPalette.map((p) => (!p || p.id === "BG" || String(p.id).includes("NOT_STITCHABLE") ? null : hexToRgb(p.hex))) as ([number, number, number] | null)[];
         const win = regulariseWindows(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, wprgb, outUsage);
-        if (win.found) console.log("windows:", JSON.stringify(win));
+        if (win.found) console.log("windows:", JSON.stringify({ ...win, boxes: undefined }));
+        // Other rectangles (a door, the panel above it, its doorcase and
+        // steps) charted as rectangles, and blend stitches round every window
+        // and rectangle given the wall's colour (rect-structures.ts). The
+        // windows themselves are kept; their one-stitch margins may be tidied.
+        const winMask = new Uint8Array(gridW * gridH);
+        for (const b of win.boxes) {
+          for (let y = Math.max(0, b.y0 + 1); y <= Math.min(gridH - 1, b.y1 - 1); y++) for (let x = Math.max(0, b.x0 + 1); x <= Math.min(gridW - 1, b.x1 - 1); x++) winMask[y * gridW + x] = 1;
+        }
+        const rects = rectStructures(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, wprgb, outUsage, winMask);
+        if (rects.structures.length || rects.tidied) console.log("rectangles:", JSON.stringify({ structures: rects.structures, tidied: rects.tidied, stitches: rects.stitches }));
       } catch (e) {
-        console.log("windows: skipped after an error:", String(e));
+        console.log("windows and rectangles: skipped after an error:", String(e));
       }
     }
 
