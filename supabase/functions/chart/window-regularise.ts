@@ -726,6 +726,19 @@ export function regulariseWindows(
       for (const [k, n] of tally) if (n > bn) { bn = n; best = k; }
       tpl[j * tw + i] = best;
     }
+    // Beside the window, the margin carries colour only where a solid band
+    // runs right across the window (a sill or a lintel wider than it); beside
+    // the glass it is wall. (Frames a little wider in some windows of the
+    // picture than others otherwise leave a second frame down one side.)
+    for (let j = 0; j < th; j++) {
+      let solid = true;
+      for (let i = 2; i < tw - 1; i++) if (tpl[j * tw + i] !== tpl[j * tw + 1]) { solid = false; break; }
+      if (!solid || j === 0 || j === th - 1) {
+        if (j > 0 && j < th - 1) { tpl[j * tw] = wall; tpl[j * tw + tw - 1] = wall; }
+      }
+      // A side overhang is the same on both sides.
+      if (tpl[j * tw] !== tpl[j * tw + tw - 1]) { tpl[j * tw] = wall; tpl[j * tw + tw - 1] = wall; }
+    }
     const colours = new Set<number>();
     for (let j = 1; j < th - 1; j++) for (let i = 1; i < tw - 1; i++) if (tpl[j * tw + i] >= 0) colours.add(tpl[j * tw + i]);
     let gx = 0, gy = 0;
@@ -881,6 +894,29 @@ export function regulariseWindows(
       placeX.set(Math.max(c, partner), a + d);
     }
   }
+  // Which thread the chart uses for each colour of the picture (the
+  // picture's nearest thread and the chart's choice can differ: a brick
+  // charted in a deeper red). The wall put back round a window uses it.
+  const toThread = new Map<number, number>();
+  {
+    const pairs = new Map<number, Map<number, number>>();
+    for (let gy = oy; gy < oy + rh; gy++) for (let gx = ox; gx < ox + rw; gx++) {
+      const x0 = Math.max(0, Math.floor((gx - ox) * sx)), x1 = Math.min(srcW - 1, Math.ceil((gx - ox + 1) * sx) - 1);
+      const y0 = Math.max(0, Math.floor((gy - oy) * sy)), y1 = Math.min(srcH - 1, Math.ceil((gy - oy + 1) * sy) - 1);
+      if (x1 < x0 || y1 < y0) continue;
+      const [L, share] = strip(x0, y0, x1, y1);
+      if (L < 0 || share < 0.8) continue;
+      const g = grid[gy * W + gx];
+      if (!pairs.has(L)) pairs.set(L, new Map());
+      pairs.get(L)!.set(g, (pairs.get(L)!.get(g) ?? 0) + 1);
+    }
+    for (const [L, m] of pairs) {
+      let best = -1, bn = 0;
+      for (const [g, c] of m) if (c > bn) { bn = c; best = g; }
+      if (best >= 0 && paletteRgb[best]) toThread.set(L, best);
+    }
+  }
+  const T = (L: number) => (L >= 0 ? toThread.get(L) ?? L : L);
   const farFrom = (c: number, pl: Plan) => {
     const a = labs[c];
     if (!a) return false;
@@ -902,14 +938,39 @@ export function regulariseWindows(
       else left = Math.round(2 * axis - bw - Math.round((2 * axis - cxs) - bw / 2));
     } else left = Math.round(cxs - bw / 2);
     const top = Math.round(s.cy - bh / 2);
+    // This window in the picture, in pixels. Where the window has been
+    // moved to line up with the others, the stitches over the picture's own
+    // window that the stitch window no longer covers go back to the wall.
+    const g = glassList[s.win];
+    // (Reaching a little past the kind's usual frame: this window's own
+    // frame may be a little wider in the picture.)
+    const reach = Math.max(2, 0.6 * stitch);
+    const own0 = { x0: g.x0 - pl.out.l - reach, y0: g.y0 - pl.out.t - reach, x1: g.x1 + pl.out.r + 1 + reach, y1: g.y1 + pl.out.b + 1 + reach };
+    const overOwn = (gx: number, gy: number) => {
+      const a0 = (gx - ox) * sx, a1 = (gx - ox + 1) * sx, b0 = (gy - oy) * sy, b1 = (gy - oy + 1) * sy;
+      const ix = Math.max(0, Math.min(a1, own0.x1) - Math.max(a0, own0.x0)), iy = Math.max(0, Math.min(b1, own0.y1) - Math.max(b0, own0.y0));
+      return (ix * iy) / ((a1 - a0) * (b1 - b0)) >= 0.5;
+    };
+    // The wall in the chart's own thread for it; the window's own colours
+    // stay the picture's (the chart may have merged two shades of glass
+    // that the window step brings back).
+    const wallT = T(pl.wall);
+    const coloursT = new Set([...pl.colours, ...[...pl.colours].map(T)]);
+    const toWall = (cell: number) => {
+      usage[String(grid[cell])] = Math.max(0, (usage[String(grid[cell])] ?? 0) - 1);
+      grid[cell] = wallT;
+      usage[String(wallT)] = (usage[String(wallT)] ?? 0) + 1;
+      stitches++;
+    };
     // Stamp: the window itself, then its one-stitch margin.
     for (let j = 0; j < pl.th; j++) for (let i = 0; i < pl.tw; i++) {
       const gx = left - 1 + i, gy = top - 1 + j;
       if (gx < 0 || gy < 0 || gx >= W || gy >= H) continue;
       const cell = gy * W + gx;
       if (keep && keep[cell]) continue;
-      const want = pl.tpl[j * pl.tw + i];
-      if (want < 0) continue;
+      const wantPic = pl.tpl[j * pl.tw + i];
+      if (wantPic < 0) continue;
+      const want = wantPic === pl.wall ? wallT : wantPic;
       // What the picture has under this stitch, for this window.
       const px0 = Math.floor((gx - ox) * sx), px1 = Math.ceil((gx - ox + 1) * sx) - 1;
       const py0 = Math.floor((gy - oy) * sy), py1 = Math.ceil((gy - oy + 1) * sy) - 1;
@@ -917,13 +978,11 @@ export function regulariseWindows(
       const margin = i === 0 || j === 0 || i === pl.tw - 1 || j === pl.th - 1;
       if (margin) {
         // Just outside the window: stray window colours go back to the wall
-        // where the picture there is wall.
-        if (want === pl.wall && pl.colours.has(grid[cell]) && grid[cell] !== pl.wall && own === pl.wall && ownShare >= 0.5) {
-          usage[String(grid[cell])] = Math.max(0, (usage[String(grid[cell])] ?? 0) - 1);
-          grid[cell] = pl.wall;
-          usage[String(pl.wall)] = (usage[String(pl.wall)] ?? 0) + 1;
-          stitches++;
-        } else if (want !== pl.wall && pl.colours.has(own) && grid[cell] !== want) {
+        // where the picture there is wall, and so does anything over the
+        // picture's own window that the stitch window has moved off.
+        if (wantPic === pl.wall) {
+          if (grid[cell] !== wallT && ((coloursT.has(grid[cell]) && own === pl.wall && ownShare >= 0.5) || overOwn(gx, gy))) toWall(cell);
+        } else if (pl.colours.has(own) && grid[cell] !== want) {
           usage[String(grid[cell])] = Math.max(0, (usage[String(grid[cell])] ?? 0) - 1);
           grid[cell] = want;
           usage[String(want)] = (usage[String(want)] ?? 0) + 1;
@@ -939,6 +998,14 @@ export function regulariseWindows(
       grid[cell] = want;
       usage[String(want)] = (usage[String(want)] ?? 0) + 1;
       stitches++;
+    }
+    // One stitch further out: window colours over the picture's own window.
+    for (let gy = top - 2; gy <= top - 3 + pl.th + 2; gy++) for (let gx = left - 2; gx <= left - 3 + pl.tw + 2; gx++) {
+      if (gx < 0 || gy < 0 || gx >= W || gy >= H) continue;
+      if (gx > left - 2 && gx < left - 3 + pl.tw + 2 && gy > top - 2 && gy < top - 3 + pl.th + 2) continue;
+      const cell = gy * W + gx;
+      if (keep && keep[cell]) continue;
+      if (grid[cell] !== wallT && coloursT.has(grid[cell]) && overOwn(gx, gy)) toWall(cell);
     }
     report.found++;
     report.boxes.push({ x0: left - 1, y0: top - 1, x1: left - 2 + pl.tw, y1: top - 2 + pl.th });

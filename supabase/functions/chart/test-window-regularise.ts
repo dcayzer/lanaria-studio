@@ -166,3 +166,25 @@ Deno.test("a lighter upper sash and uneven rows still make one window with even 
   // Equal panes: glass height is two bars plus three equal rows.
   assertEquals((rep.kinds[0].glass[1] - 2) % 3, 0);
 });
+
+Deno.test("a window placed in its mirrored spot leaves no frame beside it", () => {
+  // The middle window sits 11 pixels (two-thirds of a stitch) right of the
+  // front's centre in the picture; it is moved into its mirrored place, and
+  // the picture's frame edge it leaves behind must go back to wall.
+  const src = picture((put) => {
+    sash(put, 100, 120, 76, 140);
+    sash(put, 415, 120, 76, 140);
+    sash(put, 709, 120, 76, 140);
+  });
+  const g = chart(src);
+  const rep = run(src, g);
+  assertEquals(rep.found, 3);
+  for (const b of rep.boxes) {
+    let stray = 0;
+    // Beside the window, level with its glass: wall only.
+    for (let y = b.y0 + 2; y <= b.y1 - 3; y++) for (const x of [b.x0 - 1, b.x0, b.x1, b.x1 + 1]) {
+      if (x >= 0 && x < W && (g[y * W + x] === 3 || g[y * W + x] === 2)) stray++;
+    }
+    assertEquals(stray, 0, `frame left beside window at ${JSON.stringify(b)}`);
+  }
+});
