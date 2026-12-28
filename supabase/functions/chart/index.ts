@@ -19,6 +19,7 @@ import { redrawSmallLettering } from "./lettering.ts";
 import { foldRareShades } from "./rare-shades.ts";
 import { tidyLoneStitches } from "./lone-stitches.ts";
 import { enforceMinimumPatch, foldMinorShades, holdColourCount } from "./min-patch.ts";
+import { easeSmallOutlines } from "./small-outlines.ts";
 // Heritage colour economy (see the step before the three-stitch minimum).
 const HERITAGE_SAME_SHADE = 7;   // CIELAB: shades this close look the same once stitched
 const HERITAGE_SLIVER = 0.01;    // share of the design below which a shade is a sliver
@@ -562,6 +563,26 @@ Deno.serve(async (req) => {
     } else {
       rh = gridH;
       rw = Math.max(1, Math.round(gridH * srcRatio));
+    }
+    // Outlines too thin for a stitch, on a motif small enough that they would
+    // overwhelm it, are eased before charting (small-outlines.ts). Flat
+    // artwork only; geometric designs and Heritage keep their own handling.
+    // The eye finder above has already taken its copy of the picture.
+    if (inputType !== "photo" && !geometric && artStyle !== "heritage") {
+      const bm = img.bitmap, n = img.width * img.height;
+      const rgb = new Uint8Array(n * 3);
+      for (let i = 0; i < n; i++) {
+        const a = bm[i * 4 + 3] / 255;
+        for (let c = 0; c < 3; c++) rgb[i * 3 + c] = Math.round(bm[i * 4 + c] * a + 255 * (1 - a));
+      }
+      const eased = easeSmallOutlines(rgb, img.width, img.height, rw);
+      console.log("small outlines:", JSON.stringify(eased));
+      if (eased.applied) {
+        for (let i = 0; i < n; i++) {
+          if (rgb[i * 3] === bm[i * 4] && rgb[i * 3 + 1] === bm[i * 4 + 1] && rgb[i * 3 + 2] === bm[i * 4 + 2]) continue;
+          bm[i * 4] = rgb[i * 3]; bm[i * 4 + 1] = rgb[i * 3 + 1]; bm[i * 4 + 2] = rgb[i * 3 + 2]; bm[i * 4 + 3] = 255;
+        }
+      }
     }
     const resized = areaAverageResize(img, rw, rh);
 
