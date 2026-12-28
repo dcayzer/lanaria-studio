@@ -188,3 +188,11 @@ Deno.test("over the count, a near shade covering a real area (a duck's chest) is
   assertEquals(r.folded.length, 0);
   assert(g.includes(2));
 });
+
+Deno.test("a Heritage ceiling merges the two most alike shades first, whatever their size", () => {
+  // Greens 1 and 2 are the most alike, both large areas (2 the smaller); red 4 and near black 3 stand apart.
+  const { g } = grid([...Array(10)].map(() => "0000" + "1".repeat(11) + "2".repeat(9) + "4".repeat(8) + "33"));
+  const r = holdColourCount(g, PAL, usageOf(g), 4, undefined, Infinity, Infinity);
+  assertEquals(r.folded.map((f) => [f.from, f.to]), [[2, 1]]);
+  assert(g.includes(3) && g.includes(4) && !g.includes(2));
+});

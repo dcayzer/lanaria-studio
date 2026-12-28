@@ -19,6 +19,7 @@ import { redrawSmallLettering } from "./lettering.ts";
 import { foldRareShades } from "./rare-shades.ts";
 import { tidyLoneStitches } from "./lone-stitches.ts";
 import { enforceMinimumPatch, foldMinorShades, holdColourCount } from "./min-patch.ts";
+const HERITAGE_MAX_COLOURS = 15;
 import { traceSoftLines } from "./pale-lines.ts";
 import { traceDrawnLines } from "./drawn-lines.ts";
 import { closeOutlines } from "./outline-close.ts";
@@ -2754,6 +2755,17 @@ Deno.serve(async (req) => {
     if (userSetMaxColours) {
       const held = holdColourCount(remapped, outPalette, outUsage, maxColours, eyeCells);
       if (held.folded.length) console.log("colour count held:", JSON.stringify(held));
+    }
+
+    // A Heritage picture with no number of colours chosen has at most 15
+    // (Delaney, 28 Dec 2026: a duck came out with 21, many of them very
+    // alike). The two most alike shades are merged, the one with fewer
+    // stitches taking the other's colour, until 15 remain; a colour that
+    // stands apart is never the most alike, so it stays. Eyes and the
+    // background are never merged.
+    if (artStyle === "heritage" && !userSetMaxColours) {
+      const held = holdColourCount(remapped, outPalette, outUsage, HERITAGE_MAX_COLOURS, eyeCells, Infinity, Infinity);
+      if (held.folded.length) console.log("heritage colours held:", JSON.stringify(held));
     }
 
     // A picture the stitcher uploads, with no number of colours chosen: shades
