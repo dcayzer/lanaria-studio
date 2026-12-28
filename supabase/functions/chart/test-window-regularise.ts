@@ -240,3 +240,59 @@ Deno.test("windows with curtains drawn are found, charted alike, and keep their 
   assert(sageIn(a, "l") > 0 && sageIn(a, "r") === 0, "left window keeps its curtain on the left");
   assert(sageIn(b, "r") > 0 && sageIn(b, "l") === 0, "right window keeps its curtain on the right");
 });
+
+Deno.test("curtained windows in a soft picture, on a wall close to the frame's colour, are still found", () => {
+  // The picture as an image generator gives it: edges softened, thin bars
+  // blurred into the glass, and a wall only a little darker than the frame.
+  const CREAM: Rgb = [236, 227, 191], DARK: Rgb = [45, 48, 52], SAGE: Rgb = [112, 124, 106], WALL2: Rgb = [225, 194, 152];
+  const pal: (Rgb | null)[] = [WHITE, WALL2, CREAM, DARK, SAGE];
+  const gw = 118, gh = 178, fr = 9, bar = 5;
+  const sharp = picture((put) => {
+    for (const [x, y, side] of [[150, 140, "left"], [603, 137, "right"]] as [number, number, string][]) {
+      put(x - fr, y - fr, x + gw + fr, y + gh + fr, CREAM);
+      put(x, y, x + gw, y + gh, DARK);
+      if (side === "left") put(x, y, x + gw * 0.22, y + gh * 0.62, SAGE);
+      else put(x + gw * 0.8, y, x + gw, y + gh, SAGE);
+      put(x + gw / 2 - bar / 2, y, x + gw / 2 + bar / 2, y + gh, CREAM);
+      for (const f of [1 / 3, 2 / 3]) put(x, y + gh * f - bar / 2, x + gw, y + gh * f + bar / 2, CREAM);
+    }
+  }, WALL2);
+  // A 5-pixel blur.
+  const PW = W * S, PH = H * S, r = 2;
+  const src = new Uint8Array(sharp.length);
+  for (let y = 0; y < PH; y++) for (let x = 0; x < PW; x++) for (let ch = 0; ch < 3; ch++) {
+    let sum = 0, n = 0;
+    for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
+      const xx = x + dx, yy = y + dy;
+      if (xx < 0 || yy < 0 || xx >= PW || yy >= PH) continue;
+      sum += sharp[(yy * PW + xx) * 3 + ch]; n++;
+    }
+    src[(y * PW + x) * 3 + ch] = Math.round(sum / n);
+  }
+  const g = new Uint16Array(W * H);
+  for (let cy = 0; cy < H; cy++) for (let cx = 0; cx < W; cx++) {
+    const n = new Array(pal.length).fill(0);
+    for (let y = cy * S; y < cy * S + S; y++) for (let x = cx * S; x < cx * S + S; x++) {
+      const o = (y * PW + x) * 3;
+      let b = 0, bd = Infinity;
+      pal.forEach((p, i) => { const d = (src[o] - p![0]) ** 2 + (src[o + 1] - p![1]) ** 2 + (src[o + 2] - p![2]) ** 2; if (d < bd) { bd = d; b = i; } });
+      n[b]++;
+    }
+    let best = 0;
+    for (let i = 1; i < n.length; i++) if (n[i] > n[best]) best = i;
+    g[cy * W + cx] = best;
+  }
+  const rep = regulariseWindows(src, PW, PH, g, W, H, W, H, 0, 0, pal, {});
+  assertEquals(rep.found, 2);
+  assertEquals(rep.kinds.length, 1);
+  assertEquals(rep.kinds[0].bars, [1, 2]);
+  // Every bar a full line of frame across the glass.
+  const [a] = [...rep.boxes].sort((p, q) => p.x0 - q.x0);
+  let barRows = 0;
+  for (let y = a.y0 + 1; y < a.y1; y++) {
+    let cream = 0;
+    for (let x = a.x0 + 1; x < a.x1; x++) if (g[y * W + x] === 2) cream++;
+    if (cream >= a.x1 - a.x0 - 3) barRows++;
+  }
+  assert(barRows >= 4, `frame top, two bars and frame bottom run right across (found ${barRows})`);
+});

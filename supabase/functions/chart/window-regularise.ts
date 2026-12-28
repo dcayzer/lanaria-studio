@@ -84,6 +84,11 @@ interface Glass extends Rect {
   /** Its panes hold more than one colour (curtains drawn, a room seen
    *  through): each window then keeps what its own glass shows. */
   own?: boolean;
+  /** Where its bars are, in pixels from the glass's left and top edges, when
+   *  they were read straight from the picture (glass found by its frame). */
+  barsX?: [number, number][]; barsY?: [number, number][];
+  /** The frame's thread, for those bars. */
+  frameLabel?: number;
 }
 
 export interface Band { a: number; b: number; line: boolean }
@@ -186,7 +191,7 @@ export function readBands(
  * Returns null when no layout is possible.
  */
 export function quantise(
-  widths: number[], line: boolean[], cls: number[], dropLines: boolean, optional: boolean[],
+  widths: number[], line: boolean[], cls: number[], dropLines: boolean, optional: boolean[], fixed?: (number | undefined)[],
 ): { k: number[]; cost: number }[] {
   const nc = Math.max(...cls) + 1;
   const n = new Array(nc).fill(0), w = new Array(nc).fill(0), isLine = new Array(nc).fill(false), opt = new Array(nc).fill(true);
@@ -194,7 +199,10 @@ export function quantise(
   for (let c = 0; c < nc; c++) w[c] /= n[c];
   const total = widths.reduce((s, x) => s + x, 0);
   const options: number[][] = [];
+  const fix: (number | undefined)[] = new Array(nc).fill(undefined);
+  if (fixed) for (let i = 0; i < widths.length; i++) if (fixed[i] !== undefined) fix[cls[i]] = fixed[i];
   for (let c = 0; c < nc; c++) {
+    if (fix[c] !== undefined) { options.push([fix[c]!]); continue; }
     if (isLine[c]) { options.push(dropLines ? [0] : [1]); continue; }
     const lo = Math.max(1, Math.floor(w[c]) - 1), hi = Math.max(1, Math.ceil(w[c]) + 1);
     const o: number[] = opt[c] ? [0] : [];
@@ -244,6 +252,14 @@ export function regulariseWindows(
   // ---- The picture as the chart's threads (soft edges decided first). ----
   const rgb = unblendSoftEdges(src instanceof Uint8Array ? src : Uint8Array.from(src), srcW, srcH);
   const threads = paletteRgb.map((c, i) => (c ? i : -1)).filter((i) => i >= 0);
+  // The picture's own colour at a pixel (for reading bars straight from it).
+  const plabCache = new Map<number, Rgb>();
+  const plabAt = (o: number): Rgb => {
+    const key = ((rgb[o] >> 2) << 12) | ((rgb[o + 1] >> 2) << 6) | (rgb[o + 2] >> 2);
+    let v = plabCache.get(key);
+    if (!v) { v = lab(rgb[o], rgb[o + 1], rgb[o + 2]); plabCache.set(key, v); }
+    return v;
+  };
   if (!threads.length) return report;
   const labs = paletteRgb.map((c) => (c ? lab(c[0], c[1], c[2]) : null));
   const cache = new Map<number, number>();
@@ -399,13 +415,14 @@ export function regulariseWindows(
       label: clab[members[0]], fams: [...new Set(members.map((c) => clab[c]))].sort((a, b) => a - b), nv: nc - 1, nh: nr - 1, panes: members.length,
     });
   }
-  // ---- Glass seen through a frame: the panes are the holes in one piece of
-  // frame and bars, whatever the glass shows (curtains drawn, a plant on the
-  // sill, a lit room). The panes are then rectangles of mixed colours, which
-  // the look for one-colour panes above cannot see. ----
+  // ---- Glass seen through a frame: what one piece of frame encloses, split
+  // by bars read straight from the picture, whatever the glass shows
+  // (curtains drawn, a plant on the sill, a lit room). The panes are then
+  // rectangles of mixed colours, which the look for one-colour panes above
+  // cannot see; and in a soft or compressed picture the bars may be broken
+  // in places, which a look at whole lines across the glass does not mind. ----
   {
-    const tol = Math.max(2, stitch * 0.2);
-    const lattices: { box: Rect; holes: Rect[]; glass: Glass }[] = [];
+    const lattices: { box: Rect; glass: Glass }[] = [];
     for (let c = 0; c < carea.length; c++) {
       const x0 = cx0[c], y0 = cy0[c], x1 = cx1[c], y1 = cy1[c];
       const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
@@ -438,109 +455,99 @@ export function regulariseWindows(
           if (n >= 0 && loc[n] === 0) { loc[n] = -2; q[qt++] = n; }
         }
       }
-      const holes: Rect[] = [];
+      // The glass: what the frame encloses (the bars inside it may be broken
+      // where a curtain or the picture's softness runs into them).
+      let encl = 0;
+      const rowsE = new Int32Array(bh), colsE = new Int32Array(bw);
       const famTally = new Map<number, number>();
-      let bad = false, holePx = 0;
-      for (let s0 = 0; s0 < bw * bh && !bad; s0++) {
-        if (loc[s0] !== 0) continue;
-        const id = holes.length + 1;
-        qh = 0; qt = 0; q[qt++] = s0; loc[s0] = id;
-        let hx0 = bw, hy0 = bh, hx1 = -1, hy1 = -1, area = 0;
-        const tally = new Map<number, number>();
-        while (qh < qt) {
-          const k = q[qh++], x = k % bw, y = (k / bw) | 0;
-          area++;
-          if (x < hx0) hx0 = x; if (x > hx1) hx1 = x; if (y < hy0) hy0 = y; if (y > hy1) hy1 = y;
-          const f = flabel[(y + y0) * srcW + x + x0];
-          tally.set(f, (tally.get(f) ?? 0) + 1);
-          for (const n of [x > 0 ? k - 1 : -1, x < bw - 1 ? k + 1 : -1, y > 0 ? k - bw : -1, y < bh - 1 ? k + bw : -1]) {
-            if (n >= 0 && loc[n] === 0) { loc[n] = id; q[qt++] = n; }
-          }
-        }
-        // Its true edges: the rows and columns it mostly fills (where a pane
-        // meets a bar in a shade of their own, it runs a little into the bar).
-        {
-          const rows = new Int32Array(hy1 - hy0 + 1), cols = new Int32Array(hx1 - hx0 + 1);
-          for (let y = hy0; y <= hy1; y++) for (let x = hx0; x <= hx1; x++) if (loc[y * bw + x] === id) { rows[y - hy0]++; cols[x - hx0]++; }
-          const rMax = Math.max(...rows), cMax = Math.max(...cols);
-          let r0 = 0, r1 = rows.length - 1, c0 = 0, c1 = cols.length - 1;
-          while (r0 < r1 && rows[r0] < 0.5 * rMax) r0++;
-          while (r1 > r0 && rows[r1] < 0.5 * rMax) r1--;
-          while (c0 < c1 && cols[c0] < 0.5 * cMax) c0++;
-          while (c1 > c0 && cols[c1] < 0.5 * cMax) c1--;
-          let inside = 0;
-          for (let y = hy0 + r0; y <= hy0 + r1; y++) for (let x = hx0 + c0; x <= hx0 + c1; x++) if (loc[y * bw + x] === id) inside++;
-          if (inside >= 0.75 * area) { hx1 = hx0 + c1; hy1 = hy0 + r1; hx0 += c0; hy0 += r0; area = inside; }
-        }
-        const hw = hx1 - hx0 + 1, hh = hy1 - hy0 + 1;
-        if (hw < minSide || hh < minSide) {
-          // A speck in the frame is nothing; a shape that is not a pane means
-          // this is not a window's frame (a wall round a door).
-          if (area >= minSide * minSide) bad = true;
-          holes.push({ x0: -1, y0: -1, x1: -1, y1: -1 });
-          continue;
-        }
-        if (area / (hw * hh) < 0.85) { bad = true; break; }
-        holes.push({ x0: hx0 + x0, y0: hy0 + y0, x1: hx1 + x0, y1: hy1 + y0 });
-        holePx += area;
-        for (const [f, n] of tally) famTally.set(f, (famTally.get(f) ?? 0) + n);
+      for (let y = 0; y < bh; y++) for (let x = 0; x < bw; x++) {
+        if (loc[y * bw + x] !== 0) continue;
+        encl++; rowsE[y]++; colsE[x]++;
+        const f = flabel[(y + y0) * srcW + x + x0];
+        famTally.set(f, (famTally.get(f) ?? 0) + 1);
       }
-      if (bad) continue;
-      const hs = holes.filter((h) => h.x0 >= 0);
-      if (hs.length < 2) continue;
-      // A full grid of panes of about one size, split by thin bars.
-      const ws = hs.map((h) => h.x1 - h.x0 + 1), hts = hs.map((h) => h.y1 - h.y0 + 1);
-      if (Math.min(...ws) / Math.max(...ws) < 0.6 || Math.min(...hts) / Math.max(...hts) < 0.6) continue;
-      // (A pane's edge may run a few pixels into a bar where they meet in a
-      // shade of their own.)
-      const gtol = Math.max(tol, 0.25 * Math.min(...ws, ...hts));
-      const nc = spread(hs.map((h) => h.x0), gtol), nr = spread(hs.map((h) => h.y0), gtol);
-      if (nc * nr !== hs.length) continue;
-      if (spread(hs.map((h) => h.x1), gtol) !== nc || spread(hs.map((h) => h.y1), gtol) !== nr) continue;
-      const group = (v: number[]) => {
-        const s1 = [...v].sort((a, b) => a - b);
-        const out: number[][] = [];
-        for (const x of s1) {
-          const last = out[out.length - 1];
-          if (last && x - last[last.length - 1] <= gtol) last.push(x); else out.push([x]);
-        }
-        return out;
-      };
-      const colStart = group(hs.map((h) => h.x0)), colEnd = group(hs.map((h) => h.x1));
-      const rowStart = group(hs.map((h) => h.y0)), rowEnd = group(hs.map((h) => h.y1));
-      const minW = Math.min(...ws), minH = Math.min(...hts);
-      let thin = true;
-      for (let i = 0; i + 1 < nc && thin; i++) {
-        const gap = Math.min(...colStart[i + 1]) - Math.max(...colEnd[i]) - 1;
-        if (gap < 1 || gap > 0.5 * minW) thin = false;
+      if (encl < 2 * minSide * minSide) continue;
+      let r0 = 0, r1 = bh - 1, c0 = 0, c1 = bw - 1;
+      {
+        const rM = Math.max(...rowsE), cM = Math.max(...colsE);
+        while (r0 < r1 && rowsE[r0] < 0.25 * rM) r0++;
+        while (r1 > r0 && rowsE[r1] < 0.25 * rM) r1--;
+        while (c0 < c1 && colsE[c0] < 0.25 * cM) c0++;
+        while (c1 > c0 && colsE[c1] < 0.25 * cM) c1--;
       }
-      for (let i = 0; i + 1 < nr && thin; i++) {
-        const gap = Math.min(...rowStart[i + 1]) - Math.max(...rowEnd[i]) - 1;
-        if (gap < 1 || gap > 0.5 * minH) thin = false;
+      const gw0 = c1 - c0 + 1, gh0 = r1 - r0 + 1;
+      if (gw0 < minSide || gh0 < minSide) continue;
+      {
+        let inBox = 0;
+        for (let y = r0; y <= r1; y++) for (let x = c0; x <= c1; x++) if (loc[y * bw + x] === 0) inBox++;
+        if (inBox < 0.6 * gw0 * gh0) continue;
       }
-      if (!thin) continue;
-      const fams = [...famTally.entries()].filter(([, n]) => n >= 0.08 * holePx).sort((a, b) => b[1] - a[1]);
+      const fams = [...famTally.entries()].filter(([, n]) => n >= 0.08 * encl).sort((a, b) => b[1] - a[1]);
       if (!fams.length) continue;
       // Glass stands out from its frame (stones set in a lintel do not).
+      const G = labs[famSeed[fams[0][0]]]!;
+      if (fams.some(([f]) => f === clab[c]) || (F[0] - G[0]) ** 2 + (F[1] - G[1]) ** 2 + (F[2] - G[2]) ** 2 < 25 * 25) continue;
+      // Bars: lines straight across or down the glass that are mostly the
+      // frame's colour (nearer it than the glass's), read from the picture.
+      const colS = new Float32Array(gw0), rowS = new Float32Array(gh0);
+      for (let y = 0; y < gh0; y++) for (let x = 0; x < gw0; x++) {
+        const pp = ((y + y0 + r0) * srcW + (x + x0 + c0)) * 3;
+        const l = plabAt(pp);
+        const dF = (l[0] - F[0]) ** 2 + (l[1] - F[1]) ** 2 + (l[2] - F[2]) ** 2;
+        const dG = (l[0] - G[0]) ** 2 + (l[1] - G[1]) ** 2 + (l[2] - G[2]) ** 2;
+        if (dF < dG && dF < 30 * 30) { colS[x]++; rowS[y]++; }
+      }
+      for (let x = 0; x < gw0; x++) colS[x] /= gh0;
+      for (let y = 0; y < gh0; y++) rowS[y] /= gw0;
+      const split = (prof: Float32Array) => {
+        const runs: [number, number][] = [];
+        let a0 = -1;
+        for (let i = 0; i <= prof.length; i++) {
+          const on = i < prof.length && prof[i] >= 0.55;
+          if (on && a0 < 0) a0 = i;
+          if (!on && a0 >= 0) { runs.push([a0, i]); a0 = -1; }
+        }
+        // (Frame at the glass's edge is no bar.)
+        let lo = 0, hi = prof.length;
+        if (runs.length && runs[0][0] === 0) lo = runs.shift()![1];
+        if (runs.length && runs[runs.length - 1][1] === prof.length) hi = runs.pop()![0];
+        const segs: number[] = [];
+        let at = lo;
+        for (const [ra, rb] of runs) { segs.push(ra - at); at = rb; }
+        segs.push(hi - at);
+        const minSeg = Math.min(...segs), maxSeg = Math.max(...segs);
+        const ok = hi - lo >= minSide && minSeg >= minSide && minSeg / maxSeg >= 0.6 && runs.every(([ra, rb]) => rb - ra <= 0.5 * minSeg);
+        return { ok, lo, hi, bars: runs.length, at: runs.map(([ra, rb]) => [ra - lo, rb - lo] as [number, number]) };
+      };
+      const sx2 = split(colS), sy2 = split(rowS);
+      if (!sx2.ok || !sy2.ok || sx2.bars + sy2.bars < 1) continue;
+      let frameLabel = -1;
       {
-        const F = labs[famSeed[clab[c]]]!, G = labs[famSeed[fams[0][0]]]!;
-        if (fams.some(([f]) => f === clab[c]) || (F[0] - G[0]) ** 2 + (F[1] - G[1]) ** 2 + (F[2] - G[2]) ** 2 < 25 * 25) continue;
+        const t = new Map<number, number>();
+        for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) { const p = y * srcW + x; if (comp[p] === c) t.set(label[p], (t.get(label[p]) ?? 0) + 1); }
+        let bn = 0;
+        for (const [k, n] of t) if (n > bn) { bn = n; frameLabel = k; }
       }
       const glass: Glass = {
-        x0: Math.min(...hs.map((h) => h.x0)), y0: Math.min(...hs.map((h) => h.y0)),
-        x1: Math.max(...hs.map((h) => h.x1)), y1: Math.max(...hs.map((h) => h.y1)),
-        label: fams[0][0], fams: fams.map(([f]) => f).sort((a, b) => a - b), nv: nc - 1, nh: nr - 1, panes: hs.length,
-        own: fams.length >= 2,
+        x0: x0 + c0 + sx2.lo, y0: y0 + r0 + sy2.lo, x1: x0 + c0 + sx2.hi - 1, y1: y0 + r0 + sy2.hi - 1,
+        label: fams[0][0], fams: fams.map(([f]) => f).sort((a, b) => a - b), nv: sx2.bars, nh: sy2.bars, panes: (sx2.bars + 1) * (sy2.bars + 1),
+        own: fams.length >= 2, barsX: sx2.at, barsY: sy2.at, frameLabel,
       };
-      lattices.push({ box: { x0, y0, x1, y1 }, holes: hs, glass });
+      lattices.push({ box: { x0, y0, x1, y1 }, glass });
     }
-    // A pane holds glass, not another window (the holes in a wall are its
-    // windows).
+    // Glass holds no other window (what a wall encloses is its windows).
     const within = (a: Rect, b: Rect) => a.x0 >= b.x0 && a.x1 <= b.x1 && a.y0 >= b.y0 && a.y1 <= b.y1;
     for (const L of lattices) {
-      if (lattices.some((o) => o !== L && L.holes.some((h) => within(o.box, h)))) continue;
+      if (lattices.some((o) => o !== L && within(o.box, L.glass))) continue;
       const g = L.glass;
-      const same = glasses.some((o) => o.nv === g.nv && o.nh === g.nh && Math.abs(o.x0 - g.x0) <= tol && Math.abs(o.x1 - g.x1) <= tol && Math.abs(o.y0 - g.y0) <= tol && Math.abs(o.y1 - g.y1) <= tol);
+      // A window already found whole from its panes stays as found, so that
+      // windows of one kind are all measured the same way.
+      const iou = (a: Rect, b: Rect) => {
+        const ix = Math.max(0, Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0) + 1), iy = Math.max(0, Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0) + 1);
+        const inter = ix * iy, ua = (a.x1 - a.x0 + 1) * (a.y1 - a.y0 + 1) + (b.x1 - b.x0 + 1) * (b.y1 - b.y0 + 1) - inter;
+        return ua > 0 ? inter / ua : 0;
+      };
+      const same = glasses.some((o) => iou(o, g) >= 0.5);
       if (!same) glasses.push(g);
     }
   }
@@ -736,8 +743,35 @@ export function regulariseWindows(
     // a lintel) is no glazing bar: it need not take a stitch.
     const barsOnly = (bands: Band[], px: number, glassStart: number, glassLen: number) => bands.map((bd) =>
       bd.line && (bd.b - bd.a) / px < 0.5 && !(bd.a >= glassStart - 2 && bd.b <= glassStart + glassLen + 2) ? { ...bd, line: false } : bd);
-    const xb0 = barsOnly(readBands(colSig, Bw, sx), sx, out.l, gwM);
-    const yb0 = barsOnly(readBands(rowSig, Bh, sy), sy, out.t, ghM);
+    // Glass found by its frame has its bars read from the picture already:
+    // those stand, whatever the average window's shades make of them (in a
+    // soft or compressed picture a thin bar's shades wander).
+    const withBars = (bands: Band[], start: number, len: number, axis: "x" | "y") => {
+      const own = members.map((i) => glassList[i]).filter((g) => (axis === "x" ? g.barsX : g.barsY) !== undefined);
+      if (!own.length) return bands;
+      const n = (axis === "x" ? own[0].barsX! : own[0].barsY!).length;
+      const same = own.filter((g) => (axis === "x" ? g.barsX! : g.barsY!).length === n);
+      const at: [number, number][] = [];
+      for (let k = 0; k < n; k++) {
+        let a = 0, b = 0;
+        for (const g of same) {
+          const size = axis === "x" ? g.x1 - g.x0 + 1 : g.y1 - g.y0 + 1;
+          const bar = (axis === "x" ? g.barsX! : g.barsY!)[k];
+          a += bar[0] / size; b += bar[1] / size;
+        }
+        const A = start + Math.round((a / same.length) * len);
+        at.push([A, Math.max(A + 1, start + Math.round((b / same.length) * len))]);
+      }
+      const outB: Band[] = [];
+      for (const bd of bands) { if (bd.b <= start) outB.push({ ...bd }); else if (bd.a < start) outB.push({ a: bd.a, b: start, line: false }); }
+      let p0 = start;
+      for (const [A, B] of at) { if (A > p0) outB.push({ a: p0, b: A, line: false }); outB.push({ a: A, b: B, line: true }); p0 = B; }
+      if (start + len > p0) outB.push({ a: p0, b: start + len, line: false });
+      for (const bd of bands) { if (bd.a >= start + len) outB.push({ ...bd }); else if (bd.b > start + len) outB.push({ a: start + len, b: bd.b, line: false }); }
+      return outB;
+    };
+    const xb0 = withBars(barsOnly(readBands(colSig, Bw, sx), sx, out.l, gwM), out.l, gwM, "x");
+    const yb0 = withBars(barsOnly(readBands(rowSig, Bh, sy), sy, out.t, ghM), out.t, ghM, "y");
     if (xb0.length < 1 || yb0.length < 1) continue;
 
     // Bands alike in colour and width share a width, and so do bands that
@@ -805,27 +839,27 @@ export function regulariseWindows(
       if (lines.length) sets.push({ bands: merge(new Set()), removed: lines.length, none: true });
       return sets;
     };
-    const solve = (bands0: Band[], at: (p: number) => Int16Array, px: number, glassStart: number, glassLen: number) => {
+    const solve = (bands0: Band[], at: (p: number) => Int16Array, px: number, glassStart: number, glassLen: number, paneK?: number) => {
       const glassMid = glassStart + glassLen / 2;
       const all: { bands: Band[]; k: number[]; cost: number }[] = [];
-      for (const set of barSets(bands0)) {
+      // (Bars read from the picture all stay.)
+      for (const set of paneK !== undefined ? barSets(bands0).slice(0, 1) : barSets(bands0)) {
         const bands = set.bands;
         const widths = bands.map((bd) => (bd.b - bd.a) / px);
         const line = bands.map((bd) => bd.line);
         const pair = partners(bands, glassMid);
         const cls = classes(bands, at, pair, [glassStart, glassStart + glassLen]);
         // A narrow band on one side only (a bevel, a lit edge) may give up
-        // its stitch; the frame, the panes and the bars may not. Away from
-        // the glass, so may a narrow band on both sides (lines of shade on a
-        // lintel and a sill, which otherwise take a stitch each and squeeze
-        // the glass).
+        // its stitch; the frame, the panes and the bars may not.
+        const optional = bands.map((bd, i) => !bd.line && pair[i] < 0 && widths[i] < 0.5);
         const glassEnd = glassStart + glassLen;
-        const optional = bands.map((bd, i) => !bd.line && widths[i] < 0.5 && (pair[i] < 0 ||
-          (!(bd.a >= glassStart - 2 && bd.b <= glassEnd + 2) && Math.abs(bd.b - glassStart) > 2 && Math.abs(bd.a - glassEnd) > 2)));
         // Bars are what make it read as a window: leaving them all out is a
         // last resort; thinning them to the middle one costs less.
         const penalty = set.none ? 6 * set.removed : 1 * set.removed;
-        for (const o of quantise(widths, line, cls, false, optional)) all.push({ bands, k: o.k, cost: o.cost + penalty });
+        // Panes measured in the picture: each as many stitches as it is wide.
+        // (The panes run exactly from the glass's edges to the bars.)
+        const fixed = paneK === undefined ? undefined : bands.map((bd) => (!bd.line && bd.a >= glassStart && bd.b <= glassEnd ? paneK : undefined));
+        for (const o of quantise(widths, line, cls, false, optional, fixed)) all.push({ bands, k: o.k, cost: o.cost + penalty });
       }
       return all.sort((a, b) => a.cost - b.cost).slice(0, 12);
     };
@@ -833,8 +867,23 @@ export function regulariseWindows(
     // windows of one front) are given the same widths across.
     const twin = acrossDone.find((d) => d.widths.length === xb0.length &&
       d.widths.every((w, i) => xb0[i].line === d.line[i] && (xb0[i].line || Math.abs(w - (xb0[i].b - xb0[i].a) / sx) <= Math.max(0.35, 0.3 * w))));
-    const xo = twin ? [{ bands: xb0, k: twin.k, cost: 0 }] : solve(xb0, colSig, sx, out.l, gwM);
-    const yo = solve(yb0, rowSig, sy, out.t, ghM);
+    // Glass found by its frame: the panes are measured, so their stitches
+    // are known (the glass less a stitch per bar, shared among the panes).
+    // Across and down are chosen together so the panes keep their shape (a
+    // square pane stays square when its two sizes round different ways).
+    let pkx: number | undefined, pky: number | undefined;
+    if (g0.barsX !== undefined && g0.barsY !== undefined) {
+      const fx = (gwM / sx - g0.barsX.length) / (g0.barsX.length + 1), fy = (ghM / sy - g0.barsY.length) / (g0.barsY.length + 1);
+      let best = Infinity;
+      for (const kx of [Math.floor(fx), Math.ceil(fx)]) for (const ky of [Math.floor(fy), Math.ceil(fy)]) {
+        if (kx < 1 || ky < 1) continue;
+        const c = (kx - fx) ** 2 + (ky - fy) ** 2 + 4 * (kx / ky - fx / fy) ** 2;
+        if (c < best) { best = c; pkx = kx; pky = ky; }
+      }
+      if (pkx === undefined) { pkx = Math.max(1, Math.round(fx)); pky = Math.max(1, Math.round(fy)); }
+    }
+    const xo = twin ? [{ bands: xb0, k: twin.k, cost: 0 }] : solve(xb0, colSig, sx, out.l, gwM, pkx);
+    const yo = solve(yb0, rowSig, sy, out.t, ghM, pky);
     // The frame and surround are one ring each: a ring band gets the same
     // stitches across as down, unless its sides really differ (a deep sill).
     const domFam = (bd: Band, across: boolean) => {
@@ -906,8 +955,11 @@ export function regulariseWindows(
       const p0 = a + Math.round((k * (b - a)) / n), p1 = a + Math.round(((k + 1) * (b - a)) / n);
       return [p0, Math.max(p0 + 1, p1)];
     };
-    xb.forEach((bd, i) => { for (let k = 0; k < kx[i]; k++) { xs.push([bd.a + bx, bd.b + bx]); xsPart.push(part(bd.a + bx, bd.b + bx, k, kx[i])); } });
-    yb.forEach((bd, i) => { for (let k = 0; k < ky[i]; k++) { ys.push([bd.a + by, bd.b + by]); ysPart.push(part(bd.a + by, bd.b + by, k, ky[i])); } });
+    // (Which stitches are glazing bars, and which lie across the glass.)
+    const xsBar: boolean[] = [false], ysBar: boolean[] = [false], xsIn: boolean[] = [false], ysIn: boolean[] = [false];
+    const inGlassX = (bd: Band) => bd.a >= out.l - 1 && bd.b <= out.l + gwM + 1, inGlassY = (bd: Band) => bd.a >= out.t - 1 && bd.b <= out.t + ghM + 1;
+    xb.forEach((bd, i) => { for (let k = 0; k < kx[i]; k++) { xs.push([bd.a + bx, bd.b + bx]); xsPart.push(part(bd.a + bx, bd.b + bx, k, kx[i])); xsBar.push(bd.line && inGlassX(bd)); xsIn.push(inGlassX(bd)); } });
+    yb.forEach((bd, i) => { for (let k = 0; k < ky[i]; k++) { ys.push([bd.a + by, bd.b + by]); ysPart.push(part(bd.a + by, bd.b + by, k, ky[i])); ysBar.push(bd.line && inGlassY(bd)); ysIn.push(inGlassY(bd)); } });
     xs.push([bx + Bw, Math.min(FW, bx + Bw + mx)]); ys.push([by + Bh, Math.min(FH, by + Bh + my)]);
     const tw = xs.length, th = ys.length;
     const tpl = new Int16Array(tw * th).fill(-1);
@@ -920,6 +972,13 @@ export function regulariseWindows(
       let best = -1, bn = 0;
       for (const [k, n] of tally) if (n > bn) { bn = n; best = k; }
       tpl[j * tw + i] = best;
+    }
+    // Bars read from the picture are drawn in the frame's thread.
+    const frameT = members.map((i) => glassList[i].frameLabel).find((v) => v !== undefined && v >= 0);
+    if (frameT !== undefined) {
+      for (let j = 1; j < th - 1; j++) for (let i = 1; i < tw - 1; i++) {
+        if ((xsBar[i] && ysIn[j]) || (ysBar[j] && xsIn[i])) tpl[j * tw + i] = frameT;
+      }
     }
     // Beside the window, the margin carries colour only where a solid band
     // runs right across the window (a sill or a lintel wider than it); beside
@@ -970,6 +1029,8 @@ export function regulariseWindows(
     let gx = 0, gy = 0;
     xb.forEach((bd, i) => { if (bd.a >= out.l - 1 && bd.b <= out.l + gwM + 1) gx += kx[i]; });
     yb.forEach((bd, i) => { if (bd.a >= out.t - 1 && bd.b <= out.t + ghM + 1) gy += ky[i]; });
+    // Glass less than two stitches across or down is no window to draw.
+    if (gx < 2 || gy < 2) continue;
     plans.push({ members, tpl, tw, th, wall, colours, shift: [(out.r - out.l) / 2 / sx, (out.b - out.t) / 2 / sy], avg, FW, ext, gw: gwM, gh: ghM, out, own, glassFams, glassAt });
     report.kinds.push({ windows: members.length, size: [tw - 2, th - 2], glass: [gx, gy], bars: [xb.filter((bd) => bd.line).length, yb.filter((bd) => bd.line).length] });
   }
