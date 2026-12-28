@@ -2768,8 +2768,11 @@ Deno.serve(async (req) => {
     // No patch smaller than three stitches (min-patch.ts): last of all, so no
     // later step can leave a single stitch again. Stitches placed on purpose
     // (eyes, lettering, fine lines, kept details, windows, borders) stay. The
-    // user's cleanup "off" setting is respected.
-    if (confettiMin > 0) {
+    // user's cleanup "off" setting is respected. A Heritage picture keeps its
+    // own lone-stitch tidy (lone-stitches.ts) and is not touched again here:
+    // its eyes and small features sit against outline and shading, where this
+    // step folded a dog's eye into its outline (Delaney, 28 Dec 2026).
+    if (confettiMin > 0 && artStyle !== "heritage") {
       // The ground: the "B" entry, or else the commonest stitch round the edge.
       let ground = outPalette.findIndex((p) => p?.id === BACKGROUND_CODE);
       if (ground < 0) {
@@ -2778,7 +2781,7 @@ Deno.serve(async (req) => {
         for (let y = 0; y < gridH; y++) for (const x of [0, gridW - 1]) { const v = remapped[y * gridW + x]; et.set(v, (et.get(v) ?? 0) + 1); }
         ground = [...et].sort((a, b) => b[1] - a[1])[0]?.[0] ?? -1;
       }
-      const minPatch = enforceMinimumPatch(remapped, gridW, gridH, outPalette, outUsage, placedOnPurpose, ground >= 0 ? ground : undefined, 3, inputType === "photo" ? "strict" : "features");
+      const minPatch = enforceMinimumPatch(remapped, gridW, gridH, outPalette, outUsage, placedOnPurpose, ground >= 0 ? ground : undefined, 3, "features");
       console.log("three-stitch minimum:", JSON.stringify(minPatch));
     }
 

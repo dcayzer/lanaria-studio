@@ -36,12 +36,14 @@ function lab(hex: string): [number, number, number] {
   return [116 * y - 16, 500 * (x - y), 200 * (y - z)];
 }
 
-// The number of colours the stitcher asked for is the number they get
+// The number of colours the stitcher asked for is kept where it can be
 // (Delaney, 28 Dec 2026: asked for 10, got 12). Steps after the colour limit
 // (kept details, drawn lines, pale parts) may each bring in a thread; if that
-// takes the chart over the limit, the threads with fewest stitches are given
-// the nearest colour still in the chart. A thread used only for eyes is never
-// folded: an eye matters more than the count.
+// takes the chart over the limit, the two closest shades are merged, the one
+// with fewer stitches taking the other's colour, until the count is met. Only
+// a near shade used for under 2% of the design is merged: a colour that
+// stands apart (a duck's white collar) or a shaded area of its own (its
+// chest) stays, even if the chart then has a colour more than asked. An eye's thread and the background are never merged.
 export type CountReport = { before: number; after: number; folded: Array<{ from: number; to: number; stitches: number }> };
 
 export function holdColourCount(
@@ -50,6 +52,8 @@ export function holdColourCount(
   usage: Record<string, number>,
   limit: number,
   eyeCells?: Uint8Array,
+  maxGap = 12,
+  maxShare = 0.02,
 ): CountReport {
   const counts = new Map<number, number>();
   const nonEye = new Map<number, number>();
@@ -65,28 +69,36 @@ export function holdColourCount(
   const report: CountReport = { before: used.length, after: used.length, folded: [] };
   if (used.length <= limit) return report;
   const labs = new Map(used.map((c) => [c, lab(palette[c]!.hex)]));
-  // The background ("B") counts as a colour but is never folded, nor folded into.
-  const isGround = (c: number) => palette[c]?.id === "BG";
-  const eyeOnly = (c: number) => !nonEye.has(c);
+  // The background ("B") counts as a colour but is never merged, nor merged
+  // into; an eye's thread is never merged and takes no place in the count.
+  const fixed = (c: number) => palette[c]?.id === "BG" || !nonEye.has(c);
   const keep = new Set(used);
-  // Fewest stitches first; eye threads are never folded and do not take a place in the count.
-  const order = used.filter((c) => !eyeOnly(c) && !isGround(c)).sort((a, b) => (counts.get(a) ?? 0) - (counts.get(b) ?? 0));
-  const budget = limit + used.filter(eyeOnly).length;
-  for (const c of order) {
-    if (keep.size <= budget) break;
-    keep.delete(c);
-    let to = -1, best = Infinity;
-    const L = labs.get(c)!;
-    for (const k of keep) {
-      if (eyeOnly(k) || isGround(k)) continue;
-      const M = labs.get(k)!;
-      const d = Math.hypot(L[0] - M[0], L[1] - M[1], L[2] - M[2]);
-      if (d < best) { best = d; to = k; }
+  const budget = limit + used.filter((c) => palette[c]?.id !== "BG" && !nonEye.has(c)).length;
+  const live = new Map(counts);
+  // Only a colour used for a sliver of the design is merged: a shaded area
+  // of its own (a duck's chest) stays, however close its shade.
+  let design = 0;
+  for (const [c, n] of counts) if (palette[c]?.id !== "BG") design += n;
+  const small = (c: number) => (live.get(c) ?? 0) < design * maxShare;
+  while (keep.size > budget) {
+    let from = -1, to = -1, best = Infinity;
+    const free = [...keep].filter((c) => !fixed(c));
+    for (let a = 0; a < free.length; a++) for (let b = a + 1; b < free.length; b++) {
+      const A = labs.get(free[a])!, B = labs.get(free[b])!;
+      const d = Math.hypot(A[0] - B[0], A[1] - B[1], A[2] - B[2]);
+      const fewer = (live.get(free[a]) ?? 0) <= (live.get(free[b]) ?? 0);
+      if (!small(fewer ? free[a] : free[b])) continue;
+      if (d < best) {
+        best = d;
+        from = fewer ? free[a] : free[b];
+        to = fewer ? free[b] : free[a];
+      }
     }
-    if (to < 0) { keep.add(c); break; }
-    // Folding into a thread that is itself later folded follows it there.
-    for (const f of report.folded) if (f.to === c) f.to = to;
-    report.folded.push({ from: c, to, stitches: counts.get(c) ?? 0 });
+    if (from < 0 || best > maxGap) break;
+    keep.delete(from);
+    live.set(to, (live.get(to) ?? 0) + (live.get(from) ?? 0));
+    for (const f of report.folded) if (f.to === from) f.to = to;
+    report.folded.push({ from, to, stitches: counts.get(from) ?? 0 });
   }
   const map = new Map<number, number>();
   for (const f of report.folded) map.set(f.from, f.to);
@@ -101,7 +113,7 @@ export function holdColourCount(
   return report;
 }
 
-export type MinPatchReport ={ folded: number; stitches: number; keptOnPurpose: number; keptDots: number };
+export type MinPatchReport = { folded: number; stitches: number; keptOnPurpose: number; keptDots: number; keptFeatures: number };
 
 export function enforceMinimumPatch(
   grid: Uint16Array,

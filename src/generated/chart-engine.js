@@ -11495,7 +11495,7 @@ function lab5(hex) {
   const z = f((0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.08883);
   return [116 * y - 16, 500 * (x - y), 200 * (y - z)];
 }
-function holdColourCount(grid, palette, usage, limit, eyeCells) {
+function holdColourCount(grid, palette, usage, limit, eyeCells, maxGap = 12, maxShare = 0.02) {
   const counts = /* @__PURE__ */ new Map();
   const nonEye = /* @__PURE__ */ new Map();
   for (let i = 0; i < grid.length; i++) {
@@ -11510,31 +11510,32 @@ function holdColourCount(grid, palette, usage, limit, eyeCells) {
   const report = { before: used.length, after: used.length, folded: [] };
   if (used.length <= limit) return report;
   const labs = new Map(used.map((c) => [c, lab5(palette[c].hex)]));
-  const isGround = (c) => palette[c]?.id === "BG";
-  const eyeOnly = (c) => !nonEye.has(c);
+  const fixed = (c) => palette[c]?.id === "BG" || !nonEye.has(c);
   const keep = new Set(used);
-  const order = used.filter((c) => !eyeOnly(c) && !isGround(c)).sort((a, b) => (counts.get(a) ?? 0) - (counts.get(b) ?? 0));
-  const budget = limit + used.filter(eyeOnly).length;
-  for (const c of order) {
-    if (keep.size <= budget) break;
-    keep.delete(c);
-    let to = -1, best = Infinity;
-    const L = labs.get(c);
-    for (const k of keep) {
-      if (eyeOnly(k) || isGround(k)) continue;
-      const M = labs.get(k);
-      const d = Math.hypot(L[0] - M[0], L[1] - M[1], L[2] - M[2]);
+  const budget = limit + used.filter((c) => palette[c]?.id !== "BG" && !nonEye.has(c)).length;
+  const live = new Map(counts);
+  let design = 0;
+  for (const [c, n] of counts) if (palette[c]?.id !== "BG") design += n;
+  const small = (c) => (live.get(c) ?? 0) < design * maxShare;
+  while (keep.size > budget) {
+    let from = -1, to = -1, best = Infinity;
+    const free = [...keep].filter((c) => !fixed(c));
+    for (let a = 0; a < free.length; a++) for (let b = a + 1; b < free.length; b++) {
+      const A = labs.get(free[a]), B = labs.get(free[b]);
+      const d = Math.hypot(A[0] - B[0], A[1] - B[1], A[2] - B[2]);
+      const fewer = (live.get(free[a]) ?? 0) <= (live.get(free[b]) ?? 0);
+      if (!small(fewer ? free[a] : free[b])) continue;
       if (d < best) {
         best = d;
-        to = k;
+        from = fewer ? free[a] : free[b];
+        to = fewer ? free[b] : free[a];
       }
     }
-    if (to < 0) {
-      keep.add(c);
-      break;
-    }
-    for (const f of report.folded) if (f.to === c) f.to = to;
-    report.folded.push({ from: c, to, stitches: counts.get(c) ?? 0 });
+    if (from < 0 || best > maxGap) break;
+    keep.delete(from);
+    live.set(to, (live.get(to) ?? 0) + (live.get(from) ?? 0));
+    for (const f of report.folded) if (f.to === from) f.to = to;
+    report.folded.push({ from, to, stitches: counts.get(from) ?? 0 });
   }
   const map = /* @__PURE__ */ new Map();
   for (const f of report.folded) map.set(f.from, f.to);
@@ -22177,7 +22178,7 @@ Deno.serve(async (req) => {
       const minor = foldMinorShades(remapped, outPalette, outUsage, 0.02, 20, eyeCells, placedOnPurpose);
       console.log("minor shades folded:", JSON.stringify(minor));
     }
-    if (confettiMin > 0) {
+    if (confettiMin > 0 && artStyle !== "heritage") {
       let ground = outPalette.findIndex((p) => p?.id === BACKGROUND_CODE);
       if (ground < 0) {
         const et = /* @__PURE__ */ new Map();
@@ -22191,7 +22192,7 @@ Deno.serve(async (req) => {
         }
         ground = [...et].sort((a, b) => b[1] - a[1])[0]?.[0] ?? -1;
       }
-      const minPatch = enforceMinimumPatch(remapped, gridW, gridH, outPalette, outUsage, placedOnPurpose, ground >= 0 ? ground : void 0, 3, inputType === "photo" ? "strict" : "features");
+      const minPatch = enforceMinimumPatch(remapped, gridW, gridH, outPalette, outUsage, placedOnPurpose, ground >= 0 ? ground : void 0, 3, "features");
       console.log("three-stitch minimum:", JSON.stringify(minPatch));
     }
     {

@@ -110,7 +110,8 @@ Deno.test("cleanup leaves no patch under three stitches anywhere", () => {
 });
 
 Deno.test("the colour count asked for is the count given; the fewest-stitch thread folds to the nearest", () => {
-  const { g } = grid(["0000011112", "0000011112", "0004444444"]);
+  // A real-sized design: 2 stitches of the near shade 2 among 300 of green and red.
+  const { g } = grid([...Array(10)].map((_, y) => "0000" + "1".repeat(15) + "4".repeat(15) + (y < 2 ? "2" : "1")));
   const u = usageOf(g);
   const r = holdColourCount(g, PAL, u, 3);
   assertEquals(r.before, 4);
@@ -121,9 +122,9 @@ Deno.test("the colour count asked for is the count given; the fewest-stitch thre
 });
 
 Deno.test("an eye's thread and the background are never folded to hold the count", () => {
-  const { g } = grid(["0000011113", "0000011112", "0004444444"]);
+  const { g } = grid([...Array(10)].map((_, y) => "0000" + "1".repeat(15) + "4".repeat(15) + (y === 0 ? "3" : y < 3 ? "2" : "1")));
   const eyes = new Uint8Array(g.length);
-  eyes[9] = 1; // the 3 is an eye
+  eyes[34] = 1; // the 3 is an eye
   const r = holdColourCount(g, PAL, usageOf(g), 3, eyes);
   assert(g.includes(3), "eye kept");
   assert(g.includes(0), "background kept");
@@ -169,4 +170,21 @@ Deno.test("an eye's thread and a thread placed on purpose are never folded as mi
   const placed = new Uint8Array(400); placed[200] = 1;
   foldMinorShades(h, PAL, usageOf(h), 0.005, 20, undefined, placed);
   assertEquals(h[200], 2);
+});
+
+Deno.test("over the count, a colour that stands apart is kept rather than merged", () => {
+  // Greens 1 and 2 are near shades; red 4 and near black 3 stand apart. Limit 3 of 5.
+  const { g } = grid([...Array(10)].map((_, y) => "0000" + "1".repeat(15) + "4".repeat(15) + (y === 0 ? "3" : y < 3 ? "2" : "1")));
+  const r = holdColourCount(g, PAL, usageOf(g), 3);
+  assertEquals(r.folded.map((f) => [f.from, f.to]), [[2, 1]]);
+  assert(g.includes(3) && g.includes(4), "distinct colours kept");
+  assertEquals(r.after, 4);
+});
+
+Deno.test("over the count, a near shade covering a real area (a duck's chest) is not merged", () => {
+  // Green 2 is a near shade of green 1 but covers a third of the design.
+  const { g } = grid(["0000111122", "0000111122", "0004444443"]);
+  const r = holdColourCount(g, PAL, usageOf(g), 3);
+  assertEquals(r.folded.length, 0);
+  assert(g.includes(2));
 });
