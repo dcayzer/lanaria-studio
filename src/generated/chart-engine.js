@@ -20525,6 +20525,9 @@ function requestProblem(imageUrl, mesh, widthIn, heightIn) {
 }
 
 // ../../supabase/functions/chart/index.ts
+var HERITAGE_SAME_SHADE = 7;
+var HERITAGE_SLIVER = 0.01;
+var HERITAGE_NEAR_SHADE = 12;
 var corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
@@ -22415,6 +22418,11 @@ Deno.serve(async (req) => {
     if (userSetMaxColours) {
       const held = holdColourCount(remapped, outPalette, outUsage, maxColours, eyeCells);
       if (held.folded.length) console.log("colour count held:", JSON.stringify(held));
+    }
+    if (artStyle === "heritage" && !userSetMaxColours) {
+      const alike = holdColourCount(remapped, outPalette, outUsage, 1, eyeCells, HERITAGE_SAME_SHADE, Infinity);
+      const minor = foldMinorShades(remapped, outPalette, outUsage, HERITAGE_SLIVER, HERITAGE_NEAR_SHADE, eyeCells);
+      console.log("heritage colours:", JSON.stringify({ alike: alike.folded.length, minor: minor.folded.length, before: alike.before, after: minor.after }));
     }
     if (mode === "upload" && !userSetMaxColours && artStyle !== "heritage") {
       const minor = foldMinorShades(remapped, outPalette, outUsage, 0.02, 20, eyeCells, placedOnPurpose);

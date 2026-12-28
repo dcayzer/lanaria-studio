@@ -201,3 +201,11 @@ Deno.test("a near shade that makes a part of the picture is not folded as a mino
   const r2 = foldMinorShades(g, PAL, usageOf(g), 0.2, 20, undefined, undefined, 13, 16);
   assertEquals(r2.folded.length, 1);
 });
+
+Deno.test("a count with no gap limit merges the two most alike shades first, whatever their size", () => {
+  // Greens 1 and 2 are the most alike, both large areas (2 the smaller); red 4 and near black 3 stand apart.
+  const { g } = grid([...Array(10)].map(() => "0000" + "1".repeat(11) + "2".repeat(9) + "4".repeat(8) + "33"));
+  const r = holdColourCount(g, PAL, usageOf(g), 4, undefined, Infinity, Infinity);
+  assertEquals(r.folded.map((f) => [f.from, f.to]), [[2, 1]]);
+  assert(g.includes(3) && g.includes(4) && !g.includes(2));
+});
