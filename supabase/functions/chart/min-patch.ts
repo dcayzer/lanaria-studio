@@ -257,6 +257,10 @@ export function foldMinorShades(
   maxGap = 20,
   eyeCells?: Uint8Array,
   placed?: Uint8Array,
+  /** A shade with a patch at least this many stitches is a part of the
+   *  picture (a door, a chimney), not a sliver, and stays. Needs W. */
+  keepPatch = Infinity,
+  W = 0,
 ): MinorReport {
   const counts = new Map<number, number>(), onPurpose = new Map<number, number>(), eye = new Map<number, number>();
   let design = 0;
@@ -278,7 +282,26 @@ export function foldMinorShades(
     palette[c]?.id === "BG" || (eye.get(c) ?? 0) > 0 || (onPurpose.get(c) ?? 0) >= (counts.get(c) ?? 0) * 0.5;
   const limit = design * share;
   const keep = new Set(used);
-  const order = used.filter((c) => !fixed(c) && (counts.get(c) ?? 0) < limit).sort((a, b) => (counts.get(a) ?? 0) - (counts.get(b) ?? 0));
+  // The largest patch of each colour, side by side.
+  const bigPatch = new Map<number, number>();
+  if (Number.isFinite(keepPatch) && W > 0) {
+    const H = grid.length / W, seen = new Uint8Array(grid.length), q = new Int32Array(grid.length);
+    for (let s0 = 0; s0 < grid.length; s0++) {
+      if (seen[s0]) continue;
+      const c = grid[s0];
+      let qh = 0, qt = 0, n = 0;
+      q[qt++] = s0; seen[s0] = 1;
+      while (qh < qt) {
+        const i = q[qh++]; n++;
+        const x = i % W, y = (i / W) | 0;
+        for (const j of [x > 0 ? i - 1 : -1, x < W - 1 ? i + 1 : -1, y > 0 ? i - W : -1, y < H - 1 ? i + W : -1]) {
+          if (j >= 0 && !seen[j] && grid[j] === c) { seen[j] = 1; q[qt++] = j; }
+        }
+      }
+      if (n > (bigPatch.get(c) ?? 0)) bigPatch.set(c, n);
+    }
+  }
+  const order = used.filter((c) => !fixed(c) && (counts.get(c) ?? 0) < limit && (bigPatch.get(c) ?? 0) < keepPatch).sort((a, b) => (counts.get(a) ?? 0) - (counts.get(b) ?? 0));
   for (const c of order) {
     const L = labs.get(c)!;
     let to = -1, best = Infinity;

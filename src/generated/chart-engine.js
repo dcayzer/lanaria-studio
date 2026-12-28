@@ -11665,7 +11665,7 @@ function enforceMinimumPatch(grid, W, H, palette, usage, keep, background, minSi
   }
   return report;
 }
-function foldMinorShades(grid, palette, usage, share = 5e-3, maxGap = 20, eyeCells, placed) {
+function foldMinorShades(grid, palette, usage, share = 5e-3, maxGap = 20, eyeCells, placed, keepPatch = Infinity, W = 0) {
   const counts = /* @__PURE__ */ new Map(), onPurpose = /* @__PURE__ */ new Map(), eye = /* @__PURE__ */ new Map();
   let design = 0;
   for (let i = 0; i < grid.length; i++) {
@@ -11685,7 +11685,30 @@ function foldMinorShades(grid, palette, usage, share = 5e-3, maxGap = 20, eyeCel
   const fixed = (c) => palette[c]?.id === "BG" || (eye.get(c) ?? 0) > 0 || (onPurpose.get(c) ?? 0) >= (counts.get(c) ?? 0) * 0.5;
   const limit = design * share;
   const keep = new Set(used);
-  const order = used.filter((c) => !fixed(c) && (counts.get(c) ?? 0) < limit).sort((a, b) => (counts.get(a) ?? 0) - (counts.get(b) ?? 0));
+  const bigPatch = /* @__PURE__ */ new Map();
+  if (Number.isFinite(keepPatch) && W > 0) {
+    const H = grid.length / W, seen = new Uint8Array(grid.length), q = new Int32Array(grid.length);
+    for (let s0 = 0; s0 < grid.length; s0++) {
+      if (seen[s0]) continue;
+      const c = grid[s0];
+      let qh = 0, qt = 0, n = 0;
+      q[qt++] = s0;
+      seen[s0] = 1;
+      while (qh < qt) {
+        const i = q[qh++];
+        n++;
+        const x = i % W, y = i / W | 0;
+        for (const j of [x > 0 ? i - 1 : -1, x < W - 1 ? i + 1 : -1, y > 0 ? i - W : -1, y < H - 1 ? i + W : -1]) {
+          if (j >= 0 && !seen[j] && grid[j] === c) {
+            seen[j] = 1;
+            q[qt++] = j;
+          }
+        }
+      }
+      if (n > (bigPatch.get(c) ?? 0)) bigPatch.set(c, n);
+    }
+  }
+  const order = used.filter((c) => !fixed(c) && (counts.get(c) ?? 0) < limit && (bigPatch.get(c) ?? 0) < keepPatch).sort((a, b) => (counts.get(a) ?? 0) - (counts.get(b) ?? 0));
   for (const c of order) {
     const L = labs.get(c);
     let to = -1, best = Infinity;
@@ -13604,6 +13627,12 @@ function readBands(sigAt, len, stitch) {
   }
   return bands;
 }
+function hueDiff(a, b) {
+  const dL = a[0] - b[0];
+  const C1 = Math.hypot(a[1], a[2]), C2 = Math.hypot(b[1], b[2]), dC = C1 - C2;
+  const dH2 = Math.max(0, (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2 - dC ** 2);
+  return Math.sqrt(dL ** 2 + (dC / (1 + 0.045 * C1)) ** 2 + 2 * dH2 / (1 + 0.015 * C1) ** 2);
+}
 function quantise(widths, line, cls, dropLines, optional, fixed) {
   const nc = Math.max(...cls) + 1;
   const n = new Array(nc).fill(0), w2 = new Array(nc).fill(0), isLine = new Array(nc).fill(false), opt = new Array(nc).fill(true);
@@ -14032,7 +14061,9 @@ function regulariseWindows(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteR
       const r = glassList[k[0]], w0 = r.x1 - r.x0 + 1, h0 = r.y1 - r.y0 + 1;
       if (r.nv !== g.nv || r.nh !== g.nh) continue;
       const sub = (a, b) => a.every((f) => b.includes(f));
-      if (r.fams.join() !== g.fams.join() && !((r.own || g.own) && (sub(r.fams, g.fams) || sub(g.fams, r.fams)))) continue;
+      const R = labs[famSeed[r.label]], G2 = labs[famSeed[g.label]];
+      const shadeApart = !!R && !!G2 && (R[0] - G2[0]) ** 2 + (R[1] - G2[1]) ** 2 + (R[2] - G2[2]) ** 2 <= 30 * 30;
+      if (r.fams.join() !== g.fams.join() && !((r.own || g.own) && (sub(r.fams, g.fams) || sub(g.fams, r.fams))) && !shadeApart) continue;
       if (Math.abs(gw - w0) > Math.max(0.6 * sx, 0.1 * w0) || Math.abs(gh - h0) > Math.max(0.6 * sy, 0.1 * h0)) continue;
       k.push(i);
       placed = true;
@@ -14394,17 +14425,11 @@ function regulariseWindows(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteR
     const tw0 = kx.reduce((s, k) => s + k, 0), th0 = ky.reduce((s, k) => s + k, 0);
     if (tw0 < 3 || th0 < 3) continue;
     const xs = [[bx - mx, bx]], ys = [[by - my, by]];
-    const xsPart = [[bx - mx, bx]], ysPart = [[by - my, by]];
-    const part = (a, b, k, n) => {
-      const p0 = a + Math.round(k * (b - a) / n), p1 = a + Math.round((k + 1) * (b - a) / n);
-      return [p0, Math.max(p0 + 1, p1)];
-    };
     const xsBar = [false], ysBar = [false], xsIn = [false], ysIn = [false];
     const inGlassX = (bd) => bd.a >= out.l - 1 && bd.b <= out.l + gwM + 1, inGlassY = (bd) => bd.a >= out.t - 1 && bd.b <= out.t + ghM + 1;
     xb.forEach((bd, i) => {
       for (let k = 0; k < kx[i]; k++) {
         xs.push([bd.a + bx, bd.b + bx]);
-        xsPart.push(part(bd.a + bx, bd.b + bx, k, kx[i]));
         xsBar.push(bd.line && inGlassX(bd));
         xsIn.push(inGlassX(bd));
       }
@@ -14412,7 +14437,6 @@ function regulariseWindows(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteR
     yb.forEach((bd, i) => {
       for (let k = 0; k < ky[i]; k++) {
         ys.push([bd.a + by, bd.b + by]);
-        ysPart.push(part(bd.a + by, bd.b + by, k, ky[i]));
         ysBar.push(bd.line && inGlassY(bd));
         ysIn.push(inGlassY(bd));
       }
@@ -14440,6 +14464,105 @@ function regulariseWindows(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteR
         if (xsBar[i] && ysIn[j] || ysBar[j] && xsIn[i]) tpl[j * tw + i] = frameT;
       }
     }
+    {
+      const mainFams = new Set(members.map((i) => glassList[i].label));
+      if (mainFams.size > 1) {
+        let sL = 0, sA = 0, sB = 0, n = 0;
+        for (const i of members) {
+          const g = glassList[i];
+          for (let y = g.y0; y <= g.y1; y += 2) for (let x = g.x0; x <= g.x1; x += 2) {
+            const p = y * srcW + x;
+            if (!mainFams.has(fam[label[p]])) continue;
+            const l = plabAt(p * 3);
+            sL += l[0];
+            sA += l[1];
+            sB += l[2];
+            n++;
+          }
+        }
+        if (n) {
+          const M = [sL / n, sA / n, sB / n];
+          let best = -1, bd = Infinity;
+          const anyUsage = Object.keys(usage).length > 0;
+          for (const c of threads) {
+            const C = labs[c];
+            if (!C || anyUsage && !(usage[String(c)] > 0)) continue;
+            const d = hueDiff(M, C);
+            if (d < bd) {
+              bd = d;
+              best = c;
+            }
+          }
+          if (best >= 0) {
+            for (let j = 1; j < th - 1; j++) for (let i = 1; i < tw - 1; i++) {
+              const v = tpl[j * tw + i];
+              if (v >= 0 && mainFams.has(fam[v]) && xsIn[i] && ysIn[j]) tpl[j * tw + i] = best;
+            }
+          }
+        }
+      }
+    }
+    {
+      const runs = (isIn, isBar, n) => {
+        const out2 = [];
+        let a0 = -1;
+        for (let i = 1; i <= n - 1; i++) {
+          const on = i < n - 1 && isIn[i] && !isBar[i];
+          if (on && a0 < 0) a0 = i;
+          if (!on && a0 >= 0) {
+            out2.push([a0, i]);
+            a0 = -1;
+          }
+        }
+        return out2;
+      };
+      const tplBefore = tpl.slice();
+      for (const [c0, c1] of runs(xsIn, xsBar, tw)) for (const [r0, r1] of runs(ysIn, ysBar, th)) {
+        const tally = /* @__PURE__ */ new Map();
+        let cells = 0;
+        for (let j = r0; j < r1; j++) for (let i = c0; i < c1; i++) {
+          const v = tpl[j * tw + i];
+          if (v >= 0) {
+            tally.set(v, (tally.get(v) ?? 0) + 1);
+            cells++;
+          }
+        }
+        let maj = -1, mn = 0;
+        for (const [k, c] of tally) if (c > mn) {
+          mn = c;
+          maj = k;
+        }
+        if (maj < 0) continue;
+        const edgeLine = (v, cellsOf) => cellsOf.filter(([i, j]) => tplBefore[j * tw + i] === v).length >= 0.8 * cellsOf.length;
+        const top = [], bottom = [], left = [], right = [];
+        for (let i = c0; i < c1; i++) {
+          top.push([i, r0]);
+          bottom.push([i, r1 - 1]);
+        }
+        for (let j = r0; j < r1; j++) {
+          left.push([c0, j]);
+          right.push([c1 - 1, j]);
+        }
+        for (let j = r0; j < r1; j++) for (let i = c0; i < c1; i++) {
+          const v = tplBefore[j * tw + i];
+          if (v < 0 || v === maj || (tally.get(v) ?? 0) >= 0.25 * cells) continue;
+          if (j === r0 && edgeLine(v, top) || j === r1 - 1 && edgeLine(v, bottom) || i === c0 && edgeLine(v, left) || i === c1 - 1 && edgeLine(v, right)) continue;
+          tpl[j * tw + i] = maj;
+        }
+      }
+    }
+    for (const j of [0, th - 1]) {
+      let other = 0, all = 0;
+      for (let i = 0; i < tw; i++) {
+        const v = tpl[j * tw + i];
+        if (v < 0) continue;
+        all++;
+        if (v !== wall) other++;
+      }
+      if (all && other < 0.5 * all) {
+        for (let i = 0; i < tw; i++) if (tpl[j * tw + i] >= 0) tpl[j * tw + i] = wall;
+      }
+    }
     for (let j = 0; j < th; j++) {
       let solid = true;
       for (let i = 2; i < tw - 1; i++) if (tpl[j * tw + i] !== tpl[j * tw + 1]) {
@@ -14459,27 +14582,6 @@ function regulariseWindows(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteR
     }
     const colours = /* @__PURE__ */ new Set();
     for (let j = 1; j < th - 1; j++) for (let i = 1; i < tw - 1; i++) if (tpl[j * tw + i] >= 0) colours.add(tpl[j * tw + i]);
-    const glassAt = (g, i, j) => {
-      const xa = mapX(g, xsPart[i][0]), xb2 = mapX(g, xsPart[i][1] - 1), ya = mapY(g, ysPart[j][0]), yb2 = mapY(g, ysPart[j][1] - 1);
-      const tally = /* @__PURE__ */ new Map();
-      let n = 0, inGlass = 0;
-      for (let y = Math.max(0, Math.min(ya, yb2)); y <= Math.min(srcH - 1, Math.max(ya, yb2)); y++) {
-        for (let x = Math.max(0, Math.min(xa, xb2)); x <= Math.min(srcW - 1, Math.max(xa, xb2)); x++) {
-          n++;
-          const L = label[y * srcW + x];
-          if (!glassFams.has(fam[L])) continue;
-          inGlass++;
-          tally.set(L, (tally.get(L) ?? 0) + 1);
-        }
-      }
-      if (!n || inGlass < 0.5 * n) return -1;
-      let best = -1, bn = 0;
-      for (const [k, c] of tally) if (c > bn) {
-        bn = c;
-        best = k;
-      }
-      return best;
-    };
     if (own) {
       for (const i of members) {
         const g = glassList[i];
@@ -14503,7 +14605,7 @@ function regulariseWindows(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteR
       if (bd.a >= out.t - 1 && bd.b <= out.t + ghM + 1) gy += ky[i];
     });
     if (gx < 2 || gy < 2) continue;
-    plans.push({ members, tpl, tw, th, wall, colours, shift: [(out.r - out.l) / 2 / sx, (out.b - out.t) / 2 / sy], avg, FW, ext, gw: gwM, gh: ghM, out, own, glassFams, glassAt });
+    plans.push({ members, tpl, tw, th, wall, colours, shift: [(out.r - out.l) / 2 / sx, (out.b - out.t) / 2 / sy], avg, FW, ext, gw: gwM, gh: ghM, out, own, glassFams });
     report.kinds.push({ windows: members.length, size: [tw - 2, th - 2], glass: [gx, gy], bars: [xb.filter((bd) => bd.line).length, yb.filter((bd) => bd.line).length] });
   }
   if (!plans.length) return report;
@@ -14719,17 +14821,9 @@ function regulariseWindows(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteR
       if (gx < 0 || gy < 0 || gx >= W || gy >= H) continue;
       const cell = gy * W + gx;
       if (keep && keep[cell]) continue;
-      let wantPic = pl.tpl[j * pl.tw + i];
+      const wantPic = pl.tpl[j * pl.tw + i];
       if (wantPic < 0) continue;
       const margin = i === 0 || j === 0 || i === pl.tw - 1 || j === pl.th - 1;
-      let ownGlass = false;
-      if (pl.own && !margin && pl.glassFams.has(fam[wantPic])) {
-        const L = pl.glassAt(g, i, j);
-        if (L >= 0) {
-          wantPic = L;
-          ownGlass = true;
-        }
-      }
       const want = wantPic === pl.wall ? wallT : wantPic;
       const px0 = Math.floor((gx - ox) * sx), px1 = Math.ceil((gx - ox + 1) * sx) - 1;
       const py0 = Math.floor((gy - oy) * sy), py1 = Math.ceil((gy - oy + 1) * sy) - 1;
@@ -14745,7 +14839,7 @@ function regulariseWindows(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteR
         }
         continue;
       }
-      if (!ownGlass && ownShare >= 0.5 && own >= 0 && farFrom(own, pl)) continue;
+      if (ownShare >= 0.5 && own >= 0 && farFrom(own, pl)) continue;
       if (grid[cell] === want) continue;
       usage[String(grid[cell])] = Math.max(0, (usage[String(grid[cell])] ?? 0) - 1);
       grid[cell] = want;
@@ -14763,6 +14857,66 @@ function regulariseWindows(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteR
     report.boxes.push({ x0: left - 1, y0: top - 1, x1: left - 2 + pl.tw, y1: top - 2 + pl.th });
   }
   report.stitches = stitches;
+  return report;
+}
+
+// ../../supabase/functions/chart/straight-lines.ts
+function straightenThinLines(grid, W, H, usage, keep, ground = -1, minSpan = 12, maxGap = 3) {
+  const report = { lines: 0, stitches: 0 };
+  const snap = grid.slice();
+  for (const horizontal of [true, false]) {
+    const len = horizontal ? W : H, across = horizontal ? H : W;
+    const span0 = Math.max(minSpan, Math.round(len * 0.25));
+    const at = (t, s) => horizontal ? s * W + t : t * W + s;
+    for (let s = 0; s < across; s++) {
+      const seen = /* @__PURE__ */ new Set();
+      for (let t = 0; t < len; t++) seen.add(snap[at(t, s)]);
+      for (const M of seen) {
+        if (M === ground) continue;
+        let t = 0;
+        while (t < len) {
+          if (snap[at(t, s)] !== M) {
+            t++;
+            continue;
+          }
+          const a = t;
+          let b = t, gapRun = 0;
+          for (let u = t; u < len; u++) {
+            if (snap[at(u, s)] === M) {
+              b = u;
+              gapRun = 0;
+            } else if (++gapRun > maxGap) break;
+          }
+          t = b + 1;
+          const spanLen = b - a + 1;
+          if (spanLen < span0) continue;
+          let mCount = 0, thick = 0;
+          for (let u = a; u <= b; u++) {
+            if (snap[at(u, s)] !== M) continue;
+            mCount++;
+            const m = (d) => s + d >= 0 && s + d < across && snap[at(u, s + d)] === M;
+            if (m(-1) && m(1) || m(-1) && m(-2) || m(1) && m(2)) thick++;
+          }
+          if (mCount < 0.85 * spanLen || thick > 0.2 * mCount) continue;
+          let changed = 0;
+          for (let u = a; u <= b; u++) {
+            const i = at(u, s), v = snap[i];
+            if (v === M || v === ground || keep?.[i]) continue;
+            const side = (d) => s + d >= 0 && s + d < across && snap[at(u, s + d)] === v;
+            if (side(-1) && side(1)) continue;
+            usage[String(grid[i])] = Math.max(0, (usage[String(grid[i])] ?? 0) - 1);
+            usage[String(M)] = (usage[String(M)] ?? 0) + 1;
+            grid[i] = M;
+            changed++;
+          }
+          if (changed) {
+            report.lines++;
+            report.stitches += changed;
+          }
+        }
+      }
+    }
+  }
   return report;
 }
 
@@ -22224,6 +22378,20 @@ Deno.serve(async (req) => {
         console.log("windows and rectangles: skipped after an error:", String(e));
       }
     }
+    if (inputType !== "photo" && shape !== "brick" && !geometric) {
+      const et = /* @__PURE__ */ new Map();
+      for (let x = 0; x < gridW; x++) for (const y of [0, gridH - 1]) {
+        const v = remapped[y * gridW + x];
+        et.set(v, (et.get(v) ?? 0) + 1);
+      }
+      for (let y = 0; y < gridH; y++) for (const x of [0, gridW - 1]) {
+        const v = remapped[y * gridW + x];
+        et.set(v, (et.get(v) ?? 0) + 1);
+      }
+      const lineBg = [...et].sort((a, b) => b[1] - a[1])[0]?.[0] ?? -1;
+      const straight = straightenThinLines(remapped, gridW, gridH, outUsage, placedOnPurpose, lineBg);
+      if (straight.stitches) console.log("thin lines straightened:", JSON.stringify(straight));
+    }
     {
       const bgFound = findBackgroundCells(remapped, gridW, gridH);
       if (bgFound) {
@@ -22251,6 +22419,9 @@ Deno.serve(async (req) => {
     if (mode === "upload" && !userSetMaxColours && artStyle !== "heritage") {
       const minor = foldMinorShades(remapped, outPalette, outUsage, 0.02, 20, eyeCells, placedOnPurpose);
       console.log("minor shades folded:", JSON.stringify(minor));
+    } else if (mode !== "upload" && inputType !== "photo" && !userSetMaxColours && !geometric) {
+      const minor = foldMinorShades(remapped, outPalette, outUsage, 0.02, 10, eyeCells, placedOnPurpose, 12, gridW);
+      if (minor.folded.length) console.log("near duplicate shades folded:", JSON.stringify(minor));
     }
     if (confettiMin > 0 && artStyle !== "heritage") {
       let ground = outPalette.findIndex((p) => p?.id === BACKGROUND_CODE);

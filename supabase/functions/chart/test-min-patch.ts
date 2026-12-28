@@ -188,3 +188,16 @@ Deno.test("over the count, a near shade covering a real area (a duck's chest) is
   assertEquals(r.folded.length, 0);
   assert(g.includes(2));
 });
+
+Deno.test("a near shade that makes a part of the picture is not folded as a minor shade", () => {
+  // A door (2) of a near shade of the wall (1), 12 stitches, and specks of 2 elsewhere.
+  const { g } = grid([
+    "1111111111111111", "1111122221111111", "1111122221111111", "1111122221111111",
+    "1111111111111111", "1111111111111111", "1111111111111111", "1111111111111111",
+    "1111111111111111", "1111111111111111", "1111111111111111", "1111111111111111",
+  ].map((r) => r));
+  const r = foldMinorShades(g, PAL, usageOf(g), 0.2, 20, undefined, undefined, 12, 16);
+  assertEquals(r.folded.length, 0);
+  const r2 = foldMinorShades(g, PAL, usageOf(g), 0.2, 20, undefined, undefined, 13, 16);
+  assertEquals(r2.folded.length, 1);
+});

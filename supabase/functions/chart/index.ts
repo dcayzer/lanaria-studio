@@ -26,6 +26,7 @@ import { fitSilhouettes } from "./silhouette-steps.ts";
 import { keepDetails } from "./detail-keep.ts";
 import { trimToPicture } from "./edge-trim.ts";
 import { regulariseWindows } from "./window-regularise.ts";
+import { straightenThinLines } from "./straight-lines.ts";
 import { rectStructures } from "./rect-structures.ts";
 import { holeFill, gapBridge } from "./cleanup-passes.ts";
 import { mergeNearDuplicatePaletteEntries, cullTinyEntries } from "./palette-merge.ts";
@@ -2725,6 +2726,18 @@ Deno.serve(async (req) => {
       }
     }
 
+    // Thin straight lines in flat artwork kept straight and whole
+    // (straight-lines.ts): an eave's dark edge, the shadow under it, an
+    // outline down a wall.
+    if (inputType !== "photo" && shape !== "brick" && !geometric) {
+      const et = new Map<number, number>();
+      for (let x = 0; x < gridW; x++) for (const y of [0, gridH - 1]) { const v = remapped[y * gridW + x]; et.set(v, (et.get(v) ?? 0) + 1); }
+      for (let y = 0; y < gridH; y++) for (const x of [0, gridW - 1]) { const v = remapped[y * gridW + x]; et.set(v, (et.get(v) ?? 0) + 1); }
+      const lineBg = [...et].sort((a, b) => b[1] - a[1])[0]?.[0] ?? -1;
+      const straight = straightenThinLines(remapped, gridW, gridH, outUsage, placedOnPurpose, lineBg);
+      if (straight.stitches) console.log("thin lines straightened:", JSON.stringify(straight));
+    }
+
     // Background as "B" (background.ts): the plain area round the design
     // becomes its own entry, separate from the design's threads, shown in the
     // colour found there until the stitcher chooses one.
@@ -2763,6 +2776,15 @@ Deno.serve(async (req) => {
     if (mode === "upload" && !userSetMaxColours && artStyle !== "heritage") {
       const minor = foldMinorShades(remapped, outPalette, outUsage, 0.02, 20, eyeCells, placedOnPurpose);
       console.log("minor shades folded:", JSON.stringify(minor));
+    }
+    // Flat artwork made in the app, with no number of colours chosen: a near
+    // duplicate shade under 2% of the design, scattered in specks along
+    // edges, folds into its twin. A shade that makes a part of the picture
+    // (a patch of 12 stitches or more: a door, a chimney) stays, as does a
+    // colour of its own (Delaney, 28 Dec 2026).
+    else if (mode !== "upload" && inputType !== "photo" && !userSetMaxColours && !geometric) {
+      const minor = foldMinorShades(remapped, outPalette, outUsage, 0.02, 10, eyeCells, placedOnPurpose, 12, gridW);
+      if (minor.folded.length) console.log("near duplicate shades folded:", JSON.stringify(minor));
     }
 
     // No patch smaller than three stitches (min-patch.ts): last of all, so no
