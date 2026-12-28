@@ -190,7 +190,11 @@ export function regularizeSymmetricShapes(
       const y = (i / gridW) | 0;
       (byRow.get(y) ?? byRow.set(y, []).get(y)!).push(grid[i]);
     }
-    const dark = [...rim.filter(isDark), ...[...inner].filter((i) => isDark(i) && scattered(i))];
+    // Only a shape that has a dark outline most of the way round: on a shape
+    // without one (a brick house), the dark stitches on its edge are separate
+    // things (corner bricks, a hedge) and must keep their own threads.
+    const hasOutline = rim.filter(isDark).length >= rim.length * 0.6;
+    const dark = hasOutline ? [...rim.filter(isDark), ...[...inner].filter((i) => isDark(i) && scattered(i))] : [];
     // From where the shape reaches full width down to its base, one thread.
     // Above that (neck, shoulders) the colour is voted on locally.
     const widest = Math.max(...half);

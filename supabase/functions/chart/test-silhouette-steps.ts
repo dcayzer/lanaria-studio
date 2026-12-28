@@ -78,3 +78,32 @@ Deno.test("silhouette: a thin stalk keeps its stitches and two shapes are never 
   for (let y = 1; y < 5; y++) assertEquals(g[y * W + 10], 2, `stalk row ${y}`);
   for (let y = 10; y < 15; y++) assertEquals(g[y * W + 20], 0, `gap row ${y}`);
 });
+
+// A shape with no outline (a brick wall): its straight sides follow the
+// picture too, and a pale fringe charted along them takes the wall's colour.
+Deno.test("silhouette: a shape without an outline gets straight sides and loses its pale fringe", () => {
+  const BRICK: [number, number, number] = [166, 95, 65], PALE: [number, number, number] = [217, 211, 200];
+  const pal: [number, number, number][] = [WHITE, BRICK, PALE];
+  const src = new Uint8Array(W * S * H * S * 3).fill(252);
+  // A wall from x = 64 to 236 picture pixels, rows 50 to 250, with a sloping roof edge on top-left.
+  for (let py = 50; py < 250; py++) for (let px = 64; px < 236; px++) src.set(BRICK, (py * W * S + px) * 3);
+  const g = new Uint16Array(W * H);
+  for (let y = 5; y < 25; y++) {
+    // The charted left edge wobbles between columns 6 and 7, and is pale.
+    const l = y % 3 === 0 ? 7 : 6, r = y % 4 === 0 ? 22 : 23;
+    for (let x = l; x <= r; x++) g[y * W + x] = x === l || x === r ? 2 : 1;
+  }
+  const res = fitSilhouettes(src, W * S, H * S, g, W, H, W, H, 0, 0, pal, 0, {}, undefined, undefined, new Uint8Array(W * H));
+  assert(res.added + res.removed > 0, "edges not fitted");
+  const lefts = new Set<number>(), rights = new Set<number>();
+  // (Within a couple of stitches of a corner the picture's edge is not one
+  // straight line, so those rows are left as charted.)
+  for (let y = 8; y < 22; y++) {
+    let l = -1, r = -1;
+    for (let x = 0; x < W; x++) if (g[y * W + x]) { if (l < 0) l = x; r = x; }
+    lefts.add(l); rights.add(r);
+    assertEquals(g[y * W + l], 1, `pale left edge left at row ${y}`);
+  }
+  assertEquals([...lefts], [6]);
+  assertEquals([...rights], [23]);
+});

@@ -34,8 +34,13 @@ export function fitSilhouettes(
   // Only shapes with a stitch marked here: the outlined shapes, where every
   // step of the edge shows (outline-close.ts).
   only?: Uint8Array,
-): { shapes: number; added: number; removed: number } {
-  const out = { shapes: 0, added: 0, removed: 0 };
+  // Or every shape except those with a stitch marked here (the outlined
+  // ones, fitted already). Edge stitches of these shapes that came out as a
+  // blend of the shape and the ground (a pale fringe along a brick wall)
+  // also take the shape's own colour there.
+  skip?: Uint8Array,
+): { shapes: number; added: number; removed: number; recoloured: number } {
+  const out = { shapes: 0, added: 0, removed: 0, recoloured: 0 };
   const N = W * H;
   const sx = srcW / rw, sy = srcH / rh;
   const n4 = (i: number) => {
@@ -92,6 +97,44 @@ export function fitSilhouettes(
     return all ? n / all : 0;
   };
 
+  // Where the picture's own edge is straight (a wall, a roof's slope): its
+  // edge pixels within a few stitches of a stitch lie on one line. Shapes
+  // with no outline have their edges fitted only there; a curved or pointed
+  // edge (a holly leaf) keeps the stitches charting gave it.
+  const straightCache = new Map<number, boolean>();
+  const edgeCut = GROUND_TOL;
+  const isSubjectPx = (x: number, y: number) => {
+    const o = (y * srcW + x) * 3;
+    return dist(src[o], src[o + 1], src[o + 2]) >= edgeCut;
+  };
+  const straightAt = (i: number) => {
+    const hit = straightCache.get(i);
+    if (hit !== undefined) return hit;
+    const gx = (i % W) - ox + 0.5, gy = ((i / W) | 0) - oy + 0.5;
+    const cx = gx * sx, cy = gy * sy, R = 2 * Math.max(sx, sy);
+    const xs: number[] = [], ys: number[] = [];
+    const x0 = Math.max(1, Math.floor(cx - R)), x1 = Math.min(srcW - 2, Math.ceil(cx + R));
+    const y0 = Math.max(1, Math.floor(cy - R)), y1 = Math.min(srcH - 2, Math.ceil(cy + R));
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      if (!isSubjectPx(x, y)) continue;
+      if (isSubjectPx(x - 1, y) && isSubjectPx(x + 1, y) && isSubjectPx(x, y - 1) && isSubjectPx(x, y + 1)) continue;
+      xs.push(x); ys.push(y);
+    }
+    let ok = false;
+    if (xs.length >= 2.5 * Math.max(sx, sy)) {
+      const n = xs.length;
+      const mx = xs.reduce((a, b) => a + b, 0) / n, my = ys.reduce((a, b) => a + b, 0) / n;
+      let sxx = 0, syy = 0, sxy = 0;
+      for (let k = 0; k < n; k++) { const dx = xs[k] - mx, dy = ys[k] - my; sxx += dx * dx; syy += dy * dy; sxy += dx * dy; }
+      // Spread across the best-fitting line (the smaller principal axis).
+      const tr = sxx + syy, det = sxx * syy - sxy * sxy;
+      const small = tr / 2 - Math.sqrt(Math.max(0, tr * tr / 4 - det));
+      ok = Math.sqrt(small / n) <= 0.15 * Math.min(sx, sy) + 0.75;
+    }
+    straightCache.set(i, ok);
+    return ok;
+  };
+
   const owner = new Int32Array(N).fill(-1);
   const shapes: number[][] = [];
   for (let s = 0; s < N; s++) {
@@ -126,10 +169,53 @@ export function fitSilhouettes(
     return false;
   };
 
+  // Edge stitches paler than the shape just inside them (a blend of the
+  // shape and the ground: a pale fringe, a lighter column down a brick wall)
+  // take the colour of the stitch behind them, when that colour matches the
+  // picture under the stitch about as well as its own does. A darker edge
+  // (a rim, a shadow) is the picture's own and stays.
+  const recolourBlends = (id: number, cut: number) => {
+    const isEdge = (i: number) => n4(i).length < 4 || n4(i).some((j) => grid[j] === ground);
+    const changes: [number, number][] = [];
+    for (let k = 0; k < N; k++) {
+      if (owner[k] !== id || !isEdge(k) || locked?.has(k)) continue;
+      const cur = paletteRgb[grid[k]];
+      if (!cur) continue;
+      const x = k % W, y = (k / W) | 0;
+      const behind = new Map<number, number>();
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const X = x + dx, Y = y + dy;
+        const open = X < 0 || Y < 0 || X >= W || Y >= H || grid[Y * W + X] === ground;
+        const bx = x - dx, by = y - dy;
+        if (!open || bx < 0 || by < 0 || bx >= W || by >= H) continue;
+        const b = by * W + bx;
+        if (owner[b] === id && grid[b] !== ground) behind.set(grid[b], (behind.get(grid[b]) ?? 0) + 1);
+      }
+      const inner = [...behind.entries()].sort((p, q) => q[1] - p[1])[0]?.[0];
+      if (inner === undefined || inner === grid[k] || !paletteRgb[inner]) continue;
+      const inRgb = paletteRgb[inner]!;
+      if (dist(...cur) >= dist(...inRgb)) continue; // not paler than inside
+      const p = patch(k);
+      if (!p) continue;
+      const rs: number[] = [], gs2: number[] = [], bs: number[] = [];
+      for (let yy = p.y0; yy < p.y1; yy++) for (let xx = p.x0; xx < p.x1; xx++) {
+        const o = (yy * srcW + xx) * 3;
+        if (dist(src[o], src[o + 1], src[o + 2]) >= cut) { rs.push(src[o]); gs2.push(src[o + 1]); bs.push(src[o + 2]); }
+      }
+      if (rs.length < 3) continue;
+      const m = [med(rs), med(gs2), med(bs)];
+      const d = (q: [number, number, number]) => Math.hypot(q[0] - m[0], q[1] - m[1], q[2] - m[2]);
+      if (d(inRgb) <= d(cur) + 12) changes.push([k, inner]);
+    }
+    for (const [k, c] of changes) { set(k, c); out.recoloured++; }
+    return changes.length;
+  };
+
   for (let id = 0; id < shapes.length; id++) {
     const shape = shapes[id];
     if (shape.length < MIN_SHAPE) continue;
     if (only && !shape.some((i) => only[i])) continue;
+    if (skip && shape.some((i) => skip[i])) continue;
     const isEdge = (i: number) => n4(i).length < 4 || n4(i).some((j) => grid[j] === ground);
     const edge = shape.filter(isEdge);
     // The shape's rim: its commonest edge colour.
@@ -150,7 +236,7 @@ export function fitSilhouettes(
     // the stitches. A stitch added is at least half subject and one taken
     // away less than half, so nothing goes back and forth; a later pass only
     // reaches stitches the earlier one opened up.
-    let changed = 0;
+    let changed = skip ? recolourBlends(id, cut) : 0;
     for (let pass = 0; pass < 4; pass++) {
       const edgeNow = [...owner.keys()].filter((k) => owner[k] === id && isEdge(k));
       const add: number[] = [], drop: number[] = [];
@@ -161,9 +247,11 @@ export function fitSilhouettes(
           looked.add(j);
           // Never join another shape.
           if (n8(j).some((k) => owner[k] >= 0 && owner[k] !== id)) continue;
+          if (skip && !straightAt(j)) continue;
           if (coverage(j, cut) >= HALF) add.push(j);
         }
         if (locked?.has(i) || thin(i, id)) continue;
+        if (skip && !straightAt(i)) continue;
         if (coverage(i, cut) < HALF) drop.push(i);
       }
       if (!add.length && !drop.length) break;
@@ -193,6 +281,7 @@ export function fitSilhouettes(
         out.removed++; changed++;
       }
     }
+    if (skip) changed += recolourBlends(id, cut);
     if (!changed) continue;
     out.shapes++;
   }

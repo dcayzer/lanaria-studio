@@ -10193,7 +10193,8 @@ function regularizeSymmetricShapes(grid, gridW, gridH, palette, usage, evened) {
       const y = i / gridW | 0;
       (byRow.get(y) ?? byRow.set(y, []).get(y)).push(grid[i]);
     }
-    const dark = [...rim.filter(isDark), ...[...inner].filter((i) => isDark(i) && scattered(i))];
+    const hasOutline = rim.filter(isDark).length >= rim.length * 0.6;
+    const dark = hasOutline ? [...rim.filter(isDark), ...[...inner].filter((i) => isDark(i) && scattered(i))] : [];
     const widest = Math.max(...half);
     const bodyTop = ys[half.findIndex((h2) => h2 >= widest * BODY_WIDTH)];
     const changes = [];
@@ -12064,8 +12065,8 @@ var MIN_SHAPE2 = 60;
 var MIN_CONTRAST = 60;
 var HALF = 0.5;
 var GROUND_TOL = 40;
-function fitSilhouettes(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteRgb, ground, usage, locked, only) {
-  const out = { shapes: 0, added: 0, removed: 0 };
+function fitSilhouettes(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteRgb, ground, usage, locked, only, skip) {
+  const out = { shapes: 0, added: 0, removed: 0, recoloured: 0 };
   const N = W * H;
   const sx = srcW / rw, sy = srcH / rh;
   const n4 = (i) => {
@@ -12118,6 +12119,44 @@ function fitSilhouettes(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteRgb,
     }
     return all ? n / all : 0;
   };
+  const straightCache = /* @__PURE__ */ new Map();
+  const edgeCut = GROUND_TOL;
+  const isSubjectPx = (x, y) => {
+    const o = (y * srcW + x) * 3;
+    return dist3(src[o], src[o + 1], src[o + 2]) >= edgeCut;
+  };
+  const straightAt = (i) => {
+    const hit = straightCache.get(i);
+    if (hit !== void 0) return hit;
+    const gx = i % W - ox + 0.5, gy = (i / W | 0) - oy + 0.5;
+    const cx = gx * sx, cy = gy * sy, R = 2 * Math.max(sx, sy);
+    const xs = [], ys = [];
+    const x0 = Math.max(1, Math.floor(cx - R)), x1 = Math.min(srcW - 2, Math.ceil(cx + R));
+    const y0 = Math.max(1, Math.floor(cy - R)), y1 = Math.min(srcH - 2, Math.ceil(cy + R));
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      if (!isSubjectPx(x, y)) continue;
+      if (isSubjectPx(x - 1, y) && isSubjectPx(x + 1, y) && isSubjectPx(x, y - 1) && isSubjectPx(x, y + 1)) continue;
+      xs.push(x);
+      ys.push(y);
+    }
+    let ok = false;
+    if (xs.length >= 2.5 * Math.max(sx, sy)) {
+      const n = xs.length;
+      const mx = xs.reduce((a, b) => a + b, 0) / n, my = ys.reduce((a, b) => a + b, 0) / n;
+      let sxx = 0, syy = 0, sxy = 0;
+      for (let k = 0; k < n; k++) {
+        const dx = xs[k] - mx, dy = ys[k] - my;
+        sxx += dx * dx;
+        syy += dy * dy;
+        sxy += dx * dy;
+      }
+      const tr = sxx + syy, det = sxx * syy - sxy * sxy;
+      const small = tr / 2 - Math.sqrt(Math.max(0, tr * tr / 4 - det));
+      ok = Math.sqrt(small / n) <= 0.15 * Math.min(sx, sy) + 0.75;
+    }
+    straightCache.set(i, ok);
+    return ok;
+  };
   const owner = new Int32Array(N).fill(-1);
   const shapes = [];
   for (let s = 0; s < N; s++) {
@@ -12149,10 +12188,54 @@ function fitSilhouettes(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteRgb,
     }
     return false;
   };
+  const recolourBlends = (id, cut) => {
+    const isEdge = (i) => n4(i).length < 4 || n4(i).some((j) => grid[j] === ground);
+    const changes = [];
+    for (let k = 0; k < N; k++) {
+      if (owner[k] !== id || !isEdge(k) || locked?.has(k)) continue;
+      const cur = paletteRgb[grid[k]];
+      if (!cur) continue;
+      const x = k % W, y = k / W | 0;
+      const behind = /* @__PURE__ */ new Map();
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const X = x + dx, Y = y + dy;
+        const open = X < 0 || Y < 0 || X >= W || Y >= H || grid[Y * W + X] === ground;
+        const bx = x - dx, by = y - dy;
+        if (!open || bx < 0 || by < 0 || bx >= W || by >= H) continue;
+        const b = by * W + bx;
+        if (owner[b] === id && grid[b] !== ground) behind.set(grid[b], (behind.get(grid[b]) ?? 0) + 1);
+      }
+      const inner = [...behind.entries()].sort((p2, q) => q[1] - p2[1])[0]?.[0];
+      if (inner === void 0 || inner === grid[k] || !paletteRgb[inner]) continue;
+      const inRgb = paletteRgb[inner];
+      if (dist3(...cur) >= dist3(...inRgb)) continue;
+      const p = patch(k);
+      if (!p) continue;
+      const rs = [], gs2 = [], bs = [];
+      for (let yy = p.y0; yy < p.y1; yy++) for (let xx = p.x0; xx < p.x1; xx++) {
+        const o = (yy * srcW + xx) * 3;
+        if (dist3(src[o], src[o + 1], src[o + 2]) >= cut) {
+          rs.push(src[o]);
+          gs2.push(src[o + 1]);
+          bs.push(src[o + 2]);
+        }
+      }
+      if (rs.length < 3) continue;
+      const m = [med(rs), med(gs2), med(bs)];
+      const d = (q) => Math.hypot(q[0] - m[0], q[1] - m[1], q[2] - m[2]);
+      if (d(inRgb) <= d(cur) + 12) changes.push([k, inner]);
+    }
+    for (const [k, c] of changes) {
+      set(k, c);
+      out.recoloured++;
+    }
+    return changes.length;
+  };
   for (let id = 0; id < shapes.length; id++) {
     const shape = shapes[id];
     if (shape.length < MIN_SHAPE2) continue;
     if (only && !shape.some((i) => only[i])) continue;
+    if (skip && shape.some((i) => skip[i])) continue;
     const isEdge = (i) => n4(i).length < 4 || n4(i).some((j) => grid[j] === ground);
     const edge = shape.filter(isEdge);
     const rimCount = /* @__PURE__ */ new Map();
@@ -12164,7 +12247,7 @@ function fitSilhouettes(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteRgb,
     if (contrast < MIN_CONTRAST) continue;
     const cut = Math.min(contrast / 2, GROUND_TOL);
     const rimShare = rimN / edge.length;
-    let changed = 0;
+    let changed = skip ? recolourBlends(id, cut) : 0;
     for (let pass = 0; pass < 4; pass++) {
       const edgeNow = [...owner.keys()].filter((k) => owner[k] === id && isEdge(k));
       const add = [], drop = [];
@@ -12174,9 +12257,11 @@ function fitSilhouettes(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteRgb,
           if (grid[j] !== ground || looked.has(j) || locked?.has(j)) continue;
           looked.add(j);
           if (n8(j).some((k) => owner[k] >= 0 && owner[k] !== id)) continue;
+          if (skip && !straightAt(j)) continue;
           if (coverage(j, cut) >= HALF) add.push(j);
         }
         if (locked?.has(i) || thin(i, id)) continue;
+        if (skip && !straightAt(i)) continue;
         if (coverage(i, cut) < HALF) drop.push(i);
       }
       if (!add.length && !drop.length) break;
@@ -12207,6 +12292,7 @@ function fitSilhouettes(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteRgb,
         changed++;
       }
     }
+    if (skip) changed += recolourBlends(id, cut);
     if (!changed) continue;
     out.shapes++;
   }
@@ -20722,6 +20808,14 @@ Deno.serve(async (req) => {
             console.log("heritage outlines redrawn:", JSON.stringify({ shapes: again.shapes, stitches: again.stitches }));
           }
         }
+        const fittedRest = fitSilhouettes(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, prgb, edgeBg, outUsage, structuralProtected, void 0, closed.outlined);
+        console.log("heritage edges fitted (no outline):", JSON.stringify(fittedRest));
+      }
+      if (shape !== "brick") {
+        const m = mirrorSymmetricParts(remapped, gridW, gridH, outPalette, outUsage);
+        console.log("heritage mirrored parts:", JSON.stringify(m.parts));
+        const sym = regularizeSymmetricShapes(remapped, gridW, gridH, outPalette, outUsage, m.evened);
+        console.log("heritage symmetric shapes:", JSON.stringify(sym.shapes));
       }
     }
     {

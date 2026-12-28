@@ -2477,6 +2477,20 @@ Deno.serve(async (req) => {
             console.log("heritage outlines redrawn:", JSON.stringify({ shapes: again.shapes, stitches: again.stitches }));
           }
         }
+        // Every other shape's edge follows the picture too, so a straight
+        // wall is one straight column and a roof's slope steps evenly
+        // (Delaney, 27 Dec 2026: a house's walls and roof came out jagged,
+        // with a pale fringe, because it had no drawn outline).
+        const fittedRest = fitSilhouettes(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, prgb, edgeBg, outUsage, structuralProtected, undefined, closed.outlined);
+        console.log("heritage edges fitted (no outline):", JSON.stringify(fittedRest));
+      }
+      // Symmetric shapes are evened up as in flat pictures (mirror-parts.ts,
+      // subject-symmetry.ts), after their edges follow the picture.
+      if (shape !== "brick") {
+        const m = mirrorSymmetricParts(remapped, gridW, gridH, outPalette, outUsage);
+        console.log("heritage mirrored parts:", JSON.stringify(m.parts));
+        const sym = regularizeSymmetricShapes(remapped, gridW, gridH, outPalette, outUsage, m.evened);
+        console.log("heritage symmetric shapes:", JSON.stringify(sym.shapes));
       }
     }
 
