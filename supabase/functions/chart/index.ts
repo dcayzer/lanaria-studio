@@ -18,6 +18,7 @@ import { tidyShading } from "./shade-tidy.ts";
 import { redrawSmallLettering } from "./lettering.ts";
 import { foldRareShades } from "./rare-shades.ts";
 import { tidyLoneStitches } from "./lone-stitches.ts";
+import { enforceMinimumPatch, foldMinorShades, holdColourCount } from "./min-patch.ts";
 import { traceSoftLines } from "./pale-lines.ts";
 import { traceDrawnLines } from "./drawn-lines.ts";
 import { closeOutlines } from "./outline-close.ts";
@@ -2392,6 +2393,16 @@ Deno.serve(async (req) => {
       console.log("symmetric shapes:", JSON.stringify(symmetry.shapes));
     }
 
+    // Stitches placed on purpose by the steps below (lettering, drawn lines,
+    // pale parts, eyes, kept details, windows): the final three-stitch
+    // minimum (min-patch.ts) leaves them as placed.
+    const placedOnPurpose = new Uint8Array(gridW * gridH);
+    for (const c of structuralProtected) placedOnPurpose[c] = 1;
+    const markPlaced = (before: Uint16Array) => {
+      for (let i = 0; i < before.length; i++) if (remapped[i] !== before[i]) placedOnPurpose[i] = 1;
+    };
+    const beforeLettering = Uint16Array.from(remapped);
+
     // Small printed lettering is redrawn from the source pixels as one ink on
     // one ground. The source is laid out exactly as the grid was (contain,
     // centred, white padding).
@@ -2412,6 +2423,7 @@ Deno.serve(async (req) => {
         console.log("lettering redrawn:", JSON.stringify(lettering));
       }
     }
+    markPlaced(beforeLettering);
 
     // Fold lone near-shade stitches into their surroundings. Runs last so it
     // also catches strays left by the passes above; the user's cleanup "off"
@@ -2442,6 +2454,7 @@ Deno.serve(async (req) => {
       const edgeBg = [...edgeTally].sort((a, b) => b[1] - a[1])[0]?.[0];
       const lone = tidyLoneStitches(remapped, gridW, gridH, outPalette, outUsage, structuralProtected, edgeBg);
       console.log("heritage lone stitches:", JSON.stringify(lone));
+      const beforeHeritageLines = Uint16Array.from(remapped);
       const prgb = outPalette.map((p) => (!p || p.id === "BG" || String(p.id).includes("NOT_STITCHABLE") ? null : hexToRgb(p.hex))) as ([number, number, number] | null)[];
       const threadFor = (rgb: [number, number, number]) => {
         const palIdx = nearestPaletteIndex(rgb, palRgb);
@@ -2485,6 +2498,7 @@ Deno.serve(async (req) => {
         const fittedRest = fitSilhouettes(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, prgb, edgeBg, outUsage, structuralProtected, undefined, closed.outlined);
         console.log("heritage edges fitted (no outline):", JSON.stringify(fittedRest));
       }
+      markPlaced(beforeHeritageLines);
       // Symmetric shapes are evened up as in flat pictures (mirror-parts.ts,
       // subject-symmetry.ts), after their edges follow the picture.
       if (shape !== "brick") {
@@ -2498,6 +2512,7 @@ Deno.serve(async (req) => {
     // Pale parts of the subject that the background thread swallowed get
     // their own pale thread (pale-subject.ts). Before the eyes, which may
     // sit on such a face.
+    const beforeDetails = Uint16Array.from(remapped);
     {
       // The background thread: the commonest stitch round the picture's edge.
       const tally = new Map<number, number>();
@@ -2582,6 +2597,8 @@ Deno.serve(async (req) => {
 
     // Eyes: make each one at least a stitch (eyes.ts). After every tidy pass,
     // so nothing folds it away again.
+    const eyeCells = new Uint8Array(gridW * gridH);
+    const beforeEyes = Uint16Array.from(remapped);
     {
       // A shape stood up straight (mirror-parts.ts) no longer lines up with
       // the picture, so its eyes are left as charted.
@@ -2613,6 +2630,7 @@ Deno.serve(async (req) => {
         console.log("eyes:", JSON.stringify({ found: eyePoints.length, placed: placedEyes.length }));
       }
     }
+    for (let i = 0; i < beforeEyes.length; i++) if (remapped[i] !== beforeEyes[i]) eyeCells[i] = 1;
 
     // Interior line work: dark lines thinner than a stitch (interior-lines.ts).
     if (inputType !== "photo") {
@@ -2650,11 +2668,17 @@ Deno.serve(async (req) => {
           return newIdx;
         }, locked);
         console.log("details kept:", JSON.stringify(kept));
+        markPlaced(beforeDetails);
         // Shapes trimmed back to the picture's own size (edge-trim.ts),
         // leaving alone every stitch the detail step just placed.
         for (let i = 0; i < placed.length; i++) if (remapped[i] !== before[i]) placed[i] = 1;
         console.log("edges trimmed to the picture:", JSON.stringify(trimToPicture(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, prgb, ground, outUsage, placed)));
+      } else {
+        markPlaced(beforeDetails);
       }
+    } else {
+      // Pale parts and eyes, for a photo.
+      markPlaced(beforeDetails);
     }
 
     if (inputType !== "photo" && shape !== "brick" && !geometric) {
@@ -2690,6 +2714,10 @@ Deno.serve(async (req) => {
         for (const b of win.boxes) {
           for (let y = Math.max(0, b.y0 + 1); y <= Math.min(gridH - 1, b.y1 - 1); y++) for (let x = Math.max(0, b.x0 + 1); x <= Math.min(gridW - 1, b.x1 - 1); x++) winMask[y * gridW + x] = 1;
         }
+        // A window's panes and bars are drawn on purpose.
+        for (const b of win.boxes) {
+          for (let y = Math.max(0, b.y0); y <= Math.min(gridH - 1, b.y1); y++) for (let x = Math.max(0, b.x0); x <= Math.min(gridW - 1, b.x1); x++) placedOnPurpose[y * gridW + x] = 1;
+        }
         const rects = rectStructures(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, wprgb, outUsage, winMask);
         if (rects.structures.length || rects.tidied) console.log("rectangles:", JSON.stringify({ structures: rects.structures, tidied: rects.tidied, stitches: rects.stitches }));
       } catch (e) {
@@ -2720,6 +2748,38 @@ Deno.serve(async (req) => {
         symMap[String(bgIdx)] = BACKGROUND_SYMBOL;
         console.log("background:", JSON.stringify({ stitches: bgFound.cells.length, shownAs: outPalette[from].hex }));
       }
+    }
+
+    // The number of colours asked for is the number given (min-patch.ts).
+    if (userSetMaxColours) {
+      const held = holdColourCount(remapped, outPalette, outUsage, maxColours, eyeCells);
+      if (held.folded.length) console.log("colour count held:", JSON.stringify(held));
+    }
+
+    // A picture the stitcher uploads, with no number of colours chosen: shades
+    // used for under 2% of the design fold into their nearest shade
+    // (min-patch.ts; Delaney, 28 Dec 2026: a tulip went from 23 colours to
+    // 10). Before the three-stitch minimum, which tidies after it.
+    if (mode === "upload" && !userSetMaxColours && artStyle !== "heritage") {
+      const minor = foldMinorShades(remapped, outPalette, outUsage, 0.02, 20, eyeCells, placedOnPurpose);
+      console.log("minor shades folded:", JSON.stringify(minor));
+    }
+
+    // No patch smaller than three stitches (min-patch.ts): last of all, so no
+    // later step can leave a single stitch again. Stitches placed on purpose
+    // (eyes, lettering, fine lines, kept details, windows, borders) stay. The
+    // user's cleanup "off" setting is respected.
+    if (confettiMin > 0) {
+      // The ground: the "B" entry, or else the commonest stitch round the edge.
+      let ground = outPalette.findIndex((p) => p?.id === BACKGROUND_CODE);
+      if (ground < 0) {
+        const et = new Map<number, number>();
+        for (let x = 0; x < gridW; x++) for (const y of [0, gridH - 1]) { const v = remapped[y * gridW + x]; et.set(v, (et.get(v) ?? 0) + 1); }
+        for (let y = 0; y < gridH; y++) for (const x of [0, gridW - 1]) { const v = remapped[y * gridW + x]; et.set(v, (et.get(v) ?? 0) + 1); }
+        ground = [...et].sort((a, b) => b[1] - a[1])[0]?.[0] ?? -1;
+      }
+      const minPatch = enforceMinimumPatch(remapped, gridW, gridH, outPalette, outUsage, placedOnPurpose, ground >= 0 ? ground : undefined, 3, inputType === "photo" ? "strict" : "features");
+      console.log("three-stitch minimum:", JSON.stringify(minPatch));
     }
 
     // Final phantom-entry sweep. Five cleanup passes since the last
