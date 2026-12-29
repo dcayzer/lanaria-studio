@@ -20,6 +20,7 @@ import { foldRareShades } from "./rare-shades.ts";
 import { tidyLoneStitches } from "./lone-stitches.ts";
 import { enforceMinimumPatch, foldMinorShades, holdColourCount } from "./min-patch.ts";
 import { easeSmallOutlines } from "./small-outlines.ts";
+import { rescueSmallFeatures } from "./small-features.ts";
 // Heritage colour economy (see the step before the three-stitch minimum).
 const HERITAGE_SAME_SHADE = 7;   // CIELAB: shades this close look the same once stitched
 const HERITAGE_SLIVER = 0.01;    // share of the design below which a shade is a sliver
@@ -2677,7 +2678,7 @@ Deno.serve(async (req) => {
         const placed = new Uint8Array(gridW * gridH);
         for (let i = 0; i < placed.length; i++) if (locked[i] || structuralProtected.has(i)) placed[i] = 1;
         const before = Uint16Array.from(remapped);
-        const kept = keepDetails(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, prgb, ground, outUsage, (rgb) => {
+        const addThread = (rgb: [number, number, number]) => {
           const palIdx = nearestPaletteIndex(rgb, palRgb);
           const existing = oldToNew.get(palIdx);
           if (existing !== undefined) return existing;
@@ -2692,13 +2693,19 @@ Deno.serve(async (req) => {
           symMap[String(newIdx)] = SYMBOLS[newIdx % SYMBOLS.length];
           prgb[newIdx] = hexToRgb(p.hex);
           return newIdx;
-        }, locked);
+        };
+        const kept = keepDetails(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, prgb, ground, outUsage, addThread, locked);
         console.log("details kept:", JSON.stringify(kept));
         markPlaced(beforeDetails);
         // Shapes trimmed back to the picture's own size (edge-trim.ts),
         // leaving alone every stitch the detail step just placed.
         for (let i = 0; i < placed.length; i++) if (remapped[i] !== before[i]) placed[i] = 1;
         console.log("edges trimmed to the picture:", JSON.stringify(trimToPicture(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, prgb, ground, outUsage, placed)));
+        // On a small motif, an eye or spot smaller than a stitch gets a stitch
+        // of its own, and a small part (a fin) the stitches its area is
+        // worth (small-features.ts). After the trim, so it is not undone.
+        const features = rescueSmallFeatures(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, prgb, ground, addThread, outUsage, placedOnPurpose, eyeCells);
+        console.log("small features:", JSON.stringify(features));
       } else {
         markPlaced(beforeDetails);
       }
