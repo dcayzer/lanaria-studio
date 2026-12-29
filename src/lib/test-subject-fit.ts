@@ -1,4 +1,4 @@
-import { ellipseScale, scanSubject } from "./subject-fit.ts";
+import { ellipseScale, FILL_SHARE, fillRect, scanSubject } from "./subject-fit.ts";
 
 declare const Deno: { test(name: string, fn: () => void): void };
 
@@ -39,4 +39,27 @@ Deno.test("scale never magnifies and keeps the outline inside the drawn oval", (
   const big = scanSubject(image(255, [[0, 0, 200, 200]]), SIZE, SIZE)!;
   const k = ellipseScale(big, 1, 1, 0.375, 0.4);
   for (const [x, y] of big.outline) check(Math.hypot(((x - 0.5) * k) / 0.375, ((y - 0.5) * k) / 0.4) < 1, "inside the oval");
+});
+
+Deno.test("a small subject is enlarged to fill the canvas, centred", () => {
+  const s = scanSubject(image(255, [[30, 60, 110, 140]]), SIZE, SIZE)!;
+  const r = fillRect(s, 1, 1)!;
+  const left = r.x + s.bbox.minX * r.w, right = r.x + s.bbox.maxX * r.w, top = r.y + s.bbox.minY * r.h, bottom = r.y + s.bbox.maxY * r.h;
+  check(Math.abs(right - left - FILL_SHARE) < 0.01, "fills the canvas");
+  check(Math.abs(left + right - 1) < 0.01 && Math.abs(top + bottom - 1) < 0.01, "sits in the middle");
+  check(Math.abs(r.w - r.h) < 1e-9, "keeps its shape on a square canvas");
+});
+
+Deno.test("a subject keeps its shape on an oblong canvas and inside a border", () => {
+  const s = scanSubject(image(255, [[60, 60, 140, 140]]), SIZE, SIZE)!;
+  const area = { x: 0.1, y: 0.2, w: 0.8, h: 0.6 }, aspect = 1.5;
+  const r = fillRect(s, 1, aspect, area)!;
+  check(Math.abs((r.w * aspect) / r.h - 1) < 1e-9, "not stretched");
+  check(r.x + s.bbox.minX * r.w >= area.x && r.x + s.bbox.maxX * r.w <= area.x + area.w, "inside the border across");
+  check(r.y + s.bbox.minY * r.h >= area.y && r.y + s.bbox.maxY * r.h <= area.y + area.h, "inside the border down");
+});
+
+Deno.test("a picture whose subject already fills it is left alone", () => {
+  const s = scanSubject(image(255, [[8, 8, 192, 192]]), SIZE, SIZE)!;
+  check(fillRect(s, 1, 1) === null, "left alone");
 });

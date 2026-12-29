@@ -1,0 +1,12 @@
+{
+  "name": "lanaria-chart-scorecard",
+  "private": true,
+  "type": "module",
+  "scripts": { "check": "node run.mjs", "accept": "node run.mjs --accept" },
+  "devDependencies": {
+    "@iconify-json/fluent-emoji-flat": "1.2.6",
+    "@iconify-json/openmoji": "1.2.36",
+    "@resvg/resvg-js": "2.6.2",
+    "esbuild": "^0.24.0"
+  }
+}

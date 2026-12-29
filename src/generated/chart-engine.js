@@ -3608,8 +3608,8 @@ function TreeDesc(dyn_tree, stat_desc) {
   this.max_code = 0;
   this.stat_desc = stat_desc;
 }
-var d_code = (dist3) => {
-  return dist3 < 256 ? _dist_code[dist3] : _dist_code[256 + (dist3 >>> 7)];
+var d_code = (dist4) => {
+  return dist4 < 256 ? _dist_code[dist4] : _dist_code[256 + (dist4 >>> 7)];
 };
 var put_short = (s, w2) => {
   s.pending_buf[s.pending++] = w2 & 255;
@@ -3744,7 +3744,7 @@ var tr_static_init = () => {
   let bits;
   let length;
   let code;
-  let dist3;
+  let dist4;
   const bl_count = new Array(MAX_BITS$1 + 1);
   length = 0;
   for (code = 0; code < LENGTH_CODES$1 - 1; code++) {
@@ -3754,18 +3754,18 @@ var tr_static_init = () => {
     }
   }
   _length_code[length - 1] = code;
-  dist3 = 0;
+  dist4 = 0;
   for (code = 0; code < 16; code++) {
-    base_dist[code] = dist3;
+    base_dist[code] = dist4;
     for (n = 0; n < 1 << extra_dbits[code]; n++) {
-      _dist_code[dist3++] = code;
+      _dist_code[dist4++] = code;
     }
   }
-  dist3 >>= 7;
+  dist4 >>= 7;
   for (; code < D_CODES$1; code++) {
-    base_dist[code] = dist3 << 7;
+    base_dist[code] = dist4 << 7;
     for (n = 0; n < 1 << extra_dbits[code] - 7; n++) {
-      _dist_code[256 + dist3++] = code;
+      _dist_code[256 + dist4++] = code;
     }
   }
   for (bits = 0; bits <= MAX_BITS$1; bits++) {
@@ -3847,17 +3847,17 @@ var pqdownheap = (s, tree, k) => {
   s.heap[k] = v;
 };
 var compress_block = (s, ltree, dtree) => {
-  let dist3;
+  let dist4;
   let lc;
   let sx = 0;
   let code;
   let extra;
   if (s.sym_next !== 0) {
     do {
-      dist3 = s.pending_buf[s.sym_buf + sx++] & 255;
-      dist3 += (s.pending_buf[s.sym_buf + sx++] & 255) << 8;
+      dist4 = s.pending_buf[s.sym_buf + sx++] & 255;
+      dist4 += (s.pending_buf[s.sym_buf + sx++] & 255) << 8;
       lc = s.pending_buf[s.sym_buf + sx++];
-      if (dist3 === 0) {
+      if (dist4 === 0) {
         send_code(s, lc, ltree);
       } else {
         code = _length_code[lc];
@@ -3867,13 +3867,13 @@ var compress_block = (s, ltree, dtree) => {
           lc -= base_length[code];
           send_bits(s, lc, extra);
         }
-        dist3--;
-        code = d_code(dist3);
+        dist4--;
+        code = d_code(dist4);
         send_code(s, code, dtree);
         extra = extra_dbits[code];
         if (extra !== 0) {
-          dist3 -= base_dist[code];
-          send_bits(s, dist3, extra);
+          dist4 -= base_dist[code];
+          send_bits(s, dist4, extra);
         }
       }
     } while (sx < s.sym_next);
@@ -4150,17 +4150,17 @@ var _tr_flush_block$1 = (s, buf, stored_len, last) => {
     bi_windup(s);
   }
 };
-var _tr_tally$1 = (s, dist3, lc) => {
-  s.pending_buf[s.sym_buf + s.sym_next++] = dist3;
-  s.pending_buf[s.sym_buf + s.sym_next++] = dist3 >> 8;
+var _tr_tally$1 = (s, dist4, lc) => {
+  s.pending_buf[s.sym_buf + s.sym_next++] = dist4;
+  s.pending_buf[s.sym_buf + s.sym_next++] = dist4 >> 8;
   s.pending_buf[s.sym_buf + s.sym_next++] = lc;
-  if (dist3 === 0) {
+  if (dist4 === 0) {
     s.dyn_ltree[lc * 2]++;
   } else {
     s.matches++;
-    dist3--;
+    dist4--;
     s.dyn_ltree[(_length_code[lc] + LITERALS$1 + 1) * 2]++;
-    s.dyn_dtree[d_code(dist3) * 2]++;
+    s.dyn_dtree[d_code(dist4) * 2]++;
   }
   return s.sym_next === s.sym_end;
 };
@@ -5794,7 +5794,7 @@ var inffast = function inflate_fast(strm, start) {
   let here;
   let op;
   let len;
-  let dist3;
+  let dist4;
   let from;
   let from_source;
   let input, output;
@@ -5860,7 +5860,7 @@ var inffast = function inflate_fast(strm, start) {
                 bits -= op;
                 op = here >>> 16 & 255;
                 if (op & 16) {
-                  dist3 = here & 65535;
+                  dist4 = here & 65535;
                   op &= 15;
                   if (bits < op) {
                     hold += input[_in++] << bits;
@@ -5870,8 +5870,8 @@ var inffast = function inflate_fast(strm, start) {
                       bits += 8;
                     }
                   }
-                  dist3 += hold & (1 << op) - 1;
-                  if (dist3 > dmax) {
+                  dist4 += hold & (1 << op) - 1;
+                  if (dist4 > dmax) {
                     strm.msg = "invalid distance too far back";
                     state.mode = BAD$1;
                     break top;
@@ -5879,8 +5879,8 @@ var inffast = function inflate_fast(strm, start) {
                   hold >>>= op;
                   bits -= op;
                   op = _out - beg;
-                  if (dist3 > op) {
-                    op = dist3 - op;
+                  if (dist4 > op) {
+                    op = dist4 - op;
                     if (op > whave) {
                       if (state.sane) {
                         strm.msg = "invalid distance too far back";
@@ -5897,7 +5897,7 @@ var inffast = function inflate_fast(strm, start) {
                         do {
                           output[_out++] = s_window[from++];
                         } while (--op);
-                        from = _out - dist3;
+                        from = _out - dist4;
                         from_source = output;
                       }
                     } else if (wnext < op) {
@@ -5915,7 +5915,7 @@ var inffast = function inflate_fast(strm, start) {
                           do {
                             output[_out++] = s_window[from++];
                           } while (--op);
-                          from = _out - dist3;
+                          from = _out - dist4;
                           from_source = output;
                         }
                       }
@@ -5926,7 +5926,7 @@ var inffast = function inflate_fast(strm, start) {
                         do {
                           output[_out++] = s_window[from++];
                         } while (--op);
-                        from = _out - dist3;
+                        from = _out - dist4;
                         from_source = output;
                       }
                     }
@@ -5943,7 +5943,7 @@ var inffast = function inflate_fast(strm, start) {
                       }
                     }
                   } else {
-                    from = _out - dist3;
+                    from = _out - dist4;
                     do {
                       output[_out++] = output[from++];
                       output[_out++] = output[from++];
@@ -6512,7 +6512,7 @@ var fixedtables = (state) => {
   state.distbits = 5;
 };
 var updatewindow = (strm, src, end, copy) => {
-  let dist3;
+  let dist4;
   const state = strm.state;
   if (state.window === null) {
     state.window = new Uint8Array(1 << state.wbits);
@@ -6527,23 +6527,23 @@ var updatewindow = (strm, src, end, copy) => {
     state.wnext = 0;
     state.whave = state.wsize;
   } else {
-    dist3 = state.wsize - state.wnext;
-    if (dist3 > copy) {
-      dist3 = copy;
+    dist4 = state.wsize - state.wnext;
+    if (dist4 > copy) {
+      dist4 = copy;
     }
-    state.window.set(src.subarray(end - copy, end - copy + dist3), state.wnext);
-    copy -= dist3;
+    state.window.set(src.subarray(end - copy, end - copy + dist4), state.wnext);
+    copy -= dist4;
     if (copy) {
       state.window.set(src.subarray(end - copy, end), 0);
       state.wnext = copy;
       state.whave = state.wsize;
     } else {
-      state.wnext += dist3;
+      state.wnext += dist4;
       if (state.wnext === state.wsize) {
         state.wnext = 0;
       }
       if (state.whave < state.wsize) {
-        state.whave += dist3;
+        state.whave += dist4;
       }
     }
   }
@@ -11738,6 +11738,1860 @@ function foldMinorShades(grid, palette, usage, share = 5e-3, maxGap = 20, eyeCel
   return report;
 }
 
+// ../../supabase/functions/chart/chartability.ts
+function ciede2000(lab1, lab22) {
+  const [L1, a1, b1] = lab1, [L2, a2, b2] = lab22;
+  const avgLp = (L1 + L2) / 2;
+  const C1 = Math.hypot(a1, b1), C2 = Math.hypot(a2, b2);
+  const avgC = (C1 + C2) / 2;
+  const G = 0.5 * (1 - Math.sqrt(Math.pow(avgC, 7) / (Math.pow(avgC, 7) + Math.pow(25, 7))));
+  const a1p = a1 * (1 + G), a2p = a2 * (1 + G);
+  const C1p = Math.hypot(a1p, b1), C2p = Math.hypot(a2p, b2);
+  const avgCp = (C1p + C2p) / 2;
+  const atan = (y, x) => {
+    let d = Math.atan2(y, x) * 180 / Math.PI;
+    if (d < 0) d += 360;
+    return d;
+  };
+  const h1p = a1p === 0 && b1 === 0 ? 0 : atan(b1, a1p);
+  const h2p = a2p === 0 && b2 === 0 ? 0 : atan(b2, a2p);
+  let dhp;
+  if (C1p * C2p === 0) dhp = 0;
+  else {
+    dhp = h2p - h1p;
+    if (dhp > 180) dhp -= 360;
+    else if (dhp < -180) dhp += 360;
+  }
+  const dLp = L2 - L1, dCp = C2p - C1p;
+  const dHp = 2 * Math.sqrt(C1p * C2p) * Math.sin(dhp * Math.PI / 180 / 2);
+  let avghp;
+  if (C1p * C2p === 0) avghp = h1p + h2p;
+  else if (Math.abs(h1p - h2p) > 180) avghp = (h1p + h2p + 360) / 2;
+  else avghp = (h1p + h2p) / 2;
+  const T = 1 - 0.17 * Math.cos((avghp - 30) * Math.PI / 180) + 0.24 * Math.cos(2 * avghp * Math.PI / 180) + 0.32 * Math.cos((3 * avghp + 6) * Math.PI / 180) - 0.2 * Math.cos((4 * avghp - 63) * Math.PI / 180);
+  const dtheta = 30 * Math.exp(-Math.pow((avghp - 275) / 25, 2));
+  const Rc = 2 * Math.sqrt(Math.pow(avgCp, 7) / (Math.pow(avgCp, 7) + Math.pow(25, 7)));
+  const Sl = 1 + 0.015 * Math.pow(avgLp - 50, 2) / Math.sqrt(20 + Math.pow(avgLp - 50, 2));
+  const Sc = 1 + 0.045 * avgCp;
+  const Sh = 1 + 0.015 * avgCp * T;
+  const Rt = -Math.sin(2 * dtheta * Math.PI / 180) * Rc;
+  return Math.sqrt(Math.pow(dLp / Sl, 2) + Math.pow(dCp / Sc, 2) + Math.pow(dHp / Sh, 2) + Rt * (dCp / Sc) * (dHp / Sh));
+}
+
+// ../../supabase/functions/chart/colour-match.ts
+function hexToRgb(hex) {
+  const h2 = hex.replace("#", "");
+  return [
+    parseInt(h2.slice(0, 2), 16),
+    parseInt(h2.slice(2, 4), 16),
+    parseInt(h2.slice(4, 6), 16)
+  ];
+}
+function srgbToLinearExact(c) {
+  const v = c / 255;
+  return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+}
+var LINEAR = Array.from({ length: 256 }, (_, i) => srgbToLinearExact(i));
+function srgbToLinear(c) {
+  return (c | 0) === c && c >= 0 && c <= 255 ? LINEAR[c] : srgbToLinearExact(c);
+}
+var LAB_CACHE = /* @__PURE__ */ new Map();
+function rgbToLab(r, g, b) {
+  if ((r | 0) === r && (g | 0) === g && (b | 0) === b && r >= 0 && g >= 0 && b >= 0 && r <= 255 && g <= 255 && b <= 255) {
+    const key = r << 16 | g << 8 | b;
+    const hit = LAB_CACHE.get(key);
+    if (hit) return [hit[0], hit[1], hit[2]];
+    const lab17 = rgbToLabExact(r, g, b);
+    if (LAB_CACHE.size > 2e5) LAB_CACHE.clear();
+    LAB_CACHE.set(key, lab17);
+    return [lab17[0], lab17[1], lab17[2]];
+  }
+  return rgbToLabExact(r, g, b);
+}
+function rgbToLabExact(r, g, b) {
+  const rl = srgbToLinear(r), gl = srgbToLinear(g), bl = srgbToLinear(b);
+  let x = rl * 0.4124564 + gl * 0.3575761 + bl * 0.1804375;
+  let y = rl * 0.2126729 + gl * 0.7151522 + bl * 0.072175;
+  let z = rl * 0.0193339 + gl * 0.119192 + bl * 0.9503041;
+  x /= 0.95047;
+  y /= 1;
+  z /= 1.08883;
+  const f = (t) => t > 8856e-6 ? Math.cbrt(t) : (903.3 * t + 16) / 116;
+  const fx = f(x), fy = f(y), fz = f(z);
+  return [116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)];
+}
+function labDistSq(a, b) {
+  const dl = a[0] - b[0], da = a[1] - b[1], db = a[2] - b[2];
+  return dl * dl + da * da + db * db;
+}
+var CEILING_FUSION_DE = 25;
+function weightedMergePair(a, b) {
+  const wa = Math.max(1, a.population);
+  const wb = Math.max(1, b.population);
+  const total = wa + wb;
+  const isProtected = a.protected || b.protected;
+  const dE7 = ciede2000(rgbToLab(a.rgb[0], a.rgb[1], a.rgb[2]), rgbToLab(b.rgb[0], b.rgb[1], b.rgb[2]));
+  if (dE7 > CEILING_FUSION_DE) {
+    const dominant = wa >= wb ? a : b;
+    return { rgb: [...dominant.rgb], population: a.population + b.population, protected: isProtected };
+  }
+  return {
+    rgb: [
+      Math.round((a.rgb[0] * wa + b.rgb[0] * wb) / total),
+      Math.round((a.rgb[1] * wa + b.rgb[1] * wb) / total),
+      Math.round((a.rgb[2] * wa + b.rgb[2] * wb) / total)
+    ],
+    population: a.population + b.population,
+    protected: isProtected
+  };
+}
+var MERGE_RATIO_GATE = 8;
+var MERGE_NEAR_IDENTICAL_FRACTION = 0.25;
+var SPATIAL_PROTECT_MIN_COMPONENT = 8;
+function mergeSimilarClusters(colours, threshold, rawSpatial) {
+  if (threshold <= 0 || colours.length < 2) return colours.map((c) => ({ rgb: [...c.rgb], population: c.population, protected: c.protected }));
+  const remaining = colours.map((c) => ({ rgb: [...c.rgb], population: c.population, protected: c.protected }));
+  let labs = remaining.map((c) => rgbToLab(c.rgb[0], c.rgb[1], c.rgb[2]));
+  let lineage = colours.map((c, i) => [{ rgb: c.rgb, population: c.population, largestComponent: rawSpatial?.[i]?.largestComponent ?? 0 }]);
+  const blockedByRatio = [];
+  const blockedBySpatial = [];
+  while (remaining.length > 1) {
+    let bestI = -1, bestJ = -1, bestD = Infinity;
+    let blockedThisRound = null;
+    let blockedSpatialThisRound = null;
+    for (let i = 0; i < remaining.length; i++) {
+      for (let j = i + 1; j < remaining.length; j++) {
+        const d = labDistSq(labs[i], labs[j]);
+        if (d >= threshold) continue;
+        const popA = remaining[i].population, popB = remaining[j].population;
+        const ratio = Math.max(popA, popB) / Math.max(1, Math.min(popA, popB));
+        const nearIdentical = d <= threshold * MERGE_NEAR_IDENTICAL_FRACTION;
+        if (ratio > MERGE_RATIO_GATE && !nearIdentical) {
+          if (!blockedThisRound || ratio > blockedThisRound.ratio) {
+            blockedThisRound = { popA, popB, labDistSq: Math.round(d), ratio: Math.round(ratio * 10) / 10 };
+          }
+          continue;
+        }
+        const spatialA = Math.max(0, ...lineage[i].map((e) => e.largestComponent));
+        const spatialB = Math.max(0, ...lineage[j].map((e) => e.largestComponent));
+        if (!nearIdentical && spatialA >= SPATIAL_PROTECT_MIN_COMPONENT && spatialB >= SPATIAL_PROTECT_MIN_COMPONENT) {
+          if (!blockedSpatialThisRound || Math.min(spatialA, spatialB) > Math.min(blockedSpatialThisRound.spatialA, blockedSpatialThisRound.spatialB)) {
+            blockedSpatialThisRound = { popA, popB, labDistSq: Math.round(d), spatialA, spatialB };
+          }
+          continue;
+        }
+        if (d < bestD) {
+          bestD = d;
+          bestI = i;
+          bestJ = j;
+        }
+      }
+    }
+    if (bestI < 0) {
+      if (blockedThisRound) blockedByRatio.push(blockedThisRound);
+      if (blockedSpatialThisRound) blockedBySpatial.push(blockedSpatialThisRound);
+      break;
+    }
+    const merged = weightedMergePair(remaining[bestI], remaining[bestJ]);
+    const mergedLineage = lineage[bestJ].concat(lineage[bestI]);
+    remaining.splice(bestJ, 1);
+    remaining.splice(bestI, 1);
+    remaining.push(merged);
+    lineage.splice(bestJ, 1);
+    lineage.splice(bestI, 1);
+    lineage.push(mergedLineage);
+    labs = remaining.map((c) => rgbToLab(c.rgb[0], c.rgb[1], c.rgb[2]));
+  }
+  if (blockedByRatio.length) {
+    console.log("mergeSimilarClusters blockedByRatio", blockedByRatio);
+  }
+  if (blockedBySpatial.length) {
+    console.log("mergeSimilarClusters blockedBySpatial", blockedBySpatial);
+  }
+  console.log("mergeSimilarClusters lineage", remaining.map((c, i) => ({
+    finalRgb: c.rgb,
+    finalPopulation: c.population,
+    contributingRawClusters: lineage[i]
+  })));
+  return remaining;
+}
+function enforceColourCeiling(colours, ceiling) {
+  if (colours.length <= ceiling) return colours.map((c) => ({ rgb: [...c.rgb], population: c.population, protected: c.protected }));
+  const remaining = colours.map((c) => ({ rgb: [...c.rgb], population: c.population, protected: c.protected }));
+  let labs = remaining.map((c) => rgbToLab(c.rgb[0], c.rgb[1], c.rgb[2]));
+  while (remaining.length > ceiling) {
+    const protectedCount = remaining.filter((c) => c.protected).length;
+    const mustTouchProtected = remaining.length - protectedCount <= ceiling;
+    let bestI = -1, bestJ = -1, bestScore = Infinity;
+    for (let i = 0; i < remaining.length; i++) {
+      for (let j = i + 1; j < remaining.length; j++) {
+        if (!mustTouchProtected && (remaining[i].protected || remaining[j].protected)) continue;
+        const d = labDistSq(labs[i], labs[j]);
+        const popA = remaining[i].population, popB = remaining[j].population;
+        const ratio = Math.max(popA, popB) / Math.max(1, Math.min(popA, popB));
+        const score = d * (1 + Math.log2(Math.min(ratio, 64)));
+        if (score < bestScore) {
+          bestScore = score;
+          bestI = i;
+          bestJ = j;
+        }
+      }
+    }
+    if (bestI < 0) break;
+    const merged = weightedMergePair(remaining[bestI], remaining[bestJ]);
+    remaining.splice(bestJ, 1);
+    remaining.splice(bestI, 1);
+    remaining.push(merged);
+    labs.splice(bestJ, 1);
+    labs.splice(bestI, 1);
+    labs.push(rgbToLab(merged.rgb[0], merged.rgb[1], merged.rgb[2]));
+  }
+  console.log("enforceColourCeiling:", JSON.stringify({
+    ceiling,
+    kept: remaining.length,
+    protectedSurvived: remaining.filter((c) => c.protected).length
+  }));
+  return remaining;
+}
+var labCache = /* @__PURE__ */ new WeakMap();
+function getLabs(colours) {
+  let lab17 = labCache.get(colours);
+  if (!lab17) {
+    lab17 = colours.map((c) => rgbToLab(c[0], c[1], c[2]));
+    labCache.set(colours, lab17);
+  }
+  return lab17;
+}
+function nearestRgbIndex(rgb4, colours) {
+  const labs = getLabs(colours);
+  const target = rgbToLab(rgb4[0], rgb4[1], rgb4[2]);
+  let best = 0, bestD = Infinity;
+  for (let i = 0; i < labs.length; i++) {
+    const d = labDistSq(target, labs[i]);
+    if (d < bestD) {
+      bestD = d;
+      best = i;
+    }
+  }
+  return best;
+}
+var THREAD_HUE_WEIGHT = 2.8;
+var THREAD_CHROMA_WEIGHT = 0.7;
+var THREAD_HUE_RAMP_START = 2;
+var THREAD_HUE_RAMP_END = 8;
+function weightedThreadDistance(src, thread) {
+  const dL = src[0] - thread[0];
+  const srcC = Math.sqrt(src[1] * src[1] + src[2] * src[2]);
+  const thrC = Math.sqrt(thread[1] * thread[1] + thread[2] * thread[2]);
+  const dC = srcC - thrC;
+  const srcH = Math.atan2(src[2], src[1]);
+  const thrH = Math.atan2(thread[2], thread[1]);
+  let dh = srcH - thrH;
+  while (dh > Math.PI) dh -= 2 * Math.PI;
+  while (dh < -Math.PI) dh += 2 * Math.PI;
+  const dH = 2 * Math.sqrt(Math.max(srcC * thrC, 0)) * Math.sin(dh / 2);
+  const ramp = Math.min(1, Math.max(0, (srcC - THREAD_HUE_RAMP_START) / (THREAD_HUE_RAMP_END - THREAD_HUE_RAMP_START)));
+  const hueW = 1 + (THREAD_HUE_WEIGHT - 1) * ramp;
+  return dL * dL + Math.pow(THREAD_CHROMA_WEIGHT * dC, 2) + Math.pow(hueW * dH, 2);
+}
+var familyCache = null;
+function buildFamilies(palette, palRgb) {
+  if (familyCache && familyCache.key === palette.length) return familyCache.fams;
+  const byName = /* @__PURE__ */ new Map();
+  for (let i = 0; i < palette.length; i++) {
+    const f = palette[i].f ?? "Other";
+    const list = byName.get(f);
+    if (list) list.push(i);
+    else byName.set(f, [i]);
+  }
+  const fams = [];
+  for (const [name, idx] of byName) {
+    let x = 0, y = 0, cSum = 0, n = 0;
+    for (const i of idx) {
+      const l = rgbToLab(palRgb[i][0], palRgb[i][1], palRgb[i][2]);
+      const c = Math.sqrt(l[1] * l[1] + l[2] * l[2]);
+      cSum += c;
+      if (c > 3) {
+        const h2 = Math.atan2(l[2], l[1]);
+        x += Math.cos(h2);
+        y += Math.sin(h2);
+        n++;
+      }
+    }
+    fams.push({
+      name,
+      idx,
+      meanHue: n > 0 ? (Math.atan2(y, x) * 180 / Math.PI + 360) % 360 : null,
+      meanChroma: cSum / idx.length
+    });
+  }
+  familyCache = { key: palette.length, fams };
+  return fams;
+}
+function pickThreadInFamily(rgb4, palette, palRgb, used) {
+  const fams = buildFamilies(palette, palRgb);
+  const sl = rgbToLab(rgb4[0], rgb4[1], rgb4[2]);
+  const sc = Math.sqrt(sl[1] * sl[1] + sl[2] * sl[2]);
+  const sh = (Math.atan2(sl[2], sl[1]) * 180 / Math.PI + 360) % 360;
+  let best = null, bestScore = Infinity;
+  for (const f of fams) {
+    let score;
+    if (sc < 3.5) {
+      if (f.meanChroma > 8) continue;
+      score = Math.abs(f.meanChroma - sc) * 2;
+    } else {
+      if (f.meanHue === null) continue;
+      const dh = Math.abs(((sh - f.meanHue + 180) % 360 + 360) % 360 - 180);
+      score = dh + Math.abs(f.meanChroma - sc) * 0.35;
+    }
+    let lo = Infinity, hi = -Infinity;
+    for (const i of f.idx) {
+      const L = rgbToLab(palRgb[i][0], palRgb[i][1], palRgb[i][2])[0];
+      if (L < lo) lo = L;
+      if (L > hi) hi = L;
+    }
+    const lightnessGap = Math.max(lo - 14 - sl[0], sl[0] - (hi + 14), 0);
+    if (lightnessGap > 0) score += 25 + 2 * lightnessGap;
+    if (score < bestScore) {
+      bestScore = score;
+      best = f;
+    }
+  }
+  if (!best) return nearestPaletteIndex(rgb4, palRgb);
+  const shadeCost = (i) => {
+    const l = rgbToLab(palRgb[i][0], palRgb[i][1], palRgb[i][2]);
+    const c = Math.sqrt(l[1] * l[1] + l[2] * l[2]);
+    return (l[0] - sl[0]) * (l[0] - sl[0]) + 0.25 * (c - sc) * (c - sc);
+  };
+  const unused = best.idx.filter((i) => !used.has(i));
+  const pool = unused.length ? unused : best.idx;
+  let pick = pool[0];
+  let pickCost = Infinity;
+  for (const i of pool) {
+    const c = shadeCost(i);
+    if (c < pickCost) {
+      pickCost = c;
+      pick = i;
+    }
+  }
+  for (const i of best.idx) {
+    if (Math.sqrt(shadeCost(i)) + UNUSED_SHADE_MARGIN < Math.sqrt(pickCost)) {
+      pickCost = shadeCost(i);
+      pick = i;
+    }
+  }
+  return keepNeutral(sl, keepHue(sl, pick, palRgb), palRgb);
+}
+function keepNeutral(sl, pick, palRgb) {
+  const labs = getLabs(palRgb);
+  if (Math.hypot(sl[1], sl[2]) >= NEUTRAL_SOURCE_CHROMA) return pick;
+  if (Math.hypot(labs[pick][1], labs[pick][2]) < NEUTRAL_THREAD_CHROMA) return pick;
+  let best = pick;
+  let bestD = ciede2000(sl, labs[pick]) + NEUTRAL_PREFERENCE_DE;
+  for (let i = 0; i < labs.length; i++) {
+    if (Math.hypot(labs[i][1], labs[i][2]) >= NEUTRAL_THREAD_CHROMA) continue;
+    const d = ciede2000(sl, labs[i]);
+    if (d < bestD) {
+      bestD = d;
+      best = i;
+    }
+  }
+  return best;
+}
+var NEUTRAL_SOURCE_CHROMA = 10;
+var NEUTRAL_THREAD_CHROMA = 8;
+var KEEP_HUE_DEGREES = 25;
+var KEEP_HUE_MIN_GAIN = 3;
+var SEGMENT_HUE_DEGREES = 12;
+var NEUTRAL_MAX_LIGHTNESS_GAP = 15;
+var NEUTRAL_PREFERENCE_DE = 4;
+var UNUSED_SHADE_MARGIN = 10;
+function isNeutralHex(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  const l = rgbToLab(n >> 16, n >> 8 & 255, n & 255);
+  return Math.hypot(l[1], l[2]) < NEUTRAL_THREAD_CHROMA;
+}
+function keepHue(sl, pick, palRgb) {
+  if (Math.hypot(sl[1], sl[2]) < NEUTRAL_SOURCE_CHROMA) return pick;
+  const labs = getLabs(palRgb);
+  const sh = Math.atan2(sl[2], sl[1]);
+  let best = pick;
+  let bestD = ciede2000(sl, labs[pick]) - KEEP_HUE_MIN_GAIN;
+  for (let i = 0; i < labs.length; i++) {
+    if (Math.hypot(labs[i][1], labs[i][2]) < NEUTRAL_THREAD_CHROMA) continue;
+    const dh = Math.abs(Math.atan2(Math.sin(Math.atan2(labs[i][2], labs[i][1]) - sh), Math.cos(Math.atan2(labs[i][2], labs[i][1]) - sh)));
+    if (dh * 180 / Math.PI > KEEP_HUE_DEGREES) continue;
+    const d = ciede2000(sl, labs[i]);
+    if (d < bestD) {
+      bestD = d;
+      best = i;
+    }
+  }
+  return best;
+}
+function nearestPaletteIndex(rgb4, palRgb, exclude) {
+  const labs = getLabs(palRgb);
+  const target = rgbToLab(rgb4[0], rgb4[1], rgb4[2]);
+  let best = -1, bestD = Infinity;
+  for (let i = 0; i < labs.length; i++) {
+    if (exclude?.has(i)) continue;
+    const d = weightedThreadDistance(target, labs[i]);
+    if (d < bestD) {
+      bestD = d;
+      best = i;
+    }
+  }
+  return best >= 0 ? best : nearestRgbIndex(rgb4, palRgb);
+}
+
+// ../../supabase/functions/chart/background.ts
+var BACKGROUND_CODE = "BG";
+var BACKGROUND_SYMBOL = "B";
+var MIN_SHARE = 0.08;
+function findBackgroundCells(grid, W, H) {
+  const N = W * H;
+  const seen = new Uint8Array(N);
+  const byColour = /* @__PURE__ */ new Map();
+  const starts = [];
+  for (let x = 0; x < W; x++) starts.push(x, (H - 1) * W + x);
+  for (let y = 1; y < H - 1; y++) starts.push(y * W, y * W + W - 1);
+  for (const s of starts) {
+    if (seen[s]) continue;
+    const colour = grid[s];
+    const rec = byColour.get(colour) ?? { cells: [], sides: /* @__PURE__ */ new Set() };
+    byColour.set(colour, rec);
+    const stack = [s];
+    seen[s] = 1;
+    while (stack.length) {
+      const i = stack.pop();
+      rec.cells.push(i);
+      const x = i % W, y = i / W | 0;
+      if (y === 0) rec.sides.add("t");
+      if (y === H - 1) rec.sides.add("b");
+      if (x === 0) rec.sides.add("l");
+      if (x === W - 1) rec.sides.add("r");
+      const nb = [x > 0 ? i - 1 : -1, x < W - 1 ? i + 1 : -1, y > 0 ? i - W : -1, y < H - 1 ? i + W : -1];
+      for (const n of nb) if (n >= 0 && !seen[n] && grid[n] === colour) {
+        seen[n] = 1;
+        stack.push(n);
+      }
+    }
+  }
+  let best = null;
+  for (const [colour, rec] of byColour) {
+    if (rec.sides.size < 3 || rec.cells.length < N * MIN_SHARE) continue;
+    if (!best || rec.cells.length > best.cells.length) best = { colour, cells: rec.cells };
+  }
+  return best;
+}
+
+// ../../supabase/functions/chart/redraw.ts
+var GROUND = -1;
+var MERGE_DE = 9;
+var GROUND_DE = 3;
+var MIN_COLOUR_SHARE = 2e-4;
+var MAX_REDRAW_COLOURS = 24;
+var FRAME_PLAIN = 0.85;
+var FLAT_SHARE = 0.3;
+var LINE_MAX = 2.6;
+var BOLD_LINE = 1.7;
+var LINE_DL = 15;
+var LINE_DE = 20;
+var OUTLINE_SHARE = 0.6;
+var THIN_OUTLINE = 0.45;
+var HEAVY_OUTLINE = 0.35;
+var FILL_STANDS = 22;
+var PART_DE = 18;
+var DOT_DE = 32;
+var MIRROR_SHAPE = 0.045;
+var MIRROR_ODD_DOWN = 0.12;
+var MIRROR_LONE = 0.15;
+var MIRROR_ODD = 0.42;
+function labOf(r, g, b) {
+  const f1 = (v) => {
+    v /= 255;
+    return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  };
+  const R = f1(r), G = f1(g), B = f1(b);
+  const f = (t) => t > 8856e-6 ? Math.cbrt(t) : 7.787 * t + 16 / 116;
+  const x = f((0.4124 * R + 0.3576 * G + 0.1805 * B) / 0.95047);
+  const y = f(0.2126 * R + 0.7152 * G + 0.0722 * B);
+  const z = f((0.0193 * R + 0.1192 * G + 0.9505 * B) / 1.08883);
+  return [116 * y - 16, 500 * (x - y), 200 * (y - z)];
+}
+var dist2 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+function nearest(set, W, H) {
+  const N = W * H, INF = 1e9;
+  const gy = new Int32Array(N).fill(-1);
+  for (let x = 0; x < W; x++) {
+    let last = -1;
+    for (let y = 0; y < H; y++) {
+      const i = y * W + x;
+      if (set(i)) last = y;
+      gy[i] = last;
+    }
+    last = -1;
+    for (let y = H - 1; y >= 0; y--) {
+      const i = y * W + x;
+      if (set(i)) last = y;
+      if (last >= 0 && (gy[i] < 0 || last - y < y - gy[i])) gy[i] = last;
+    }
+  }
+  const d2 = new Float32Array(N).fill(INF), idx = new Int32Array(N).fill(-1);
+  const v = new Int32Array(W), z = new Float64Array(W + 1), g = new Float64Array(W);
+  for (let y = 0; y < H; y++) {
+    const row = y * W;
+    let k = -1;
+    for (let q = 0; q < W; q++) {
+      const yy = gy[row + q];
+      if (yy < 0) continue;
+      g[q] = (yy - y) * (yy - y);
+      let s = -INF;
+      while (k >= 0) {
+        s = (g[q] + q * q - g[v[k]] - v[k] * v[k]) / (2 * q - 2 * v[k]);
+        if (s > z[k]) break;
+        k--;
+      }
+      if (k < 0) s = -INF;
+      k++;
+      v[k] = q;
+      z[k] = s;
+      z[k + 1] = INF;
+    }
+    if (k < 0) continue;
+    const top = k;
+    k = 0;
+    for (let q = 0; q < W; q++) {
+      while (k < top && z[k + 1] < q) k++;
+      const p = v[k];
+      d2[row + q] = (q - p) * (q - p) + g[p];
+      idx[row + q] = gy[row + p] * W + p;
+    }
+  }
+  return { d2, idx };
+}
+var within = (m, W, H, r) => {
+  const { d2 } = nearest((i) => m[i] === 1, W, H), out = new Uint8Array(m.length), r2 = r * r;
+  for (let i = 0; i < m.length; i++) out[i] = d2[i] <= r2 ? 1 : 0;
+  return out;
+};
+function opened(m, W, H, r) {
+  const { d2 } = nearest((i) => m[i] === 0, W, H), core = new Uint8Array(m.length), r2 = r * r;
+  let any = false;
+  for (let i = 0; i < m.length; i++) if (m[i] && d2[i] > r2) {
+    core[i] = 1;
+    any = true;
+  }
+  if (!any) return core;
+  const out = within(core, W, H, r);
+  for (let i = 0; i < m.length; i++) out[i] &= m[i];
+  return out;
+}
+function closed(m, W, H, r) {
+  const big = within(m, W, H, r), hole = new Uint8Array(m.length);
+  for (let i = 0; i < m.length; i++) hole[i] = big[i] ? 0 : 1;
+  const back = within(hole, W, H, r), out = new Uint8Array(m.length);
+  for (let i = 0; i < m.length; i++) out[i] = m[i] || !back[i] ? 1 : 0;
+  return out;
+}
+function blobs(v, W, H, eight) {
+  const N = W * H, seen = new Uint8Array(N), stack = new Int32Array(N), out = [];
+  for (let s = 0; s < N; s++) {
+    if (seen[s] || v[s] < 0) continue;
+    let top = 0, n = 0, x0 = W, x1 = 0, y0 = H, y1 = 0;
+    const val = v[s];
+    stack[top++] = s;
+    seen[s] = 1;
+    const cells = [];
+    while (top) {
+      const i = stack[--top], x = i % W, y = i / W | 0;
+      cells.push(i);
+      n++;
+      if (x < x0) x0 = x;
+      if (x > x1) x1 = x;
+      if (y < y0) y0 = y;
+      if (y > y1) y1 = y;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        if (!dx && !dy || !eight && dx && dy) continue;
+        const X = x + dx, Y = y + dy;
+        if (X < 0 || Y < 0 || X >= W || Y >= H) continue;
+        const j = Y * W + X;
+        if (!seen[j] && v[j] === val) {
+          seen[j] = 1;
+          stack[top++] = j;
+        }
+      }
+    }
+    if (n) out.push({ px: Int32Array.from(cells), x0, x1, y0, y1 });
+  }
+  return out;
+}
+function extents(b, W) {
+  let sx = 0, sy = 0;
+  const n = b.px.length;
+  for (const i of b.px) {
+    sx += i % W;
+    sy += i / W | 0;
+  }
+  const cx = sx / n, cy = sy / n;
+  let a = 0, c = 0, d = 0;
+  for (const i of b.px) {
+    const x = i % W - cx, y = (i / W | 0) - cy;
+    a += x * x;
+    c += y * y;
+    d += x * y;
+  }
+  a = a / n + 1 / 12;
+  c = c / n + 1 / 12;
+  d /= n;
+  const m = (a + c) / 2, q = Math.sqrt(((a - c) / 2) ** 2 + d * d);
+  return { long: 4 * Math.sqrt(m + q), short: 4 * Math.sqrt(Math.max(0, m - q)), cx, cy, angle: 0.5 * Math.atan2(2 * d, a - c) };
+}
+function filled(b, W) {
+  const w2 = b.x1 - b.x0 + 1, h2 = b.y1 - b.y0 + 1, r0 = new Int32Array(h2).fill(w2), r1 = new Int32Array(h2).fill(-1), c0 = new Int32Array(w2).fill(h2), c1 = new Int32Array(w2).fill(-1);
+  for (const i of b.px) {
+    const x = i % W - b.x0, y = (i / W | 0) - b.y0;
+    if (x < r0[y]) r0[y] = x;
+    if (x > r1[y]) r1[y] = x;
+    if (y < c0[x]) c0[x] = y;
+    if (y > c1[x]) c1[x] = y;
+  }
+  let a = 0, c = 0;
+  for (let y = 0; y < h2; y++) if (r1[y] >= 0) a += r1[y] - r0[y] + 1;
+  for (let x = 0; x < w2; x++) if (c1[x] >= 0) c += c1[x] - c0[x] + 1;
+  return Math.min(a, c);
+}
+function centreLines(mask, W, H) {
+  const m = mask.slice();
+  let live = [];
+  for (let i = 0; i < m.length; i++) if (m[i]) live.push(i);
+  const at = (x, y) => x < 0 || y < 0 || x >= W || y >= H ? 0 : m[y * W + x];
+  for (let pass = 0; pass < 400; pass++) {
+    let changed = false;
+    for (let step = 0; step < 2; step++) {
+      const drop = [];
+      for (const i of live) {
+        if (!m[i]) continue;
+        const x = i % W, y = i / W | 0;
+        const p0 = at(x, y - 1), p1 = at(x + 1, y - 1), p2 = at(x + 1, y), p3 = at(x + 1, y + 1), p4 = at(x, y + 1), p5 = at(x - 1, y + 1), p6 = at(x - 1, y), p7 = at(x - 1, y - 1);
+        const B = p0 + p1 + p2 + p3 + p4 + p5 + p6 + p7;
+        if (B < 2 || B > 6) continue;
+        const A = +(!p0 && !!p1) + +(!p1 && !!p2) + +(!p2 && !!p3) + +(!p3 && !!p4) + +(!p4 && !!p5) + +(!p5 && !!p6) + +(!p6 && !!p7) + +(!p7 && !!p0);
+        if (A !== 1) continue;
+        if (step === 0 ? p0 * p2 * p4 || p2 * p4 * p6 : p0 * p2 * p6 || p0 * p4 * p6) continue;
+        drop.push(i);
+      }
+      for (const i of drop) m[i] = 0;
+      if (drop.length) changed = true;
+    }
+    if (!changed) break;
+    live = live.filter((i) => m[i]);
+  }
+  return m;
+}
+var MED = [[1, 2], [4, 5], [7, 8], [0, 1], [3, 4], [6, 7], [1, 2], [4, 5], [7, 8], [0, 3], [5, 8], [4, 7], [3, 6], [1, 4], [2, 5], [4, 7], [4, 2], [6, 4], [4, 2]];
+function readColours(rgb4, W, H, maxColours) {
+  const N = W * H;
+  const med = rgb4.slice(), w9 = new Uint8Array(9);
+  for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) for (let c = 0; c < 3; c++) {
+    let k = 0;
+    for (let dy = -W; dy <= W; dy += W) for (let dx = -1; dx <= 1; dx++) w9[k++] = rgb4[(y * W + x + dy + dx) * 3 + c];
+    for (const [a, b] of MED) if (w9[a] > w9[b]) {
+      const t = w9[a];
+      w9[a] = w9[b];
+      w9[b] = t;
+    }
+    med[(y * W + x) * 3 + c] = w9[4];
+  }
+  const lab17 = new Float32Array(N * 3), memo = /* @__PURE__ */ new Map();
+  for (let i = 0; i < N; i++) {
+    const r = med[i * 3], g = med[i * 3 + 1], b = med[i * 3 + 2], key = r << 16 | g << 8 | b;
+    let l = memo.get(key);
+    if (!l) {
+      l = labOf(r, g, b);
+      memo.set(key, l);
+    }
+    lab17[i * 3] = l[0];
+    lab17[i * 3 + 1] = l[1];
+    lab17[i * 3 + 2] = l[2];
+  }
+  const edge = [];
+  for (let x = 0; x < W; x++) edge.push(x, (H - 1) * W + x);
+  for (let y = 1; y < H - 1; y++) edge.push(y * W, y * W + W - 1);
+  const mid = (c) => {
+    const v = edge.map((i) => rgb4[i * 3 + c]).sort((a, b) => a - b);
+    return v[v.length >> 1];
+  };
+  const groundRgb = [mid(0), mid(1), mid(2)], ground = labOf(...groundRgb);
+  let plain = 0;
+  for (const i of edge) if (Math.hypot(lab17[i * 3] - ground[0], lab17[i * 3 + 1] - ground[1], lab17[i * 3 + 2] - ground[2]) < 6) plain++;
+  if (plain < edge.length * FRAME_PLAIN) return "no plain ground";
+  const flat = new Uint8Array(N);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    let range = 0;
+    for (let c = 0; c < 3; c++) {
+      let lo = Infinity, hi = -Infinity;
+      for (let Y = Math.max(0, y - 1); Y <= Math.min(H - 1, y + 1); Y++) for (let X = Math.max(0, x - 1); X <= Math.min(W - 1, x + 1); X++) {
+        const v = lab17[(Y * W + X) * 3 + c];
+        if (v < lo) lo = v;
+        if (v > hi) hi = v;
+      }
+      range += hi - lo;
+    }
+    if (range < 10) flat[y * W + x] = 1;
+  }
+  const bins = /* @__PURE__ */ new Map();
+  let motifPx = 0, motifFlat = 0;
+  for (let i = 0; i < N; i++) {
+    const far = Math.hypot(lab17[i * 3] - ground[0], lab17[i * 3 + 1] - ground[1], lab17[i * 3 + 2] - ground[2]);
+    if (far >= GROUND_DE) {
+      motifPx++;
+      if (flat[i]) motifFlat++;
+    }
+    if (!flat[i]) continue;
+    const key = (med[i * 3] / 10 | 0) << 10 | (med[i * 3 + 1] / 10 | 0) << 5 | (med[i * 3 + 2] / 10 | 0);
+    let b = bins.get(key);
+    if (!b) {
+      b = [0, 0, 0, 0, 0, 0, 0];
+      bins.set(key, b);
+    }
+    b[0]++;
+    for (let c = 0; c < 3; c++) {
+      b[1 + c] += lab17[i * 3 + c];
+      b[4 + c] += med[i * 3 + c];
+    }
+  }
+  if (motifPx < N * 0.01) return "blank";
+  if (motifFlat < motifPx * FLAT_SHARE) return "not flat artwork";
+  const groups = [...bins.values()].filter((b) => b[0] >= N * 3e-5).sort((a, b) => b[0] - a[0]).slice(0, 240).map((b) => ({ n: b[0], lab: [b[1] / b[0], b[2] / b[0], b[3] / b[0]], rgb: [b[4] / b[0], b[5] / b[0], b[6] / b[0]] })).filter((g) => dist2(g.lab, ground) >= GROUND_DE);
+  const mergeClosest = (gap) => {
+    let bi = -1, bj = -1, bd = gap;
+    for (let i = 0; i < groups.length; i++) for (let j = i + 1; j < groups.length; j++) {
+      const d = dist2(groups[i].lab, groups[j].lab);
+      if (d < bd) {
+        bd = d;
+        bi = i;
+        bj = j;
+      }
+    }
+    if (bi < 0) return false;
+    const a = groups[bi], b = groups[bj], n = a.n + b.n;
+    for (let c = 0; c < 3; c++) {
+      a.lab[c] = (a.lab[c] * a.n + b.lab[c] * b.n) / n;
+      a.rgb[c] = (a.rgb[c] * a.n + b.rgb[c] * b.n) / n;
+    }
+    a.n = n;
+    groups.splice(bj, 1);
+    return true;
+  };
+  while (mergeClosest(MERGE_DE)) {
+  }
+  for (let i = groups.length - 1; i >= 0; i--) if (groups[i].n < N * MIN_COLOUR_SHARE) groups.splice(i, 1);
+  if (!groups.length) return "blank";
+  if (groups.length > MAX_REDRAW_COLOURS * 1.5) return "too many colours to be flat artwork";
+  while (groups.length > Math.max(1, maxColours) && mergeClosest(Infinity)) {
+  }
+  const labs = [ground, ...groups.map((g) => g.lab)];
+  const rgbs = [groundRgb, ...groups.map((g) => g.rgb.map(Math.round))];
+  const colour = new Uint8Array(N), sure = new Uint8Array(N), nearMemo = /* @__PURE__ */ new Map();
+  for (let i = 0; i < N; i++) {
+    const key = med[i * 3] << 16 | med[i * 3 + 1] << 8 | med[i * 3 + 2];
+    let best = nearMemo.get(key);
+    if (best === void 0) {
+      let bd = Infinity, bk = 0;
+      for (let k = 0; k < labs.length; k++) {
+        const d = Math.hypot(lab17[i * 3] - labs[k][0], lab17[i * 3 + 1] - labs[k][1], lab17[i * 3 + 2] - labs[k][2]);
+        if (d < bd) {
+          bd = d;
+          bk = k;
+        }
+      }
+      best = bk;
+      nearMemo.set(key, best);
+    }
+    colour[i] = best;
+    sure[i] = flat[i];
+  }
+  const { idx } = nearest((i) => sure[i] === 1, W, H);
+  const out = new Uint8Array(N);
+  for (let i = 0; i < N; i++) out[i] = colour[idx[i]];
+  return { colour: out, labs, rgbs };
+}
+function strokesOf(sk, W, H, s, lw) {
+  const on = (x, y) => x < 0 || y < 0 || x >= W || y >= H ? 0 : sk[y * W + x];
+  const NB = [[1, 0], [0, 1], [-1, 0], [0, -1], [1, 1], [-1, 1], [-1, -1], [1, -1]];
+  const crossings = (i) => {
+    const x = i % W, y = i / W | 0, r = [on(x, y - 1), on(x + 1, y - 1), on(x + 1, y), on(x + 1, y + 1), on(x, y + 1), on(x - 1, y + 1), on(x - 1, y), on(x - 1, y - 1)];
+    let a = 0;
+    for (let k = 0; k < 8; k++) if (!r[k] && r[(k + 1) % 8]) a++;
+    return a;
+  };
+  const square = (i) => {
+    const x = i % W, y = i / W | 0;
+    return [[1, 1], [1, -1], [-1, 1], [-1, -1]].some(([dx, dy]) => on(x + dx, y) && on(x, y + dy) && on(x + dx, y + dy));
+  };
+  const isJ = new Int32Array(W * H).fill(-1);
+  for (let i = 0; i < sk.length; i++) if (sk[i] && (crossings(i) >= 3 || square(i))) isJ[i] = 1;
+  const nodes = blobs(isJ, W, H, true).map((b) => {
+    const e = extents(b, W);
+    return { x: e.cx, y: e.cy, px: b.px };
+  });
+  const nodeAt = new Int32Array(W * H).fill(-1);
+  nodes.forEach((n, k) => {
+    for (const i of n.px) nodeAt[i] = k;
+  });
+  let branches = [];
+  const used = new Uint8Array(W * H);
+  const open = (i) => sk[i] && nodeAt[i] < 0 && !used[i];
+  const near = (i) => {
+    const x = i % W, y = i / W | 0, out2 = [];
+    for (const [dx, dy] of NB) if (on(x + dx, y + dy)) out2.push((y + dy) * W + x + dx);
+    return out2;
+  };
+  const walk = (start, from) => {
+    const pts = [start];
+    used[start] = 1;
+    let b = -1;
+    for (let cur = start; ; ) {
+      const n = near(cur);
+      const next = n.find((j) => open(j));
+      const node = n.find((j) => nodeAt[j] >= 0 && !(pts.length < 3 && nodeAt[j] === from));
+      if (node !== void 0 && (next === void 0 || pts.length > 1)) {
+        b = nodeAt[node];
+        break;
+      }
+      if (next === void 0) break;
+      used[next] = 1;
+      pts.push(next);
+      cur = next;
+    }
+    return { pts, a: from, b, ring: false };
+  };
+  nodes.forEach((n, k) => {
+    for (const i of n.px) for (const j of near(i)) if (open(j)) branches.push(walk(j, k));
+  });
+  for (let i = 0; i < sk.length; i++) if (open(i) && near(i).filter((j) => nodeAt[j] < 0).length <= 1) branches.push(walk(i, -1));
+  for (let i = 0; i < sk.length; i++) if (open(i)) {
+    const r = walk(i, -1);
+    r.ring = r.pts.length > 6;
+    branches.push(r);
+  }
+  const spur = Math.max(0.8 * s, 0.9 * lw);
+  branches = branches.filter((b) => !(b.a < 0 !== b.b < 0 && b.pts.length < spur));
+  const root = nodes.map((_, k) => k);
+  const find = (k) => root[k] === k ? k : root[k] = find(root[k]);
+  branches = branches.filter((b) => {
+    if (b.a >= 0 && b.b >= 0 && b.a !== b.b && b.pts.length < Math.max(3, 1.1 * lw)) {
+      root[find(b.a)] = find(b.b);
+      return false;
+    }
+    return true;
+  });
+  const mid = /* @__PURE__ */ new Map();
+  nodes.forEach((n, k) => {
+    const r = find(k), m = mid.get(r) ?? { x: 0, y: 0, n: 0 };
+    m.x += n.x;
+    m.y += n.y;
+    m.n++;
+    mid.set(r, m);
+  });
+  const nodeXY = (k) => {
+    const m = mid.get(find(k));
+    return [m.x / m.n, m.y / m.n];
+  };
+  const ends = /* @__PURE__ */ new Map();
+  const xy = (i) => [i % W, i / W | 0];
+  branches.forEach((b, k) => {
+    for (const side of [0, 1]) {
+      const node = side ? b.b : b.a;
+      if (node < 0) continue;
+      const [nx, ny] = nodeXY(node), far = Math.min(b.pts.length - 1, Math.round(1.2 * s + lw / 2));
+      const [px, py] = xy(side ? b.pts[b.pts.length - 1 - far] : b.pts[far]);
+      const l = Math.hypot(px - nx, py - ny) || 1, r = find(node);
+      if (!ends.has(r)) ends.set(r, []);
+      ends.get(r).push({ b: k, side, dx: (px - nx) / l, dy: (py - ny) / l });
+    }
+  });
+  const link = /* @__PURE__ */ new Map();
+  for (const list of ends.values()) {
+    const pairs = [];
+    for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
+      const c = list[i].dx * list[j].dx + list[i].dy * list[j].dy;
+      if (c < (list.length === 2 ? -0.1 : -0.7) && list[i].b !== list[j].b) pairs.push({ c, p: list[i], q: list[j] });
+    }
+    pairs.sort((a, b) => a.c - b.c);
+    for (const { p, q } of pairs) {
+      const kp = `${p.b}:${p.side}`, kq = `${q.b}:${q.side}`;
+      if (link.has(kp) || link.has(kq)) continue;
+      link.set(kp, { b: q.b, side: q.side });
+      link.set(kq, { b: p.b, side: p.side });
+    }
+  }
+  const out = [], done = new Uint8Array(branches.length);
+  const follow = (k, enter) => {
+    const pts = [];
+    let len = 0, cur = k, side = enter, closedUp = false;
+    for (; ; ) {
+      const b = branches[cur];
+      done[cur] = 1;
+      const first = side ? b.b : b.a, last = side ? b.a : b.b;
+      if (first >= 0 && !pts.length) pts.push(nodeXY(first));
+      const p = side ? [...b.pts].reverse() : b.pts;
+      for (const i of p) pts.push(xy(i));
+      len += p.length;
+      if (b.ring) {
+        closedUp = true;
+        break;
+      }
+      const n = link.get(`${cur}:${side ? 0 : 1}`);
+      if (!n) {
+        if (last >= 0) pts.push(nodeXY(last));
+        break;
+      }
+      if (done[n.b]) {
+        closedUp = n.b === k;
+        break;
+      }
+      cur = n.b;
+      side = n.side;
+    }
+    return { pts, closed: closedUp, len };
+  };
+  for (let k = 0; k < branches.length; k++) {
+    if (done[k]) continue;
+    const la = link.has(`${k}:0`), lb = link.has(`${k}:1`);
+    if (la && lb) continue;
+    out.push(follow(k, la ? 1 : 0));
+  }
+  for (let k = 0; k < branches.length; k++) if (!done[k]) out.push(follow(k, 0));
+  return out;
+}
+function straighten(pts, tol, ring) {
+  const keep = new Uint8Array(pts.length);
+  const run = (a, b) => {
+    const stack = [[a, b]];
+    while (stack.length) {
+      const [i, j] = stack.pop();
+      keep[i] = keep[j] = 1;
+      let bd = tol, bk = -1;
+      const [x0, y0] = pts[i], [x1, y1] = pts[j], dx = x1 - x0, dy = y1 - y0, l = Math.hypot(dx, dy);
+      for (let k = i + 1; k < j; k++) {
+        const d = l < 1e-6 ? Math.hypot(pts[k][0] - x0, pts[k][1] - y0) : Math.abs((pts[k][0] - x0) * dy - (pts[k][1] - y0) * dx) / l;
+        if (d > bd) {
+          bd = d;
+          bk = k;
+        }
+      }
+      if (bk >= 0) stack.push([i, bk], [bk, j]);
+    }
+  };
+  if (ring && pts.length > 8) {
+    const q = pts.length >> 1;
+    run(0, q);
+    run(q, pts.length - 1);
+  } else run(0, pts.length - 1);
+  const out = pts.filter((_, k) => keep[k]);
+  if (ring) out.push(pts[0]);
+  return out;
+}
+function redrawMotif(rgbIn, W, H, gridW, gridH, maxColours = MAX_REDRAW_COLOURS) {
+  const sx = W / gridW, sy = H / gridH, s = (sx + sy) / 2, N = W * H, G = gridW * gridH;
+  const report = { used: false, pxPerStitch: Math.round(s * 10) / 10 };
+  const no = (why) => {
+    report.why = why;
+    return { drawn: null, report };
+  };
+  const read = readColours(rgbIn, W, H, Math.min(maxColours, MAX_REDRAW_COLOURS));
+  if (typeof read === "string") return no(read);
+  let colour = read.colour;
+  const { labs, rgbs } = read;
+  const K = labs.length;
+  const labAt = (k) => labs[k === K ? 0 : k];
+  for (let k = 1; k < K; k++) {
+    if (dist2(labs[k], labs[0]) >= 14) continue;
+    const m = new Uint8Array(N);
+    for (let i = 0; i < N; i++) m[i] = colour[i] === k ? 1 : 0;
+    const body = opened(m, W, H, 0.3 * s);
+    for (let i = 0; i < N; i++) if (m[i] && !body[i]) colour[i] = 0;
+  }
+  let line = new Uint8Array(N);
+  const stub = new Uint8Array(N), widthOf = new Float64Array(K);
+  {
+    const v = new Int16Array(N);
+    for (let i = 0; i < N; i++) v[i] = colour[i] || -1;
+    for (const b of blobs(v, W, H, true)) {
+      if (Math.max(b.x1 - b.x0, b.y1 - b.y0) > 5 * s) continue;
+      const e = extents(b, W), small = Math.max(b.x1 - b.x0, b.y1 - b.y0) < 2.8 * s;
+      if (e.long < 2.6 * e.short && (small ? filled(b, W) : b.px.length) > 0.72 * 0.785 * e.long * e.short) for (const i of b.px) stub[i] = 1;
+    }
+  }
+  const thinOf = (k) => {
+    const m = new Uint8Array(N);
+    for (let i = 0; i < N; i++) m[i] = colour[i] === k && !stub[i] ? 1 : 0;
+    const thinner = (r2) => {
+      const thick = opened(m, W, H, r2), t2 = new Uint8Array(N);
+      for (let i = 0; i < N; i++) t2[i] = m[i] && !thick[i] ? 1 : 0;
+      return t2;
+    };
+    let t = thinner(LINE_MAX / 2 * s);
+    const sk2 = centreLines(t, W, H), { d2 } = nearest((i) => !m[i], W, H), w2 = [];
+    for (let i = 0; i < N; i++) if (sk2[i]) w2.push(2 * Math.sqrt(d2[i]) - 1);
+    if (!w2.length) return [];
+    w2.sort((a, b) => a - b);
+    const usual = w2[w2.length >> 1];
+    widthOf[k] = usual;
+    const r = Math.max(0.5 * s, 0.62 * usual + 1);
+    if (r < LINE_MAX / 2 * s) t = thinner(r);
+    const v = new Int8Array(N);
+    for (let i = 0; i < N; i++) v[i] = t[i] ? 1 : -1;
+    return blobs(v, W, H, true);
+  };
+  const beside = (b, k, reach) => {
+    const t = /* @__PURE__ */ new Map();
+    for (const i of b.px) {
+      const x = i % W, y = i / W | 0;
+      for (const [dx2, dy2] of [[reach, 0], [-reach, 0], [0, reach], [0, -reach]]) {
+        const X = x + dx2, Y = y + dy2;
+        if (X < 0 || Y < 0 || X >= W || Y >= H) continue;
+        const c = colour[Y * W + X];
+        if (c !== k) t.set(c, (t.get(c) ?? 0) + 1);
+      }
+    }
+    return t;
+  };
+  const pale = [];
+  for (let k = 1; k < K; k++) {
+    for (const b of thinOf(k)) {
+      if (b.px.length < 0.12 * s * s) continue;
+      if (Math.max(b.x1 - b.x0, b.y1 - b.y0) < 1.4 * s) continue;
+      const near = beside(b, k, 3);
+      let n = 0, dl = 0;
+      for (const [c, w2] of near) {
+        n += w2;
+        dl += w2 * (labs[c][0] - labs[k][0]);
+      }
+      if (!n) continue;
+      if (dl / n >= LINE_DL) for (const i of b.px) line[i] = 1;
+      else pale.push({ b, k });
+    }
+  }
+  {
+    const v = new Int16Array(N);
+    for (let i = 0; i < N; i++) v[i] = colour[i] && !line[i] && !stub[i] ? colour[i] : -1;
+    for (const b of blobs(v, W, H, true)) {
+      const k = v[b.px[0]], w2 = widthOf[k];
+      if (b.px.length > Math.max(3.2 * s * s, 9 * w2 * w2) || Math.max(b.x1 - b.x0, b.y1 - b.y0) > Math.max(2.4 * s, 4 * w2)) continue;
+      let n = 0, joined = 0;
+      for (const i of b.px) for (const d of [-1, 1, -W, W]) {
+        const j = i + d;
+        if (j < 0 || j >= N || v[j] === k) continue;
+        n++;
+        if (line[j] && colour[j] === k) joined++;
+      }
+      if (joined > 0.3 * n) for (const i of b.px) line[i] = 1;
+    }
+  }
+  for (const { b, k } of pale) {
+    const e = extents(b, W);
+    const lengthy = b.px.length / Math.max(1, e.long) < 1.1 * s;
+    if (!lengthy) continue;
+    const near = beside(b, k, 3);
+    let n = 0, top = 0, topK = -1, ink = 0;
+    for (const i of b.px) for (const d of [-3, 3, -3 * W, 3 * W]) if (i + d >= 0 && i + d < N && line[i + d]) ink++;
+    for (const [c, w2] of near) {
+      n += w2;
+      if (w2 > top) {
+        top = w2;
+        topK = c;
+      }
+    }
+    if (n && top >= 0.75 * n && ink < 0.25 * n && dist2(labs[topK], labs[k]) >= LINE_DE) for (const i of b.px) line[i] = 1;
+  }
+  const isGround = (i) => colour[i] === 0 && !line[i];
+  let outside = new Uint8Array(N);
+  {
+    const part = new Int8Array(N);
+    const flood = (reach, smallest) => {
+      const sealed = closed(line, W, H, reach * s), v = new Int8Array(N).fill(-1);
+      for (let i = 0; i < N; i++) if (isGround(i) && !sealed[i]) v[i] = 1;
+      for (const p of blobs(v, W, H, false)) {
+        const out = p.x0 === 0 || p.y0 === 0 || p.x1 === W - 1 || p.y1 === H - 1;
+        if (!out && p.px.length < smallest * s * s) continue;
+        for (const i of p.px) if (part[i] !== 2) part[i] = out ? 1 : 2;
+      }
+    };
+    flood(0.8, 6);
+    flood(0.6, 0);
+    const { idx } = nearest((i) => part[i] > 0, W, H);
+    for (let i = 0; i < N; i++) if (isGround(i) && (idx[i] < 0 || part[idx[i]] === 1)) outside[i] = 1;
+  }
+  const kind = (i) => outside[i] ? 0 : line[i] ? 100 : colour[i] || K;
+  const box = () => {
+    let x0 = W, x1 = -1, y0 = H, y1 = -1;
+    for (let i = 0; i < N; i++) if (!outside[i]) {
+      const x = i % W, y = i / W | 0;
+      if (x < x0) x0 = x;
+      if (x > x1) x1 = x;
+      if (y < y0) y0 = y;
+      if (y > y1) y1 = y;
+    }
+    return { x0, x1, y0, y1 };
+  };
+  const bx = box();
+  if (bx.x1 < 0) return no("blank");
+  const { d2: toLine } = nearest((i) => line[i] === 1, W, H);
+  const mirrorLine = (down2) => {
+    const lo = down2 ? bx.y0 : bx.x0, hi = down2 ? bx.y1 : bx.x1, c0 = (lo + hi) / 2, st = Math.max(1, Math.round(s / 8));
+    const score = (c) => {
+      let same = 0, n2 = 0;
+      for (let y = bx.y0; y <= bx.y1; y += st) for (let x = bx.x0; x <= bx.x1; x += st) {
+        const X = down2 ? x : Math.round(2 * c - x), Y = down2 ? Math.round(2 * c - y) : y;
+        const a = kind(y * W + x), b = X < 0 || Y < 0 || X >= W || Y >= H ? 0 : kind(Y * W + X);
+        if (!a && !b) continue;
+        n2++;
+        if (a === b) same++;
+      }
+      return n2 ? same / n2 : 0;
+    };
+    let best = -1, at2 = c0;
+    const reach = Math.max(0.8 * s, 0.06 * (hi - lo));
+    for (let c = c0 - reach; c <= c0 + reach; c += Math.max(0.5, s / 12)) {
+      const v = score(c) - Math.abs(c - c0) * 1e-6;
+      if (v > best) {
+        best = v;
+        at2 = c;
+      }
+    }
+    if (best < 0.55) return null;
+    const diff = new Uint8Array(N);
+    let motif = 0;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const X = down2 ? x : Math.round(2 * at2 - x), Y = down2 ? Math.round(2 * at2 - y) : y;
+      const a = kind(y * W + x), b = X < 0 || Y < 0 || X >= W || Y >= H ? 0 : kind(Y * W + X);
+      if (a) motif++;
+      if (a !== b) diff[y * W + x] = 1;
+    }
+    const shape = new Uint8Array(N);
+    for (let i = 0; i < N; i++) if (diff[i]) {
+      const x = i % W, y = i / W | 0, X = down2 ? x : Math.round(2 * at2 - x), Y = down2 ? Math.round(2 * at2 - y) : y;
+      if (!outside[i] !== !(X < 0 || Y < 0 || X >= W || Y >= H || outside[Y * W + X])) shape[i] = 1;
+    }
+    const off = opened(shape, W, H, 0.4 * s);
+    let offN = 0;
+    for (let i = 0; i < N; i++) if (off[i] && !outside[i]) offN++;
+    if (offN > MIRROR_SHAPE * motif) return null;
+    const odd = opened(diff, W, H, 0.4 * s);
+    let n = 0;
+    for (let i = 0; i < N; i++) if (odd[i] && !outside[i]) n++;
+    if (n > (down2 ? MIRROR_ODD_DOWN : MIRROR_ODD) * motif) return null;
+    let lines = 0, alone = 0;
+    const lone = new Uint8Array(N), near = (0.8 * s) ** 2;
+    for (let i = 0; i < N; i++) if (line[i]) {
+      const x = i % W, y = i / W | 0, X = down2 ? x : Math.round(2 * at2 - x), Y = down2 ? Math.round(2 * at2 - y) : y;
+      lines++;
+      if (X < 0 || Y < 0 || X >= W || Y >= H || toLine[Y * W + X] > near) {
+        alone++;
+        lone[i] = 1;
+      }
+    }
+    if (alone > MIRROR_LONE * lines) return null;
+    if (alone) {
+      const wide = within(lone, W, H, 0.5 * s);
+      for (let i = 0; i < N; i++) if (wide[i]) odd[i] = 1;
+    }
+    return { at: at2, odd };
+  };
+  const across = mirrorLine(false), down = mirrorLine(true);
+  report.mirroredAcross = !!across;
+  report.mirroredDown = !!down;
+  const shiftTo = (at2, step) => {
+    const cell = Math.floor(at2 / step);
+    return { cell, by: Math.round((cell + 0.5) * step - at2 - 0.5) };
+  };
+  const ax = across ? shiftTo(across.at, sx) : null, ay = down ? shiftTo(down.at, sy) : null;
+  const move = (m, dx2, dy2, blank) => {
+    if (!dx2 && !dy2) return m;
+    const out = new Uint8Array(N).fill(blank);
+    for (let y = 0; y < H; y++) {
+      const Y = y + dy2;
+      if (Y < 0 || Y >= H) continue;
+      for (let x = 0; x < W; x++) {
+        const X = x + dx2;
+        if (X >= 0 && X < W) out[Y * W + X] = m[y * W + x];
+      }
+    }
+    return out;
+  };
+  const cellOf = new Int32Array(N);
+  for (let y = 0; y < H; y++) {
+    const cy = Math.min(gridH - 1, Math.floor(y / sy));
+    for (let x = 0; x < W; x++) cellOf[y * W + x] = cy * gridW + Math.min(gridW - 1, Math.floor(x / sx));
+  }
+  const area = new Float64Array(G);
+  for (let i = 0; i < N; i++) area[cellOf[i]]++;
+  const subject = new Uint8Array(N);
+  for (let i = 0; i < N; i++) subject[i] = outside[i] ? 0 : 1;
+  const bodyMask = opened(subject, W, H, 0.7 * s), loose = new Uint8Array(N);
+  for (let i = 0; i < N; i++) loose[i] = line[i] && !bodyMask[i] ? 1 : 0;
+  const inks = new Uint8Array(K + 1);
+  for (let i = 0; i < N; i++) if (line[i]) inks[colour[i]] = 1;
+  const { idx: fillFrom, d2: fillFar } = nearest((i) => !line[i] && !outside[i] && !inks[colour[i]], W, H);
+  const { idx: anyFrom, d2: anyFar } = nearest((i) => !line[i] && !outside[i], W, H);
+  let fill = new Uint8Array(N);
+  for (let i = 0; i < N; i++) {
+    if (!line[i]) {
+      const j = outside[i] ? anyFrom[i] : i;
+      fill[i] = j < 0 ? K : colour[j] || K;
+      continue;
+    }
+    const far = (2.2 * s) ** 2;
+    fill[i] = fillFrom[i] >= 0 && fillFar[i] <= far ? colour[fillFrom[i]] || K : anyFrom[i] >= 0 && anyFar[i] <= far ? colour[anyFrom[i]] || K : colour[i];
+  }
+  let dx = ax ? ax.by : 0, dy = ay ? ay.by : 0;
+  {
+    const st = Math.max(1, Math.round(s / 8));
+    const tryX = ax ? [dx] : [-0.33, 0, 0.33].map((v) => Math.round(v * sx)), tryY = ay ? [dy] : [-0.33, 0, 0.33].map((v) => Math.round(v * sy));
+    let best = -1;
+    for (const ty of tryY) for (const tx of tryX) {
+      if (bx.x0 + tx < 0 || bx.x1 + tx >= W || bx.y0 + ty < 0 || bx.y1 + ty >= H) continue;
+      const t = new Uint16Array(G * (K + 1));
+      for (let y = bx.y0; y <= bx.y1; y += st) for (let x = bx.x0; x <= bx.x1; x += st) {
+        const i = y * W + x, X = x + tx, Y = y + ty;
+        t[cellOf[Y * W + X] * (K + 1) + (outside[i] || loose[i] ? 0 : fill[i])]++;
+      }
+      let v = 0;
+      for (let c = 0; c < G; c++) {
+        let m = 0;
+        for (let k = 1; k <= K; k++) m = Math.max(m, t[c * (K + 1) + k]);
+        v += m * m;
+      }
+      v *= tx || ty ? 1 : 1.002;
+      if (v > best) {
+        best = v;
+        dx = tx;
+        dy = ty;
+      }
+    }
+  }
+  colour = move(colour, dx, dy, 0);
+  line = move(line, dx, dy, 0);
+  outside = move(outside, dx, dy, 1);
+  fill = move(fill, dx, dy, 0);
+  const looseM = move(loose, dx, dy, 0);
+  const oddX = across ? move(across.odd, dx, dy, 0) : null, oddY = down ? move(down.odd, dx, dy, 0) : null;
+  const cover = (test) => {
+    const t = new Float64Array(G);
+    for (let i = 0; i < N; i++) if (test(i)) t[cellOf[i]]++;
+    for (let c = 0; c < G; c++) t[c] /= area[c] || 1;
+    return t;
+  };
+  const share = new Float64Array(G * (K + 1));
+  for (let i = 0; i < N; i++) if (!outside[i] && !looseM[i]) share[cellOf[i] * (K + 1) + fill[i]]++;
+  for (let c = 0; c < G; c++) for (let k = 0; k <= K; k++) share[c * (K + 1) + k] /= area[c] || 1;
+  const mirrorCell = (c, isDown) => {
+    const x = c % gridW, y = c / gridW | 0;
+    if (!isDown) {
+      const X = 2 * ax.cell - x;
+      return X < 0 || X >= gridW ? -1 : y * gridW + X;
+    }
+    const Y = 2 * ay.cell - y;
+    return Y < 0 || Y >= gridH ? -1 : Y * gridW + x;
+  };
+  const oddCell = (o, isDown) => {
+    if (!o) return null;
+    const v = cover((i) => o[i] === 1), out = new Uint8Array(G);
+    for (let c = 0; c < G; c++) if (v[c] > 0.2) {
+      out[c] = 1;
+      const m = mirrorCell(c, isDown);
+      if (m >= 0) out[m] = 1;
+    }
+    return out;
+  };
+  const oddXc = oddCell(oddX, false), oddYc = oddCell(oddY, true);
+  const together = (isDown, odd) => {
+    for (let c = 0; c < G; c++) {
+      const m = mirrorCell(c, isDown);
+      if (m <= c || odd[c]) continue;
+      for (let k = 0; k <= K; k++) {
+        const a = c * (K + 1) + k, b = m * (K + 1) + k, v = (share[a] + share[b]) / 2;
+        share[a] = share[b] = v;
+      }
+    }
+  };
+  if (oddXc) together(false, oddXc);
+  if (oddYc) together(true, oddYc);
+  const grid = new Int16Array(G).fill(GROUND), inside = new Uint8Array(G);
+  for (let c = 0; c < G; c++) {
+    let t = 0, bk = -1, bv = 0;
+    for (let k = 1; k <= K; k++) {
+      const v = share[c * (K + 1) + k];
+      t += v;
+      if (v > bv) {
+        bv = v;
+        bk = k;
+      }
+    }
+    if (t >= 0.5) {
+      inside[c] = 1;
+      grid[c] = bk;
+    }
+  }
+  const NB8 = [[-1, -1], [0, -1], [1, -1], [-1, 0], [1, 0], [-1, 1], [0, 1], [1, 1]];
+  const at = (x, y) => x < 0 || y < 0 || x >= gridW || y >= gridH ? -1 : y * gridW + x;
+  for (let pass = 0; pass < 3; pass++) {
+    const was = grid.slice();
+    for (let c = 0; c < G; c++) {
+      if (!inside[c]) continue;
+      const x = c % gridW, y = c / gridW | 0, votes = new Float64Array(K + 1);
+      for (const [ddx, ddy] of NB8) {
+        const n = at(x + ddx, y + ddy);
+        if (n >= 0 && was[n] > 0) votes[was[n]] += ddx && ddy ? 0.7 : 1;
+      }
+      let t = 0;
+      for (let k = 1; k <= K; k++) t += share[c * (K + 1) + k];
+      let bv = -1, bk = was[c];
+      for (let k = 1; k <= K; k++) {
+        const v = share[c * (K + 1) + k];
+        if (v < 0.2) continue;
+        const sc = v / t + 0.035 * votes[k];
+        if (sc > bv) {
+          bv = sc;
+          bk = k;
+        }
+      }
+      grid[c] = bk;
+    }
+  }
+  for (const [ox, oy] of [[0, -1], [0, 1], [-1, 0], [1, 0], [0, -1], [0, 1], [-1, 0], [1, 0]]) {
+    const ax2 = oy ? 1 : 0, ay2 = oy ? 0 : 1, runs = [];
+    for (let c = 0; c < G; c++) {
+      const x = c % gridW, y = c / gridW | 0;
+      const bare = (X2, Y2) => {
+        const n = at(X2, Y2), o = at(X2 + ox, Y2 + oy);
+        return n >= 0 && inside[n] === 1 && (o < 0 || !inside[o]);
+      };
+      if (!bare(x, y) || bare(x - ax2, y - ay2)) continue;
+      const run = [c];
+      let X = x + ax2, Y = y + ay2;
+      while (bare(X, Y)) {
+        run.push(Y * gridW + X);
+        X += ax2;
+        Y += ay2;
+      }
+      const before = at(x - ax2, y - ay2), after = at(X, Y);
+      if (run.length > 3 || before >= 0 && inside[before] || after >= 0 && inside[after]) continue;
+      let l = 0, r = 0;
+      for (let k = 1; k < 12; k++) {
+        const n = at(x - ax2 * k - ox, y - ay2 * k - oy), o = at(x - ax2 * k, y - ay2 * k);
+        if (n < 0 || !inside[n] || o >= 0 && inside[o]) break;
+        l++;
+      }
+      for (let k = 0; k < 12; k++) {
+        const n = at(X + ax2 * k - ox, Y + ay2 * k - oy), o = at(X + ax2 * k, Y + ay2 * k);
+        if (n < 0 || !inside[n] || o >= 0 && inside[o]) break;
+        r++;
+      }
+      if (Math.min(l, r) >= (run.length > 2 ? 3 : 2)) runs.push(run);
+    }
+    for (const run of runs) for (const c of run) {
+      inside[c] = 0;
+      grid[c] = GROUND;
+    }
+  }
+  const drawnOver = new Int16Array(G).fill(-1), placed = new Uint8Array(G), rim = new Uint8Array(G);
+  let lineWidth = 0;
+  const sk = centreLines(line, W, H);
+  {
+    const { d2 } = nearest((i) => !line[i], W, H), w2 = [];
+    for (let i = 0; i < N; i++) if (sk[i]) w2.push(2 * Math.sqrt(d2[i]) - 1);
+    w2.sort((a, b) => a - b);
+    lineWidth = w2.length ? w2[w2.length >> 1] : 0;
+  }
+  report.lineWidth = Math.round(lineWidth / s * 100) / 100;
+  const bold = lineWidth >= BOLD_LINE * s;
+  const { d2: fromOutside } = nearest((i) => outside[i] === 1, W, H);
+  const nearLine = nearest((i) => line[i] === 1 && !looseM[i], W, H);
+  const outlinedPx = new Uint8Array(N);
+  let outlinedShapes = 0;
+  {
+    const v = new Int8Array(N).fill(-1);
+    for (let i = 0; i < N; i++) if (!outside[i] && !looseM[i]) v[i] = 1;
+    for (const b of blobs(v, W, H, true)) {
+      if (b.px.length < 2 * s * s) continue;
+      let edgeN = 0, edgeLine = 0, stands = 0;
+      const reach = (0.18 * s + 2) ** 2;
+      for (const i of b.px) {
+        if (fromOutside[i] > 2) continue;
+        edgeN++;
+        if (nearLine.d2[i] <= reach) edgeLine++;
+        if (dist2(labAt(fill[i]), labs[0]) >= FILL_STANDS) stands++;
+      }
+      if (!edgeN || edgeLine < OUTLINE_SHARE * edgeN) continue;
+      const cells = /* @__PURE__ */ new Map();
+      for (const i of b.px) cells.set(cellOf[i], (cells.get(cellOf[i]) ?? 0) + 1);
+      const mine = [];
+      for (const [c] of cells) if (inside[c]) mine.push(c);
+      const ring = mine.filter((c) => {
+        const x = c % gridW, y = c / gridW | 0;
+        return [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([ddx, ddy]) => {
+          const n = at(x + ddx, y + ddy);
+          return n < 0 || !inside[n];
+        });
+      });
+      if (!ring.length) continue;
+      if (bold) {
+        const first = new Set(ring), own = new Set(mine);
+        for (const c of [...first]) {
+          const x = c % gridW, y = c / gridW | 0;
+          for (const [ddx, ddy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+            const n = at(x + ddx, y + ddy);
+            if (n >= 0 && own.has(n) && !first.has(n)) {
+              first.add(n);
+              ring.push(n);
+            }
+          }
+        }
+      }
+      const bare = new Int8Array(G).fill(-1);
+      for (const c of ring) {
+        const px = Math.round(((c / gridW | 0) + 0.5) * sy) * W + Math.round((c % gridW + 0.5) * sx);
+        if (nearLine.d2[Math.min(N - 1, px)] > ((bold ? 1.6 : 1.05) * s) ** 2) bare[c] = 1;
+      }
+      const openRim = /* @__PURE__ */ new Set();
+      for (const g of blobs(bare, gridW, gridH, true)) if (g.px.length > 3) for (const c of g.px) openRim.add(c);
+      if (lineWidth < THIN_OUTLINE * s && ring.length > HEAVY_OUTLINE * mine.length && stands >= 0.8 * edgeN) continue;
+      outlinedShapes++;
+      for (const i of b.px) outlinedPx[i] = 1;
+      for (const c of ring) {
+        if (openRim.has(c)) continue;
+        const px = Math.round(((c / gridW | 0) + 0.5) * sy) * W + Math.round((c % gridW + 0.5) * sx);
+        const from = nearLine.idx[Math.min(N - 1, px)];
+        drawnOver[c] = colour[from];
+        rim[c] = 1;
+        placed[c] = 1;
+      }
+    }
+  }
+  report.outlined = outlinedShapes;
+  const looseCell = cover((i) => looseM[i] === 1);
+  {
+    const looseNear = within(looseM, W, H, 0.7 * s), band = (lineWidth / 2 + 0.55 * s) ** 2;
+    for (let i = 0; i < N; i++) if (sk[i] && outlinedPx[i] && !looseNear[i] && fromOutside[i] < band) sk[i] = 0;
+    const strokes = strokesOf(sk, W, H, s, lineWidth).filter((t) => t.len >= Math.max(0.8 * s, 0.9 * lineWidth)).sort((a, b) => b.len - a.len);
+    let drawn = 0, dropped = 0;
+    for (const t of strokes) {
+      const own = /* @__PURE__ */ new Map();
+      let split = 0, sides = 0;
+      for (let k = 0; k < t.pts.length; k += 3) {
+        const x = Math.round(t.pts[k][0]), y = Math.round(t.pts[k][1]), i = y * W + x;
+        if (line[i]) own.set(colour[i], (own.get(colour[i]) ?? 0) + 1);
+        const p = t.pts[Math.max(0, k - 4)], q = t.pts[Math.min(t.pts.length - 1, k + 4)], l = Math.hypot(q[0] - p[0], q[1] - p[1]);
+        if (l < 1) continue;
+        const off = lineWidth / 2 + 0.25 * s, nx = -(q[1] - p[1]) / l * off, ny = (q[0] - p[0]) / l * off;
+        const side = (sgn) => {
+          const X = Math.round(x + sgn * nx), Y = Math.round(y + sgn * ny);
+          if (X < 0 || Y < 0 || X >= W || Y >= H) return 0;
+          const j = Y * W + X;
+          return outside[j] ? 0 : line[j] ? -1 : colour[j] || K;
+        };
+        const a = side(1), b = side(-1);
+        if (a < 0 || b < 0) continue;
+        sides++;
+        if (a !== b && dist2(labAt(a), labAt(b)) >= 20) split++;
+      }
+      if (!own.size) continue;
+      const ink = [...own].sort((a, b) => b[1] - a[1])[0][0];
+      if (lineWidth < THIN_OUTLINE * s && sides && split >= 0.6 * sides) {
+        dropped++;
+        continue;
+      }
+      const pts = straighten(t.pts, 0.38 * s, t.closed).map(([x, y]) => [Math.min(gridW - 1, Math.max(0, Math.floor((x + 0.5) / sx - (bold ? 0.5 : 0)))), Math.min(gridH - 1, Math.max(0, Math.floor((y + 0.5) / sy - (bold ? 0.5 : 0))))]);
+      const path = [];
+      const step = (c) => {
+        if (path[path.length - 1] !== c) path.push(c);
+      };
+      step(pts[0][1] * gridW + pts[0][0]);
+      for (let k = 1; k < pts.length; k++) {
+        let [x, y] = pts[k - 1];
+        const [X, Y] = pts[k];
+        const ddx = Math.abs(X - x), ddy = -Math.abs(Y - y), stx = x < X ? 1 : -1, sty = y < Y ? 1 : -1;
+        for (let e = ddx + ddy; x !== X || y !== Y; ) {
+          const e2 = 2 * e;
+          if (e2 >= ddy) {
+            e += ddy;
+            x += stx;
+          }
+          if (e2 <= ddx) {
+            e += ddx;
+            y += sty;
+          }
+          step(y * gridW + x);
+        }
+      }
+      for (const end of [0, 1]) {
+        const tip = end ? path[path.length - 1] : path[0], x = tip % gridW, y = tip / gridW | 0;
+        if (t.closed || drawnOver[tip] >= 0 || NB8.some(([fx, fy]) => {
+          const n = at(x + fx, y + fy);
+          return n >= 0 && drawnOver[n] >= 0;
+        })) continue;
+        const back = path[end ? Math.max(0, path.length - 4) : Math.min(path.length - 1, 3)], vx = x - back % gridW, vy = y - (back / gridW | 0);
+        const reach = Math.max(Math.abs(vx), Math.abs(vy));
+        if (!reach) continue;
+        for (let k = 1; k <= 2; k++) {
+          const n = at(Math.round(x + vx / reach * k), Math.round(y + vy / reach * k)), beyond = at(Math.round(x + vx / reach * (k + 1)), Math.round(y + vy / reach * (k + 1)));
+          if (n < 0 || beyond < 0 || drawnOver[beyond] < 0) continue;
+          for (let j = 1; j <= k; j++) {
+            const c = at(Math.round(x + vx / reach * j), Math.round(y + vy / reach * j));
+            if (end) path.push(c);
+            else path.unshift(c);
+          }
+          break;
+        }
+      }
+      for (let k = path.length - 2; k > 0; k--) {
+        const a = path[k - 1], b = path[k + 1];
+        if (Math.abs(a % gridW - b % gridW) === 1 && Math.abs((a / gridW | 0) - (b / gridW | 0)) === 1) path.splice(k, 1);
+      }
+      const mineSet = new Set(path);
+      let crowd = 0, clots = 0;
+      const inked = (c) => c >= 0 && (mineSet.has(c) || drawnOver[c] === ink && !rim[c]);
+      for (const c of path) {
+        const x = c % gridW, y = c / gridW | 0;
+        if ([[1, 1], [1, -1], [-1, 1], [-1, -1]].some(([fx, fy]) => inked(at(x + fx, y)) && inked(at(x, y + fy)) && inked(at(x + fx, y + fy)))) clots++;
+      }
+      for (let k = 0; k < path.length; k++) {
+        const a = path[Math.max(0, k - 1)], b = path[Math.min(path.length - 1, k + 1)], x = path[k] % gridW, y = path[k] / gridW | 0;
+        const ux = Math.sign(b % gridW - a % gridW), uy = Math.sign((b / gridW | 0) - (a / gridW | 0));
+        const flank = ux && uy ? [[ux, 0], [0, uy], [-ux, 0], [0, -uy]] : [[uy, ux], [-uy, -ux]];
+        if (drawnOver[path[k]] >= 0 || flank.some(([fx, fy]) => {
+          const n = at(x + fx, y + fy);
+          return n >= 0 && !mineSet.has(n) && drawnOver[n] === ink;
+        })) crowd++;
+      }
+      if (path.length > 1 && (crowd > 0.5 * path.length || !bold && path.length > 4 && clots > 0.4 * path.length)) {
+        dropped++;
+        continue;
+      }
+      for (const c of path) for (const n of bold ? [c, at(c % gridW + 1, c / gridW | 0), at(c % gridW, (c / gridW | 0) + 1), at(c % gridW + 1, (c / gridW | 0) + 1)] : [c]) if (n >= 0 && (inside[n] || looseCell[n] > 0.04)) {
+        drawnOver[n] = ink;
+        placed[n] = 1;
+      }
+      drawn++;
+    }
+    report.strokes = drawn;
+    report.strokesDropped = dropped;
+  }
+  let parts = 0;
+  {
+    const v = new Int16Array(N);
+    for (let i = 0; i < N; i++) v[i] = outside[i] || line[i] ? -1 : colour[i] || K;
+    const small = [];
+    const cellPx = sx * sy;
+    for (const b of blobs(v, W, H, true)) {
+      const a = b.px.length / cellPx;
+      if (a < 0.04 || a > 14) continue;
+      const e = extents(b, W), k = v[b.px[0]];
+      if (e.long > 6 * Math.max(1, e.short)) continue;
+      const own = new Set(b.px), t = /* @__PURE__ */ new Map();
+      let n = 0, edgeOut = 0, touching = 0;
+      for (const i of b.px) for (const d of [-3, 3, -3 * W, 3 * W]) {
+        const j = i + d;
+        if (j < 0 || j >= N || own.has(j)) continue;
+        const c = outside[j] ? 0 : colour[j] || K;
+        t.set(c, (t.get(c) ?? 0) + 1);
+        n++;
+        if (outside[j]) edgeOut++;
+        if (line[j]) touching++;
+      }
+      if (!n) continue;
+      if (k === K && touching > 0.5 * n) continue;
+      let de = 0;
+      for (const [c, w2] of t) de += w2 / n * dist2(labAt(c), labAt(k));
+      if (de < (a < 0.16 ? DOT_DE : PART_DE)) continue;
+      if (a < 0.16 && (e.long > 2.2 * e.short || edgeOut > 0.1 * n)) continue;
+      const cv = /* @__PURE__ */ new Map();
+      for (const i of b.px) cv.set(cellOf[i], (cv.get(cellOf[i]) ?? 0) + 1 / area[cellOf[i]]);
+      const even = (upDown, across2) => {
+        let same = 0;
+        for (const i of b.px) {
+          const x = i % W, y = i / W | 0;
+          if (own.has((upDown ? b.y0 + b.y1 - y : y) * W + (across2 ? b.x0 + b.x1 - x : x))) same++;
+        }
+        return same > 0.8 * b.px.length;
+      };
+      const on = [...t].sort((p, q) => q[1] - p[1])[0];
+      small.push({ b, k, a, cv, cx: e.cx, cy: e.cy, dot: a < 0.7, atEdge: edgeOut > 0.1 * n, clear: touching < 0.25 * n && on[1] > 0.6 * n, on: on[0] || K, long: e.long * 0.88, short: e.short * 0.88, angle: e.angle, evenX: even(false, true), evenY: even(true, false), turns: even(true, true) });
+    }
+    small.sort((p, q) => q.a - p.a);
+    const fitted = /* @__PURE__ */ new Set(), owner = /* @__PURE__ */ new Map();
+    for (const p of small) {
+      const slant = Math.abs(Math.sin(2 * p.angle));
+      if (!p.clear || p.atEdge || p.short > 0.95 * s || p.long < 1.5 * p.short || p.long < 1.3 * s || slant < 0.6) continue;
+      const n = Math.max(2, Math.round(p.long * Math.max(Math.abs(Math.cos(p.angle)), Math.abs(Math.sin(p.angle))) / s + 0.25));
+      const ux = Math.cos(p.angle) >= 0 ? 1 : -1, uy = Math.sin(p.angle) >= 0 ? 1 : -1;
+      const hx = Math.round(p.cx / sx - 0.5 - ux * (n - 1) / 2), hy = Math.round(p.cy / sy - 0.5 - uy * (n - 1) / 2);
+      const cells = Array.from({ length: n }, (_, k) => at(hx + ux * k, hy + uy * k));
+      if (cells.some((c) => c < 0 || !inside[c] || rim[c] || owner.has(c))) continue;
+      for (const [c] of p.cv) if (grid[c] === p.k && drawnOver[c] < 0 && !placed[c]) grid[c] = p.on;
+      const mine = new Set(cells);
+      for (const c of cells) {
+        drawnOver[c] = p.k;
+        placed[c] = 1;
+        owner.set(c, mine);
+      }
+      fitted.add(p);
+      parts++;
+    }
+    for (const p of small) {
+      if (fitted.has(p) || p.dot || !p.clear || p.atEdge) continue;
+      const kin = small.filter((q) => !fitted.has(q) && !q.dot && q.clear && !q.atEdge && q.k === p.k && Math.abs(q.a - p.a) < 0.2 * p.a && Math.abs(q.b.x1 - q.b.x0 - (p.b.x1 - p.b.x0)) < 0.25 * s + 1 && Math.abs(q.b.y1 - q.b.y0 - (p.b.y1 - p.b.y0)) < 0.25 * s + 1 && (p.long < 1.4 * p.short || Math.cos(2 * (p.angle - q.angle)) > 0.85));
+      let best = -Infinity, shape = [], ox = 0, oy = 0;
+      const homeX = Math.floor(p.cx / sx), homeY = Math.floor(p.cy / sy);
+      for (let fy = 0; fy < 6; fy++) for (let fx = 0; fx < 6; fx++) {
+        const mx = (homeX + fx / 6) * sx - p.cx, my = (homeY + fy / 6) * sy - p.cy;
+        if (kin.length === 1 && (Math.abs(mx) > 0.55 * sx || Math.abs(my) > 0.55 * sy)) continue;
+        const t = /* @__PURE__ */ new Map();
+        for (const i of p.b.px) {
+          const X = Math.floor((i % W + 0.5 + mx) / sx), Y = Math.floor(((i / W | 0) + 0.5 + my) / sy);
+          const key = Y * 4096 + X;
+          t.set(key, (t.get(key) ?? 0) + 1 / cellPx);
+        }
+        const on = [];
+        let v2 = 0;
+        for (const [key, w2] of t) {
+          v2 -= Math.min(w2, 1 - w2);
+          if (w2 >= 0.5) on.push([key % 4096 - homeX, Math.floor(key / 4096) - homeY]);
+        }
+        if (!on.length) continue;
+        const has = new Set(on.map(([X, Y]) => X * 64 + Y)), xs = on.map((o) => o[0]), ys = on.map((o) => o[1]);
+        const mx2 = Math.min(...xs) + Math.max(...xs), my2 = Math.min(...ys) + Math.max(...ys);
+        if (p.evenX && on.some(([X, Y]) => !has.has((mx2 - X) * 64 + Y))) v2 -= 0.8;
+        if (p.evenY && on.some(([X, Y]) => !has.has(X * 64 + my2 - Y))) v2 -= 0.8;
+        if (p.turns && on.some(([X, Y]) => !has.has((mx2 - X) * 64 + my2 - Y))) v2 -= 0.8;
+        v2 -= 0.6 * (Math.abs(Math.max(...xs) - Math.min(...xs) + 1 - (p.b.x1 - p.b.x0 + 1) / sx) + Math.abs(Math.max(...ys) - Math.min(...ys) + 1 - (p.b.y1 - p.b.y0 + 1) / sy));
+        v2 -= 0.4 * Math.abs(on.length - p.a) / Math.sqrt(p.a) + 0.05 * Math.hypot(fx / 6 - 0.5, fy / 6 - 0.5);
+        if (v2 > best) {
+          best = v2;
+          shape = on;
+          ox = fx / 6;
+          oy = fy / 6;
+        }
+      }
+      if (!shape.length) continue;
+      for (const q of kin) {
+        const hx = Math.round(q.cx / sx - ox), hy = Math.round(q.cy / sy - oy);
+        const cells = shape.map(([X, Y]) => at(hx + X, hy + Y));
+        if (cells.some((c) => c < 0 || !inside[c] || rim[c])) continue;
+        const under = q.on === K ? K : q.on;
+        for (const [c, w2] of q.cv) if (w2 > 0 && grid[c] === q.k && drawnOver[c] < 0 && !placed[c]) grid[c] = under;
+        const mine = new Set(cells);
+        for (const c of cells) {
+          drawnOver[c] = q.k;
+          placed[c] = 1;
+          owner.set(c, mine);
+        }
+        fitted.add(q);
+        parts++;
+      }
+    }
+    for (const p of small) {
+      if (fitted.has(p)) continue;
+      const now = (c) => drawnOver[c] >= 0 ? drawnOver[c] : grid[c];
+      const want = Math.max(1, Math.round(p.a * (p.atEdge && p.a < 8 ? 1.25 : 1)));
+      const order = [...p.cv].sort((a, b) => b[1] - a[1]);
+      const have = order.filter(([c, w2]) => w2 > 0.15 && now(c) === p.k).map(([c]) => c);
+      if (p.dot) {
+        if (have.length) {
+          placed[have[0]] = 1;
+          parts++;
+          continue;
+        }
+        const home = Math.min(gridH - 1, Math.floor(p.cy / sy)) * gridW + Math.min(gridW - 1, Math.floor(p.cx / sx));
+        const tries = [home, ...order.map(([c]) => c)];
+        const onPart = [...tries, ...NB8.map(([ddx, ddy]) => at(home % gridW + ddx, (home / gridW | 0) + ddy))].some((c) => c >= 0 && owner.has(c) && now(c) === p.on);
+        const spot = [NB8, [[0, -1], [-1, 0], [1, 0], [0, 1]]].map((ring) => tries.find((c) => {
+          if (owner.has(c) ? owner.get(c).size < 4 : onPart) return false;
+          if (rim[c] || !inside[c] && !p.atEdge) return false;
+          const x = c % gridW, y = c / gridW | 0;
+          return !ring.some(([ddx, ddy]) => {
+            const n = at(x + ddx, y + ddy);
+            return n >= 0 && now(n) === p.k;
+          });
+        })).slice(0, p.a >= 0.35 ? 2 : 1).find((c) => c !== void 0);
+        if (spot === void 0) continue;
+        drawnOver[spot] = p.k;
+        placed[spot] = 1;
+        parts++;
+        continue;
+      }
+      const mine = new Set(have);
+      for (const c of have) {
+        placed[c] = 1;
+        if (!owner.has(c)) owner.set(c, mine);
+      }
+      parts++;
+      if (have.length >= 0.7 * want) continue;
+      let left = want - have.length;
+      for (const [c, w2] of order) {
+        if (left <= 0) break;
+        if (now(c) === p.k || rim[c] && !p.atEdge || owner.has(c) && owner.get(c).size < 3) continue;
+        if (w2 < 0.12 && have.length) break;
+        if (!inside[c] && (p.a > 6 || p.long > 3.5 * p.short || NB8.some(([ddx, ddy]) => {
+          const n = at(c % gridW + ddx, (c / gridW | 0) + ddy);
+          return n >= 0 && rim[n];
+        }))) continue;
+        drawnOver[c] = p.k;
+        placed[c] = 1;
+        inside[c] = 1;
+        left--;
+        mine.add(c);
+        owner.set(c, mine);
+        have.push(c);
+      }
+    }
+  }
+  report.parts = parts;
+  for (let c = 0; c < G; c++) if (drawnOver[c] >= 0) grid[c] = drawnOver[c] === 0 ? K : drawnOver[c];
+  const groundShare = cover((i) => outside[i] === 1);
+  for (let pass = 0; pass < 2; pass++) {
+    const v = new Int16Array(G);
+    for (let c = 0; c < G; c++) v[c] = grid[c] + 1;
+    for (const b of blobs(v, gridW, gridH, true)) {
+      if (b.px.length > 2 || [...b.px].some((c) => placed[c])) continue;
+      const t = /* @__PURE__ */ new Map(), own = new Set(b.px);
+      for (const c of b.px) {
+        const x = c % gridW, y = c / gridW | 0;
+        for (const [ddx, ddy] of NB8) {
+          const n = at(x + ddx, y + ddy);
+          if (n >= 0 && !own.has(n)) t.set(grid[n], (t.get(grid[n]) ?? 0) + (ddx && ddy ? 1 : 2) * (placed[n] ? 0.5 : 1));
+        }
+      }
+      if (grid[b.px[0]] === GROUND && [...b.px].every((c) => !inside[c] && groundShare[c] >= 0.45)) continue;
+      const k = grid[b.px[0]], shutIn = [...b.px].every((c) => [[1, 0], [-1, 0], [0, 1], [0, -1]].every(([ddx, ddy]) => {
+        const n = at(c % gridW + ddx, (c / gridW | 0) + ddy);
+        return n < 0 || own.has(n) || placed[n];
+      }));
+      if (k !== GROUND && shutIn && [...b.px].every((c) => share[c * (K + 1) + k] >= 0.45)) continue;
+      const to = [...t].sort((a, b2) => b2[1] - a[1])[0];
+      if (to) for (const c of b.px) grid[c] = to[0];
+    }
+  }
+  const truth = cover((i) => line[i] === 1);
+  const alike = (isDown, odd) => {
+    const fit = (c) => {
+      const k = grid[c];
+      if (k === GROUND) return inside[c] ? 0 : 1;
+      return placed[c] ? Math.min(1, truth[c] + share[c * (K + 1) + k]) : share[c * (K + 1) + k];
+    };
+    let first = 0, second = 0;
+    for (let c = 0; c < G; c++) {
+      const m = mirrorCell(c, isDown);
+      if (m <= c || odd[c]) continue;
+      first += fit(c);
+      second += fit(m);
+    }
+    for (let c = 0; c < G; c++) {
+      const m = mirrorCell(c, isDown);
+      if (m < 0) continue;
+      if (m <= c || odd[c]) continue;
+      const [from, to] = first >= second ? [c, m] : [m, c];
+      grid[to] = grid[from];
+      placed[to] = placed[from];
+    }
+  };
+  if (oddXc) alike(false, oddXc);
+  if (oddYc) alike(true, oddYc);
+  report.used = true;
+  const colours = [...rgbs, rgbs[0]];
+  report.colours = new Set([...grid].filter((k) => k !== GROUND)).size;
+  return { drawn: { grid, placed, colours, ground: rgbs[0] }, report };
+}
+
+// ../../supabase/functions/chart/redraw-chart.ts
+function toChart(drawn, width, height, palette, symbols) {
+  const palRgb = palette.map((p) => hexToRgb(p.hex));
+  const count = /* @__PURE__ */ new Map();
+  for (const k of drawn.grid) count.set(k, (count.get(k) ?? 0) + 1);
+  const out = { width, height, palette: [], symMap: {}, usage: {}, sections: [], pixelsRLE: [], confettiRemoved: 0, despeckled: 0 };
+  const entryOf = /* @__PURE__ */ new Map(), entryOfThread = /* @__PURE__ */ new Map(), used = /* @__PURE__ */ new Set();
+  const labs = palRgb.map((c) => rgbToLab(c[0], c[1], c[2])), groundLab = rgbToLab(...drawn.ground);
+  const groundThread = pickThreadInFamily(drawn.ground, palette, palRgb, /* @__PURE__ */ new Set());
+  const threadFor = (rgb4) => {
+    const pick = pickThreadInFamily(rgb4, palette, palRgb, used), l = rgbToLab(...rgb4);
+    if (ciede2000(l, groundLab) < 4 || ciede2000(labs[pick], labs[groundThread]) >= 4) return pick;
+    const grey = Math.hypot(l[1], l[2]) < NEUTRAL_SOURCE_CHROMA, no = /* @__PURE__ */ new Set();
+    labs.forEach((t, i) => {
+      if (ciede2000(t, labs[groundThread]) < 4 || grey && Math.hypot(t[1], t[2]) > NEUTRAL_SOURCE_CHROMA) no.add(i);
+    });
+    const other = nearestPaletteIndex(rgb4, palRgb, no);
+    return ciede2000(labs[other], l) < 14 ? other : pick;
+  };
+  const taken = /* @__PURE__ */ new Map();
+  const ownThread = (rgb4) => {
+    const pick = threadFor(rgb4), l = rgbToLab(...rgb4), other = taken.get(pick);
+    if (other && ciede2000(l, other) >= 8) {
+      const alt = nearestPaletteIndex(rgb4, palRgb, /* @__PURE__ */ new Set([...used, groundThread]));
+      if (ciede2000(labs[alt], l) < 16 && ciede2000(labs[alt], labs[pick]) >= 4) {
+        taken.set(alt, l);
+        return alt;
+      }
+    }
+    if (!other) taken.set(pick, l);
+    return pick;
+  };
+  const dark = (k) => {
+    const l = rgbToLab(...drawn.colours[k])[0];
+    return l < 20 ? 20 - l : 0;
+  };
+  for (const [k, n] of [...count].filter(([k2]) => k2 !== GROUND).sort((a, b) => dark(b[0]) - dark(a[0]) || b[1] - a[1])) {
+    const thread = ownThread(drawn.colours[k]);
+    used.add(thread);
+    let e = entryOfThread.get(thread);
+    if (e === void 0) {
+      e = out.palette.length;
+      const p = palette[thread];
+      out.palette.push({ id: p.id, name: p.n, family: p.f, hex: p.hex });
+      entryOfThread.set(thread, e);
+      out.symMap[String(e)] = symbols[e % symbols.length];
+      out.usage[String(e)] = 0;
+      const sec = out.sections.find((s) => s.name === p.f);
+      if (sec) sec.paletteIndexes.push(e);
+      else out.sections.push({ name: p.f, paletteIndexes: [e] });
+    }
+    out.usage[String(e)] += n;
+    entryOf.set(k, e);
+  }
+  if (count.has(GROUND)) {
+    const e = out.palette.length, p = palette[groundThread];
+    out.palette.push({ id: BACKGROUND_CODE, name: "Background (your choice)", family: "Background", hex: p.hex });
+    out.symMap[String(e)] = BACKGROUND_SYMBOL;
+    out.usage[String(e)] = count.get(GROUND);
+    out.sections.push({ name: "Background", paletteIndexes: [e] });
+    entryOf.set(GROUND, e);
+  }
+  for (const k of drawn.grid) {
+    const e = entryOf.get(k), last = out.pixelsRLE[out.pixelsRLE.length - 1];
+    if (last && last[0] === e) last[1]++;
+    else out.pixelsRLE.push([e, 1]);
+  }
+  return out;
+}
+function redrawChart(rgb4, W, H, gridW, gridH, palette, symbols, maxColours) {
+  let { drawn, report } = redrawMotif(rgb4, W, H, gridW, gridH, maxColours);
+  if (!drawn) return { chart: null, report };
+  let chart = toChart(drawn, gridW, gridH, palette, symbols);
+  const threads = (c) => c.palette.filter((p) => p.id !== BACKGROUND_CODE).length;
+  if (maxColours && maxColours > 2 && threads(chart) > maxColours) {
+    const again = redrawMotif(rgb4, W, H, gridW, gridH, maxColours - 1);
+    if (again.drawn) {
+      drawn = again.drawn;
+      report = again.report;
+      chart = toChart(drawn, gridW, gridH, palette, symbols);
+    }
+  }
+  return { chart, report };
+}
+
 // ../../supabase/functions/chart/small-outlines.ts
 var LINE_STEP = 25;
 var THIN = 0.6;
@@ -11818,10 +13672,10 @@ function easeSmallOutlines(rgb4, W, H, stitchesAcross) {
   const r = Math.max(1, Math.round(THIN * pps / 2));
   const Y = new Uint8Array(N);
   for (let i = 0; i < N; i++) Y[i] = Math.round(0.299 * rgb4[i * 3] + 0.587 * rgb4[i * 3 + 1] + 0.114 * rgb4[i * 3 + 2]);
-  const closed = morph(morph(Y, W, H, r, true), W, H, r, false);
+  const closed2 = morph(morph(Y, W, H, r, true), W, H, r, false);
   const line = new Uint8Array(N);
   let linePx = 0;
-  for (let i = 0; i < N; i++) if (closed[i] - Y[i] > LINE_STEP) {
+  for (let i = 0; i < N; i++) if (closed2[i] - Y[i] > LINE_STEP) {
     line[i] = 1;
     linePx++;
   }
@@ -12082,9 +13936,9 @@ function rescueSmallFeatures(src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy
   const Y = new Uint8Array(N);
   for (let i = 0; i < N; i++) Y[i] = Math.round(0.299 * src[i * 3] + 0.587 * src[i * 3 + 1] + 0.114 * src[i * 3 + 2]);
   const r = Math.max(2, Math.ceil(0.75 * pps));
-  const closed = morph2(morph2(Y, srcW, srcH, r, true), srcW, srcH, r, false);
+  const closed2 = morph2(morph2(Y, srcW, srcH, r, true), srcW, srcH, r, false);
   const dark = new Uint8Array(N);
-  for (let i = 0; i < N; i++) if (closed[i] - Y[i] > DOT_STEP) dark[i] = 1;
+  for (let i = 0; i < N; i++) if (closed2[i] - Y[i] > DOT_STEP) dark[i] = 1;
   const seen = new Uint8Array(N);
   const dots = [];
   for (let s = 0; s < N; s++) {
@@ -12260,7 +14114,7 @@ var DARK_L = 35;
 var SOLID_SHARE = 0.15;
 var LINE_MIN_STITCHES = 40;
 var FILL_DE = 16;
-function labOf(r, g, b) {
+function labOf2(r, g, b) {
   const f1 = (v) => {
     v /= 255;
     return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
@@ -12272,7 +14126,7 @@ function labOf(r, g, b) {
   const z = f((0.0193 * R + 0.1192 * G + 0.9505 * B) / 1.08883);
   return [116 * y - 16, 500 * (x - y), 200 * (y - z)];
 }
-var hexLab = (hex) => labOf(parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16));
+var hexLab = (hex) => labOf2(parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16));
 function morph3(src, W, H, r, max) {
   const tmp = new Uint8Array(W * H), out = new Uint8Array(W * H);
   for (let y = 0; y < H; y++) {
@@ -12445,7 +14299,7 @@ function thinChartedLines(src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy, p
     const key = src[i * 3] >> 2 << 12 | src[i * 3 + 1] >> 2 << 6 | src[i * 3 + 2] >> 2;
     let best = memo.get(key);
     if (best === void 0) {
-      const L = labOf(src[i * 3], src[i * 3 + 1], src[i * 3 + 2]);
+      const L = labOf2(src[i * 3], src[i * 3 + 1], src[i * 3 + 2]);
       let bd = FILL_DE;
       best = -1;
       const bgL = bgIdx >= 0 ? fillLabs[bgIdx] : null;
@@ -12652,7 +14506,7 @@ var dE3 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 var PALE_GROUND = 200;
 var LINE_DROP = 22;
 var PALE_STITCH = 22;
-var MIN_SHARE = 0.1;
+var MIN_SHARE2 = 0.1;
 var MAX_SHARE = 0.8;
 var MIN_RUN = 5;
 var REUSE = 12;
@@ -12698,7 +14552,7 @@ function traceSoftLines(src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy, pal
   const cand = new Uint8Array(N);
   for (let y = 1; y < gridH - 1; y++) for (let x = 1; x < gridW - 1; x++) {
     const i = y * gridW + x;
-    if (locked?.has(i) || !pale(grid[i]) || share[i] < MIN_SHARE || share[i] > MAX_SHARE) continue;
+    if (locked?.has(i) || !pale(grid[i]) || share[i] < MIN_SHARE2 || share[i] > MAX_SHARE) continue;
     let besideColour = false;
     for (const j of [i - 1, i + 1, i - gridW, i + gridW]) if (!pale(grid[j])) {
       besideColour = true;
@@ -12767,7 +14621,7 @@ function traceSoftLines(src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy, pal
   const opposite = [[-1, 0, 1, 0], [0, -1, 0, 1], [-1, -1, 1, 1], [1, -1, -1, 1], [-1, 0, 1, 1], [-1, 0, 1, -1], [0, -1, 1, 1], [0, -1, -1, 1]];
   for (let y = 1; y < gridH - 1; y++) for (let x = 1; x < gridW - 1; x++) {
     const i = y * gridW + x;
-    if (drawn[i] || locked?.has(i) || !pale(snap[i]) || share[i] < MIN_SHARE / 3) continue;
+    if (drawn[i] || locked?.has(i) || !pale(snap[i]) || share[i] < MIN_SHARE2 / 3) continue;
     for (const [ax, ay, bx, by] of opposite) {
       const a = (y + ay) * gridW + x + ax, b = (y + by) * gridW + x + bx;
       if (drawn[a] && drawn[b] && snap[a] === snap[b]) {
@@ -12799,7 +14653,7 @@ function lab9(r, g, b) {
 var dE4 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 var REACH = 0.6;
 var CONTRAST2 = 28;
-var MIN_SHARE2 = 0.16;
+var MIN_SHARE3 = 0.16;
 var MIN_RUN2 = 5;
 var DARKER = 18;
 var SAME_INK = 25;
@@ -12854,7 +14708,7 @@ function traceDrawnLines(src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy, pa
   }
   const cand = new Uint8Array(N);
   for (let i = 0; i < N; i++) {
-    if (share[i] < MIN_SHARE2 || locked?.has(i)) continue;
+    if (share[i] < MIN_SHARE3 || locked?.has(i)) continue;
     const p = paletteRgb[grid[i]];
     if (!p || lum2(...p) < lineLum[i] + DARKER) continue;
     cand[i] = 1;
@@ -12957,7 +14811,7 @@ function traceDrawnLines(src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy, pa
     const opposite = [[-1, 0, 1, 0], [0, -1, 0, 1], [-1, -1, 1, 1], [1, -1, -1, 1], [-1, 0, 1, 1], [-1, 0, 1, -1], [0, -1, 1, 1], [0, -1, -1, 1]];
     for (let y = 1; y < gridH - 1; y++) for (let x = 1; x < gridW - 1; x++) {
       const i = y * gridW + x;
-      if (lineThreads.has(snap[i]) || locked?.has(i) || share[i] < MIN_SHARE2 / 3) continue;
+      if (lineThreads.has(snap[i]) || locked?.has(i) || share[i] < MIN_SHARE3 / 3) continue;
       for (const [ax, ay, bx, by] of opposite) {
         const a = (y + ay) * gridW + x + ax, b = (y + by) * gridW + x + bx;
         if (snap[a] === snap[b] && lineThreads.has(snap[a])) {
@@ -13261,7 +15115,7 @@ function fitSilhouettes(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteRgb,
   if (gs[0].length < 20) return out;
   const med = (a) => a.sort((p, q) => p - q)[a.length >> 1];
   const G = [med(gs[0]), med(gs[1]), med(gs[2])];
-  const dist3 = (r, g, b) => Math.hypot(r - G[0], g - G[1], b - G[2]);
+  const dist4 = (r, g, b) => Math.hypot(r - G[0], g - G[1], b - G[2]);
   const coverage = (i, cut) => {
     const p = patch(i);
     if (!p) return 0;
@@ -13269,7 +15123,7 @@ function fitSilhouettes(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteRgb,
     for (let y = p.y0; y < p.y1; y++) for (let x = p.x0; x < p.x1; x++) {
       const o = (y * srcW + x) * 3;
       all++;
-      if (dist3(src[o], src[o + 1], src[o + 2]) >= cut) n++;
+      if (dist4(src[o], src[o + 1], src[o + 2]) >= cut) n++;
     }
     return all ? n / all : 0;
   };
@@ -13277,7 +15131,7 @@ function fitSilhouettes(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteRgb,
   const edgeCut = GROUND_TOL;
   const isSubjectPx = (x, y) => {
     const o = (y * srcW + x) * 3;
-    return dist3(src[o], src[o + 1], src[o + 2]) >= edgeCut;
+    return dist4(src[o], src[o + 1], src[o + 2]) >= edgeCut;
   };
   const straightAt = (i) => {
     const hit = straightCache.get(i);
@@ -13330,13 +15184,13 @@ function fitSilhouettes(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteRgb,
     const inShape = (X, Y) => X >= 0 && Y >= 0 && X < W && Y < H && owner[Y * W + X] === id;
     const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
     const open = dirs.filter(([dx, dy]) => !inShape(x + dx, y + dy));
-    const closed = dirs.filter(([dx, dy]) => inShape(x + dx, y + dy));
+    const closed2 = dirs.filter(([dx, dy]) => inShape(x + dx, y + dy));
     if (!open.length) return true;
-    if (closed.length === 1) {
-      const [dx, dy] = closed[0], X = x + dx, Y = y + dy;
+    if (closed2.length === 1) {
+      const [dx, dy] = closed2[0], X = x + dx, Y = y + dy;
       return dirs.filter(([ex, ey]) => inShape(X + ex, Y + ey)).length < 3;
     }
-    if (closed.length === 2 && closed[0][0] === -closed[1][0] && closed[0][1] === -closed[1][1]) return true;
+    if (closed2.length === 2 && closed2[0][0] === -closed2[1][0] && closed2[0][1] === -closed2[1][1]) return true;
     for (const [dx, dy] of open) {
       if (!inShape(x - dx, y - dy) || !inShape(x - 2 * dx, y - 2 * dy)) return true;
     }
@@ -13362,13 +15216,13 @@ function fitSilhouettes(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteRgb,
       const inner = [...behind.entries()].sort((p2, q) => q[1] - p2[1])[0]?.[0];
       if (inner === void 0 || inner === grid[k] || !paletteRgb[inner]) continue;
       const inRgb = paletteRgb[inner];
-      if (dist3(...cur) >= dist3(...inRgb)) continue;
+      if (dist4(...cur) >= dist4(...inRgb)) continue;
       const p = patch(k);
       if (!p) continue;
       const rs = [], gs2 = [], bs = [];
       for (let yy = p.y0; yy < p.y1; yy++) for (let xx = p.x0; xx < p.x1; xx++) {
         const o = (yy * srcW + xx) * 3;
-        if (dist3(src[o], src[o + 1], src[o + 2]) >= cut) {
+        if (dist4(src[o], src[o + 1], src[o + 2]) >= cut) {
           rs.push(src[o]);
           gs2.push(src[o + 1]);
           bs.push(src[o + 2]);
@@ -13414,7 +15268,7 @@ function fitSilhouettes(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteRgb,
     const [rim, rimN] = [...rimCount.entries()].sort((a, b) => b[1] - a[1])[0];
     const rimRgb = paletteRgb[rim];
     if (!rimRgb) continue;
-    const contrast = dist3(...rimRgb);
+    const contrast = dist4(...rimRgb);
     if (contrast < MIN_CONTRAST) continue;
     const cut = Math.min(contrast / 2, GROUND_TOL);
     const rimShare = rimN / edge.length;
@@ -13521,7 +15375,7 @@ function keepDetails(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteRgb, gr
   if (!threads.length || !paletteRgb[ground]) return out;
   const tLab = new Map(threads.map((i) => [i, lab11(...paletteRgb[i])]));
   const cache = new Int16Array(1 << 18).fill(-2);
-  const nearest = (r, g, b) => {
+  const nearest2 = (r, g, b) => {
     const k = r >> 2 << 12 | g >> 2 << 6 | b >> 2;
     if (cache[k] !== -2) return cache[k];
     const L = lab11(r, g, b);
@@ -13537,7 +15391,7 @@ function keepDetails(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteRgb, gr
     return cache[k];
   };
   const raw = new Int16Array(P);
-  for (let p = 0; p < P; p++) raw[p] = nearest(src[p * 3], src[p * 3 + 1], src[p * 3 + 2]);
+  for (let p = 0; p < P; p++) raw[p] = nearest2(src[p * 3], src[p * 3 + 1], src[p * 3 + 2]);
   const label = Int16Array.from(raw);
   const dirs = [[1, 0], [0, 1], [1, 1], [1, -1]];
   for (let y = 2; y < srcH - 2; y++) for (let x = 2; x < srcW - 2; x++) {
@@ -14927,9 +16781,9 @@ function regulariseWindows(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteR
       };
       lattices.push({ box: { x0, y0, x1, y1 }, glass });
     }
-    const within = (a, b) => a.x0 >= b.x0 && a.x1 <= b.x1 && a.y0 >= b.y0 && a.y1 <= b.y1;
+    const within2 = (a, b) => a.x0 >= b.x0 && a.x1 <= b.x1 && a.y0 >= b.y0 && a.y1 <= b.y1;
     for (const L of lattices) {
-      if (lattices.some((o) => o !== L && within(o.box, L.glass))) continue;
+      if (lattices.some((o) => o !== L && within2(o.box, L.glass))) continue;
       const g = L.glass;
       const iou = (a, b) => {
         const ix = Math.max(0, Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0) + 1), iy = Math.max(0, Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0) + 1);
@@ -16559,7 +18413,7 @@ function borderReachableBackground(grid, W, H, bgIds) {
   return mask;
 }
 function holeFill(grid, W, H, usage, bgIds, protectedPositions) {
-  let filled = 0;
+  let filled2 = 0;
   let changed = true;
   for (let pass = 0; pass < 5 && changed; pass++) {
     changed = false;
@@ -16600,12 +18454,12 @@ function holeFill(grid, W, H, usage, bgIds, protectedPositions) {
           usage[String(oldId)] = Math.max(0, (usage[String(oldId)] ?? 0) - 1);
           usage[String(best)] = (usage[String(best)] ?? 0) + 1;
           changed = true;
-          filled++;
+          filled2++;
         }
       }
     }
   }
-  return filled;
+  return filled2;
 }
 function gapBridge(grid, W, H, usage, bgIds, protectedPositions) {
   const DIRS = [
@@ -16637,59 +18491,19 @@ function gapBridge(grid, W, H, usage, bgIds, protectedPositions) {
   return bridged;
 }
 
-// ../../supabase/functions/chart/chartability.ts
-function ciede2000(lab1, lab22) {
-  const [L1, a1, b1] = lab1, [L2, a2, b2] = lab22;
-  const avgLp = (L1 + L2) / 2;
-  const C1 = Math.hypot(a1, b1), C2 = Math.hypot(a2, b2);
-  const avgC = (C1 + C2) / 2;
-  const G = 0.5 * (1 - Math.sqrt(Math.pow(avgC, 7) / (Math.pow(avgC, 7) + Math.pow(25, 7))));
-  const a1p = a1 * (1 + G), a2p = a2 * (1 + G);
-  const C1p = Math.hypot(a1p, b1), C2p = Math.hypot(a2p, b2);
-  const avgCp = (C1p + C2p) / 2;
-  const atan = (y, x) => {
-    let d = Math.atan2(y, x) * 180 / Math.PI;
-    if (d < 0) d += 360;
-    return d;
-  };
-  const h1p = a1p === 0 && b1 === 0 ? 0 : atan(b1, a1p);
-  const h2p = a2p === 0 && b2 === 0 ? 0 : atan(b2, a2p);
-  let dhp;
-  if (C1p * C2p === 0) dhp = 0;
-  else {
-    dhp = h2p - h1p;
-    if (dhp > 180) dhp -= 360;
-    else if (dhp < -180) dhp += 360;
-  }
-  const dLp = L2 - L1, dCp = C2p - C1p;
-  const dHp = 2 * Math.sqrt(C1p * C2p) * Math.sin(dhp * Math.PI / 180 / 2);
-  let avghp;
-  if (C1p * C2p === 0) avghp = h1p + h2p;
-  else if (Math.abs(h1p - h2p) > 180) avghp = (h1p + h2p + 360) / 2;
-  else avghp = (h1p + h2p) / 2;
-  const T = 1 - 0.17 * Math.cos((avghp - 30) * Math.PI / 180) + 0.24 * Math.cos(2 * avghp * Math.PI / 180) + 0.32 * Math.cos((3 * avghp + 6) * Math.PI / 180) - 0.2 * Math.cos((4 * avghp - 63) * Math.PI / 180);
-  const dtheta = 30 * Math.exp(-Math.pow((avghp - 275) / 25, 2));
-  const Rc = 2 * Math.sqrt(Math.pow(avgCp, 7) / (Math.pow(avgCp, 7) + Math.pow(25, 7)));
-  const Sl = 1 + 0.015 * Math.pow(avgLp - 50, 2) / Math.sqrt(20 + Math.pow(avgLp - 50, 2));
-  const Sc = 1 + 0.045 * avgCp;
-  const Sh = 1 + 0.015 * avgCp * T;
-  const Rt = -Math.sin(2 * dtheta * Math.PI / 180) * Rc;
-  return Math.sqrt(Math.pow(dLp / Sl, 2) + Math.pow(dCp / Sc, 2) + Math.pow(dHp / Sh, 2) + Rt * (dCp / Sc) * (dHp / Sh));
-}
-
 // ../../supabase/functions/chart/palette-merge.ts
 var PALETTE_MERGE_DE_CEILING = 11;
 var PALETTE_MERGE_MINORITY_FRACTION_CEILING = 0.045;
-function hexToRgb(h2) {
+function hexToRgb2(h2) {
   const s = h2.replace("#", "");
   return [parseInt(s.slice(0, 2), 16), parseInt(s.slice(2, 4), 16), parseInt(s.slice(4, 6), 16)];
 }
-function srgbToLinear(c) {
+function srgbToLinear2(c) {
   c /= 255;
   return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
 }
-function rgbToLab(r, g, b) {
-  const rl = srgbToLinear(r), gl = srgbToLinear(g), bl = srgbToLinear(b);
+function rgbToLab2(r, g, b) {
+  const rl = srgbToLinear2(r), gl = srgbToLinear2(g), bl = srgbToLinear2(b);
   const x = (rl * 0.4124 + gl * 0.3576 + bl * 0.1805) / 0.95047;
   const y = (rl * 0.2126 + gl * 0.7152 + bl * 0.0722) / 1;
   const z = (rl * 0.0193 + gl * 0.1192 + bl * 0.9505) / 1.08883;
@@ -16705,8 +18519,8 @@ function mergeNearDuplicatePaletteEntries(remapped, outPalette, outUsage, symMap
   const n = outPalette.length;
   if (n < 2) return { merged: false, merges: [], oldToSurvivor: Array.from({ length: n }, (_, i) => i) };
   const labs = outPalette.map((p) => {
-    const [r, g, b] = hexToRgb(p.hex);
-    return rgbToLab(r, g, b);
+    const [r, g, b] = hexToRgb2(p.hex);
+    return rgbToLab2(r, g, b);
   });
   const usage = outPalette.map((_, i) => outUsage[String(i)] ?? 0);
   let contactHas = null;
@@ -16826,8 +18640,8 @@ function cullTinyEntries(remapped, outPalette, outUsage, symMap, sections2, oldT
   const identity = Array.from({ length: n }, (_, i) => i);
   if (n < 3) return { culled: false, culls: [], oldToSurvivor: identity };
   const labs = outPalette.map((p) => {
-    const [r, g, b] = hexToRgb(p.hex);
-    return rgbToLab(r, g, b);
+    const [r, g, b] = hexToRgb2(p.hex);
+    return rgbToLab2(r, g, b);
   });
   const usage = outPalette.map((_, i) => outUsage[String(i)] ?? 0);
   const doomed = identity.filter((i) => !protectedIndices.has(i) && usage[i] < floor).sort((a, b) => usage[a] - usage[b]);
@@ -17250,12 +19064,12 @@ function splitBackdrop(samples) {
   return { backdrop: { rgb: [mean(0), mean(1), mean(2)], population: backing.length, protected: true }, subject };
 }
 function swallowedShare(subject, backdrop, clusters) {
-  const dist3 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+  const dist4 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
   let lost = 0;
   for (const s of subject) {
-    let nearest = clusters[0].rgb;
-    for (const c of clusters) if (dist3(s, c.rgb) < dist3(s, nearest)) nearest = c.rgb;
-    if (dist3(nearest, backdrop) <= BACKDROP_TOLERANCE * 2 && dist3(s, backdrop) > BACKDROP_TOLERANCE * 3) lost++;
+    let nearest2 = clusters[0].rgb;
+    for (const c of clusters) if (dist4(s, c.rgb) < dist4(s, nearest2)) nearest2 = c.rgb;
+    if (dist4(nearest2, backdrop) <= BACKDROP_TOLERANCE * 2 && dist4(s, backdrop) > BACKDROP_TOLERANCE * 3) lost++;
   }
   return lost / subject.length;
 }
@@ -17396,7 +19210,7 @@ function estimateNaturalColourCount(sourceRgb, flatMask, total, distThreshold = 
     const off = i * 3;
     const r = sourceRgb[off], g = sourceRgb[off + 1], b = sourceRgb[off + 2];
     let matched = false;
-    let nearest = -1, nearestD = Infinity;
+    let nearest2 = -1, nearestD = Infinity;
     for (const c of clusters) {
       const d = Math.abs(c.rgb[0] - r) + Math.abs(c.rgb[1] - g) + Math.abs(c.rgb[2] - b);
       if (d <= distThreshold) {
@@ -17406,12 +19220,12 @@ function estimateNaturalColourCount(sourceRgb, flatMask, total, distThreshold = 
       }
       if (d < nearestD) {
         nearestD = d;
-        nearest = clusters.indexOf(c);
+        nearest2 = clusters.indexOf(c);
       }
     }
     if (!matched) {
       if (clusters.length < MAX_CLUSTERS) clusters.push({ rgb: [r, g, b], count: 1 });
-      else if (nearest >= 0) clusters[nearest].count++;
+      else if (nearest2 >= 0) clusters[nearest2].count++;
     }
   }
   const total_ = clusters.reduce((s, c) => s + c.count, 0);
@@ -17940,8 +19754,8 @@ function keepPaleSubject(src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy, bg
     const r = Math.max(2, Math.round(1.5 * Math.max(srcW / rw, srcH / rh)));
     const line = new Uint8Array(n);
     for (let i = 0; i < n; i++) line[i] = outside[i] ? 0 : 1;
-    const closed = erodeSquare(dilateSquare(line, srcW, srcH, r), srcW, srcH, r);
-    for (let i = 0; i < n; i++) if (closed[i] && !line[i]) outside[i] = 0;
+    const closed2 = erodeSquare(dilateSquare(line, srcW, srcH, r), srcW, srcH, r);
+    for (let i = 0; i < n; i++) if (closed2[i] && !line[i]) outside[i] = 0;
   }
   const reached = new Uint8Array(n);
   const stack = [];
@@ -18086,47 +19900,6 @@ function runPass(src, w2, h2, r, horizontal, keep) {
     }
   }
   return out;
-}
-
-// ../../supabase/functions/chart/background.ts
-var BACKGROUND_CODE = "BG";
-var BACKGROUND_SYMBOL = "B";
-var MIN_SHARE3 = 0.08;
-function findBackgroundCells(grid, W, H) {
-  const N = W * H;
-  const seen = new Uint8Array(N);
-  const byColour = /* @__PURE__ */ new Map();
-  const starts = [];
-  for (let x = 0; x < W; x++) starts.push(x, (H - 1) * W + x);
-  for (let y = 1; y < H - 1; y++) starts.push(y * W, y * W + W - 1);
-  for (const s of starts) {
-    if (seen[s]) continue;
-    const colour = grid[s];
-    const rec = byColour.get(colour) ?? { cells: [], sides: /* @__PURE__ */ new Set() };
-    byColour.set(colour, rec);
-    const stack = [s];
-    seen[s] = 1;
-    while (stack.length) {
-      const i = stack.pop();
-      rec.cells.push(i);
-      const x = i % W, y = i / W | 0;
-      if (y === 0) rec.sides.add("t");
-      if (y === H - 1) rec.sides.add("b");
-      if (x === 0) rec.sides.add("l");
-      if (x === W - 1) rec.sides.add("r");
-      const nb = [x > 0 ? i - 1 : -1, x < W - 1 ? i + 1 : -1, y > 0 ? i - W : -1, y < H - 1 ? i + W : -1];
-      for (const n of nb) if (n >= 0 && !seen[n] && grid[n] === colour) {
-        seen[n] = 1;
-        stack.push(n);
-      }
-    }
-  }
-  let best = null;
-  for (const [colour, rec] of byColour) {
-    if (rec.sides.size < 3 || rec.cells.length < N * MIN_SHARE3) continue;
-    if (!best || rec.cells.length > best.cells.length) best = { colour, cells: rec.cells };
-  }
-  return best;
 }
 
 // ../../supabase/functions/chart/palettes.ts
@@ -19920,372 +21693,6 @@ function detectLineSegments(srcPixelRgb, srcW, srcH, thinLineMap, gridW, gridH, 
   return segments;
 }
 
-// ../../supabase/functions/chart/colour-match.ts
-function hexToRgb2(hex) {
-  const h2 = hex.replace("#", "");
-  return [
-    parseInt(h2.slice(0, 2), 16),
-    parseInt(h2.slice(2, 4), 16),
-    parseInt(h2.slice(4, 6), 16)
-  ];
-}
-function srgbToLinearExact(c) {
-  const v = c / 255;
-  return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
-}
-var LINEAR = Array.from({ length: 256 }, (_, i) => srgbToLinearExact(i));
-function srgbToLinear2(c) {
-  return (c | 0) === c && c >= 0 && c <= 255 ? LINEAR[c] : srgbToLinearExact(c);
-}
-var LAB_CACHE = /* @__PURE__ */ new Map();
-function rgbToLab2(r, g, b) {
-  if ((r | 0) === r && (g | 0) === g && (b | 0) === b && r >= 0 && g >= 0 && b >= 0 && r <= 255 && g <= 255 && b <= 255) {
-    const key = r << 16 | g << 8 | b;
-    const hit = LAB_CACHE.get(key);
-    if (hit) return [hit[0], hit[1], hit[2]];
-    const lab17 = rgbToLabExact(r, g, b);
-    if (LAB_CACHE.size > 2e5) LAB_CACHE.clear();
-    LAB_CACHE.set(key, lab17);
-    return [lab17[0], lab17[1], lab17[2]];
-  }
-  return rgbToLabExact(r, g, b);
-}
-function rgbToLabExact(r, g, b) {
-  const rl = srgbToLinear2(r), gl = srgbToLinear2(g), bl = srgbToLinear2(b);
-  let x = rl * 0.4124564 + gl * 0.3575761 + bl * 0.1804375;
-  let y = rl * 0.2126729 + gl * 0.7151522 + bl * 0.072175;
-  let z = rl * 0.0193339 + gl * 0.119192 + bl * 0.9503041;
-  x /= 0.95047;
-  y /= 1;
-  z /= 1.08883;
-  const f = (t) => t > 8856e-6 ? Math.cbrt(t) : (903.3 * t + 16) / 116;
-  const fx = f(x), fy = f(y), fz = f(z);
-  return [116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)];
-}
-function labDistSq(a, b) {
-  const dl = a[0] - b[0], da = a[1] - b[1], db = a[2] - b[2];
-  return dl * dl + da * da + db * db;
-}
-var CEILING_FUSION_DE = 25;
-function weightedMergePair(a, b) {
-  const wa = Math.max(1, a.population);
-  const wb = Math.max(1, b.population);
-  const total = wa + wb;
-  const isProtected = a.protected || b.protected;
-  const dE7 = ciede2000(rgbToLab2(a.rgb[0], a.rgb[1], a.rgb[2]), rgbToLab2(b.rgb[0], b.rgb[1], b.rgb[2]));
-  if (dE7 > CEILING_FUSION_DE) {
-    const dominant = wa >= wb ? a : b;
-    return { rgb: [...dominant.rgb], population: a.population + b.population, protected: isProtected };
-  }
-  return {
-    rgb: [
-      Math.round((a.rgb[0] * wa + b.rgb[0] * wb) / total),
-      Math.round((a.rgb[1] * wa + b.rgb[1] * wb) / total),
-      Math.round((a.rgb[2] * wa + b.rgb[2] * wb) / total)
-    ],
-    population: a.population + b.population,
-    protected: isProtected
-  };
-}
-var MERGE_RATIO_GATE = 8;
-var MERGE_NEAR_IDENTICAL_FRACTION = 0.25;
-var SPATIAL_PROTECT_MIN_COMPONENT = 8;
-function mergeSimilarClusters(colours, threshold, rawSpatial) {
-  if (threshold <= 0 || colours.length < 2) return colours.map((c) => ({ rgb: [...c.rgb], population: c.population, protected: c.protected }));
-  const remaining = colours.map((c) => ({ rgb: [...c.rgb], population: c.population, protected: c.protected }));
-  let labs = remaining.map((c) => rgbToLab2(c.rgb[0], c.rgb[1], c.rgb[2]));
-  let lineage = colours.map((c, i) => [{ rgb: c.rgb, population: c.population, largestComponent: rawSpatial?.[i]?.largestComponent ?? 0 }]);
-  const blockedByRatio = [];
-  const blockedBySpatial = [];
-  while (remaining.length > 1) {
-    let bestI = -1, bestJ = -1, bestD = Infinity;
-    let blockedThisRound = null;
-    let blockedSpatialThisRound = null;
-    for (let i = 0; i < remaining.length; i++) {
-      for (let j = i + 1; j < remaining.length; j++) {
-        const d = labDistSq(labs[i], labs[j]);
-        if (d >= threshold) continue;
-        const popA = remaining[i].population, popB = remaining[j].population;
-        const ratio = Math.max(popA, popB) / Math.max(1, Math.min(popA, popB));
-        const nearIdentical = d <= threshold * MERGE_NEAR_IDENTICAL_FRACTION;
-        if (ratio > MERGE_RATIO_GATE && !nearIdentical) {
-          if (!blockedThisRound || ratio > blockedThisRound.ratio) {
-            blockedThisRound = { popA, popB, labDistSq: Math.round(d), ratio: Math.round(ratio * 10) / 10 };
-          }
-          continue;
-        }
-        const spatialA = Math.max(0, ...lineage[i].map((e) => e.largestComponent));
-        const spatialB = Math.max(0, ...lineage[j].map((e) => e.largestComponent));
-        if (!nearIdentical && spatialA >= SPATIAL_PROTECT_MIN_COMPONENT && spatialB >= SPATIAL_PROTECT_MIN_COMPONENT) {
-          if (!blockedSpatialThisRound || Math.min(spatialA, spatialB) > Math.min(blockedSpatialThisRound.spatialA, blockedSpatialThisRound.spatialB)) {
-            blockedSpatialThisRound = { popA, popB, labDistSq: Math.round(d), spatialA, spatialB };
-          }
-          continue;
-        }
-        if (d < bestD) {
-          bestD = d;
-          bestI = i;
-          bestJ = j;
-        }
-      }
-    }
-    if (bestI < 0) {
-      if (blockedThisRound) blockedByRatio.push(blockedThisRound);
-      if (blockedSpatialThisRound) blockedBySpatial.push(blockedSpatialThisRound);
-      break;
-    }
-    const merged = weightedMergePair(remaining[bestI], remaining[bestJ]);
-    const mergedLineage = lineage[bestJ].concat(lineage[bestI]);
-    remaining.splice(bestJ, 1);
-    remaining.splice(bestI, 1);
-    remaining.push(merged);
-    lineage.splice(bestJ, 1);
-    lineage.splice(bestI, 1);
-    lineage.push(mergedLineage);
-    labs = remaining.map((c) => rgbToLab2(c.rgb[0], c.rgb[1], c.rgb[2]));
-  }
-  if (blockedByRatio.length) {
-    console.log("mergeSimilarClusters blockedByRatio", blockedByRatio);
-  }
-  if (blockedBySpatial.length) {
-    console.log("mergeSimilarClusters blockedBySpatial", blockedBySpatial);
-  }
-  console.log("mergeSimilarClusters lineage", remaining.map((c, i) => ({
-    finalRgb: c.rgb,
-    finalPopulation: c.population,
-    contributingRawClusters: lineage[i]
-  })));
-  return remaining;
-}
-function enforceColourCeiling(colours, ceiling) {
-  if (colours.length <= ceiling) return colours.map((c) => ({ rgb: [...c.rgb], population: c.population, protected: c.protected }));
-  const remaining = colours.map((c) => ({ rgb: [...c.rgb], population: c.population, protected: c.protected }));
-  let labs = remaining.map((c) => rgbToLab2(c.rgb[0], c.rgb[1], c.rgb[2]));
-  while (remaining.length > ceiling) {
-    const protectedCount = remaining.filter((c) => c.protected).length;
-    const mustTouchProtected = remaining.length - protectedCount <= ceiling;
-    let bestI = -1, bestJ = -1, bestScore = Infinity;
-    for (let i = 0; i < remaining.length; i++) {
-      for (let j = i + 1; j < remaining.length; j++) {
-        if (!mustTouchProtected && (remaining[i].protected || remaining[j].protected)) continue;
-        const d = labDistSq(labs[i], labs[j]);
-        const popA = remaining[i].population, popB = remaining[j].population;
-        const ratio = Math.max(popA, popB) / Math.max(1, Math.min(popA, popB));
-        const score = d * (1 + Math.log2(Math.min(ratio, 64)));
-        if (score < bestScore) {
-          bestScore = score;
-          bestI = i;
-          bestJ = j;
-        }
-      }
-    }
-    if (bestI < 0) break;
-    const merged = weightedMergePair(remaining[bestI], remaining[bestJ]);
-    remaining.splice(bestJ, 1);
-    remaining.splice(bestI, 1);
-    remaining.push(merged);
-    labs.splice(bestJ, 1);
-    labs.splice(bestI, 1);
-    labs.push(rgbToLab2(merged.rgb[0], merged.rgb[1], merged.rgb[2]));
-  }
-  console.log("enforceColourCeiling:", JSON.stringify({
-    ceiling,
-    kept: remaining.length,
-    protectedSurvived: remaining.filter((c) => c.protected).length
-  }));
-  return remaining;
-}
-var labCache = /* @__PURE__ */ new WeakMap();
-function getLabs(colours) {
-  let lab17 = labCache.get(colours);
-  if (!lab17) {
-    lab17 = colours.map((c) => rgbToLab2(c[0], c[1], c[2]));
-    labCache.set(colours, lab17);
-  }
-  return lab17;
-}
-function nearestRgbIndex(rgb4, colours) {
-  const labs = getLabs(colours);
-  const target = rgbToLab2(rgb4[0], rgb4[1], rgb4[2]);
-  let best = 0, bestD = Infinity;
-  for (let i = 0; i < labs.length; i++) {
-    const d = labDistSq(target, labs[i]);
-    if (d < bestD) {
-      bestD = d;
-      best = i;
-    }
-  }
-  return best;
-}
-var THREAD_HUE_WEIGHT = 2.8;
-var THREAD_CHROMA_WEIGHT = 0.7;
-var THREAD_HUE_RAMP_START = 2;
-var THREAD_HUE_RAMP_END = 8;
-function weightedThreadDistance(src, thread) {
-  const dL = src[0] - thread[0];
-  const srcC = Math.sqrt(src[1] * src[1] + src[2] * src[2]);
-  const thrC = Math.sqrt(thread[1] * thread[1] + thread[2] * thread[2]);
-  const dC = srcC - thrC;
-  const srcH = Math.atan2(src[2], src[1]);
-  const thrH = Math.atan2(thread[2], thread[1]);
-  let dh = srcH - thrH;
-  while (dh > Math.PI) dh -= 2 * Math.PI;
-  while (dh < -Math.PI) dh += 2 * Math.PI;
-  const dH = 2 * Math.sqrt(Math.max(srcC * thrC, 0)) * Math.sin(dh / 2);
-  const ramp = Math.min(1, Math.max(0, (srcC - THREAD_HUE_RAMP_START) / (THREAD_HUE_RAMP_END - THREAD_HUE_RAMP_START)));
-  const hueW = 1 + (THREAD_HUE_WEIGHT - 1) * ramp;
-  return dL * dL + Math.pow(THREAD_CHROMA_WEIGHT * dC, 2) + Math.pow(hueW * dH, 2);
-}
-var familyCache = null;
-function buildFamilies(palette, palRgb) {
-  if (familyCache && familyCache.key === palette.length) return familyCache.fams;
-  const byName = /* @__PURE__ */ new Map();
-  for (let i = 0; i < palette.length; i++) {
-    const f = palette[i].f ?? "Other";
-    const list = byName.get(f);
-    if (list) list.push(i);
-    else byName.set(f, [i]);
-  }
-  const fams = [];
-  for (const [name, idx] of byName) {
-    let x = 0, y = 0, cSum = 0, n = 0;
-    for (const i of idx) {
-      const l = rgbToLab2(palRgb[i][0], palRgb[i][1], palRgb[i][2]);
-      const c = Math.sqrt(l[1] * l[1] + l[2] * l[2]);
-      cSum += c;
-      if (c > 3) {
-        const h2 = Math.atan2(l[2], l[1]);
-        x += Math.cos(h2);
-        y += Math.sin(h2);
-        n++;
-      }
-    }
-    fams.push({
-      name,
-      idx,
-      meanHue: n > 0 ? (Math.atan2(y, x) * 180 / Math.PI + 360) % 360 : null,
-      meanChroma: cSum / idx.length
-    });
-  }
-  familyCache = { key: palette.length, fams };
-  return fams;
-}
-function pickThreadInFamily(rgb4, palette, palRgb, used) {
-  const fams = buildFamilies(palette, palRgb);
-  const sl = rgbToLab2(rgb4[0], rgb4[1], rgb4[2]);
-  const sc = Math.sqrt(sl[1] * sl[1] + sl[2] * sl[2]);
-  const sh = (Math.atan2(sl[2], sl[1]) * 180 / Math.PI + 360) % 360;
-  let best = null, bestScore = Infinity;
-  for (const f of fams) {
-    let score;
-    if (sc < 3.5) {
-      if (f.meanChroma > 8) continue;
-      score = Math.abs(f.meanChroma - sc) * 2;
-    } else {
-      if (f.meanHue === null) continue;
-      const dh = Math.abs(((sh - f.meanHue + 180) % 360 + 360) % 360 - 180);
-      score = dh + Math.abs(f.meanChroma - sc) * 0.35;
-    }
-    let lo = Infinity, hi = -Infinity;
-    for (const i of f.idx) {
-      const L = rgbToLab2(palRgb[i][0], palRgb[i][1], palRgb[i][2])[0];
-      if (L < lo) lo = L;
-      if (L > hi) hi = L;
-    }
-    const lightnessGap = Math.max(lo - 14 - sl[0], sl[0] - (hi + 14), 0);
-    if (lightnessGap > 0) score += 25 + 2 * lightnessGap;
-    if (score < bestScore) {
-      bestScore = score;
-      best = f;
-    }
-  }
-  if (!best) return nearestPaletteIndex(rgb4, palRgb);
-  const shadeCost = (i) => {
-    const l = rgbToLab2(palRgb[i][0], palRgb[i][1], palRgb[i][2]);
-    const c = Math.sqrt(l[1] * l[1] + l[2] * l[2]);
-    return (l[0] - sl[0]) * (l[0] - sl[0]) + 0.25 * (c - sc) * (c - sc);
-  };
-  const unused = best.idx.filter((i) => !used.has(i));
-  const pool = unused.length ? unused : best.idx;
-  let pick = pool[0];
-  let pickCost = Infinity;
-  for (const i of pool) {
-    const c = shadeCost(i);
-    if (c < pickCost) {
-      pickCost = c;
-      pick = i;
-    }
-  }
-  for (const i of best.idx) {
-    if (Math.sqrt(shadeCost(i)) + UNUSED_SHADE_MARGIN < Math.sqrt(pickCost)) {
-      pickCost = shadeCost(i);
-      pick = i;
-    }
-  }
-  return keepNeutral(sl, keepHue(sl, pick, palRgb), palRgb);
-}
-function keepNeutral(sl, pick, palRgb) {
-  const labs = getLabs(palRgb);
-  if (Math.hypot(sl[1], sl[2]) >= NEUTRAL_SOURCE_CHROMA) return pick;
-  if (Math.hypot(labs[pick][1], labs[pick][2]) < NEUTRAL_THREAD_CHROMA) return pick;
-  let best = pick;
-  let bestD = ciede2000(sl, labs[pick]) + NEUTRAL_PREFERENCE_DE;
-  for (let i = 0; i < labs.length; i++) {
-    if (Math.hypot(labs[i][1], labs[i][2]) >= NEUTRAL_THREAD_CHROMA) continue;
-    const d = ciede2000(sl, labs[i]);
-    if (d < bestD) {
-      bestD = d;
-      best = i;
-    }
-  }
-  return best;
-}
-var NEUTRAL_SOURCE_CHROMA = 10;
-var NEUTRAL_THREAD_CHROMA = 8;
-var KEEP_HUE_DEGREES = 25;
-var KEEP_HUE_MIN_GAIN = 3;
-var SEGMENT_HUE_DEGREES = 12;
-var NEUTRAL_MAX_LIGHTNESS_GAP = 15;
-var NEUTRAL_PREFERENCE_DE = 4;
-var UNUSED_SHADE_MARGIN = 10;
-function isNeutralHex(hex) {
-  const n = parseInt(hex.slice(1), 16);
-  const l = rgbToLab2(n >> 16, n >> 8 & 255, n & 255);
-  return Math.hypot(l[1], l[2]) < NEUTRAL_THREAD_CHROMA;
-}
-function keepHue(sl, pick, palRgb) {
-  if (Math.hypot(sl[1], sl[2]) < NEUTRAL_SOURCE_CHROMA) return pick;
-  const labs = getLabs(palRgb);
-  const sh = Math.atan2(sl[2], sl[1]);
-  let best = pick;
-  let bestD = ciede2000(sl, labs[pick]) - KEEP_HUE_MIN_GAIN;
-  for (let i = 0; i < labs.length; i++) {
-    if (Math.hypot(labs[i][1], labs[i][2]) < NEUTRAL_THREAD_CHROMA) continue;
-    const dh = Math.abs(Math.atan2(Math.sin(Math.atan2(labs[i][2], labs[i][1]) - sh), Math.cos(Math.atan2(labs[i][2], labs[i][1]) - sh)));
-    if (dh * 180 / Math.PI > KEEP_HUE_DEGREES) continue;
-    const d = ciede2000(sl, labs[i]);
-    if (d < bestD) {
-      bestD = d;
-      best = i;
-    }
-  }
-  return best;
-}
-function nearestPaletteIndex(rgb4, palRgb, exclude) {
-  const labs = getLabs(palRgb);
-  const target = rgbToLab2(rgb4[0], rgb4[1], rgb4[2]);
-  let best = -1, bestD = Infinity;
-  for (let i = 0; i < labs.length; i++) {
-    if (exclude?.has(i)) continue;
-    const d = weightedThreadDistance(target, labs[i]);
-    if (d < bestD) {
-      bestD = d;
-      best = i;
-    }
-  }
-  return best >= 0 ? best : nearestRgbIndex(rgb4, palRgb);
-}
-
 // ../../supabase/functions/chart/shape-outline.ts
 var STOCKING_POINTS = [
   [0.1497, 52e-4],
@@ -20618,8 +22025,8 @@ function stampsAroundShape(grid, inset, pitch) {
   const path = buildPerimeterPath(inner);
   if (path.length === 0) return { points: [], tooShort: true, axisAligned: false };
   const axisAligned = canUseDirectionalRepeat(path);
-  const dist3 = distributeRepeats(path, Math.max(1, Math.round(pitch)));
-  return { points: dist3.placements.map((p) => p.at), tooShort: dist3.tooShort, axisAligned };
+  const dist4 = distributeRepeats(path, Math.max(1, Math.round(pitch)));
+  return { points: dist4.placements.map((p) => p.at), tooShort: dist4.tooShort, axisAligned };
 }
 function depthsForMask(mask, gridW, gridH) {
   const grid = maskToShapeGrid(mask, gridW, gridH);
@@ -20640,7 +22047,7 @@ function stampBorderOnGrid(remapped, gridW, gridH, border, palette, palRgb, outP
   const { grid: shapeGrid, depths, unrestricted } = depthsForMask(mask, gridW, gridH);
   const shaped = !unrestricted;
   function ensureColor(hex) {
-    const rgb4 = hexToRgb2(hex.startsWith("#") ? hex : `#${hex}`);
+    const rgb4 = hexToRgb(hex.startsWith("#") ? hex : `#${hex}`);
     const palIdx = nearestPaletteIndex(rgb4, palRgb);
     const existing = oldToNew.get(palIdx);
     if (existing !== void 0) return existing;
@@ -21080,7 +22487,7 @@ var BACKGROUND_MINORITY_MIN_DIST_SQ = 150;
 var WHITE_MINORITY_MIN_COUNT = 2;
 var GENERAL_MINORITY_MIN_COUNT = 2;
 var GENERAL_MINORITY_MIN_DIST_SQ = 900;
-var WHITE_LAB = rgbToLab2(255, 255, 255);
+var WHITE_LAB = rgbToLab(255, 255, 255);
 function smoothRgb(sourceRgb, width, height, radius, whiteFloor) {
   if (radius <= 0) return sourceRgb;
   const out = new Uint8Array(sourceRgb.length);
@@ -21177,7 +22584,7 @@ function areaAverageResize(src, rw, rh) {
           pxG[i] = pg;
           pxB[i] = pb;
           pxA[i] = pa;
-          const lab17 = rgbToLab2(pr, pg, pb);
+          const lab17 = rgbToLab(pr, pg, pb);
           pxL[i] = lab17[0];
           pxLa[i] = lab17[1];
           pxLb[i] = lab17[2];
@@ -21192,7 +22599,7 @@ function areaAverageResize(src, rw, rh) {
       const meanG = gSum / n;
       const meanB = bSum / n;
       const meanA = aSum / n;
-      const meanLab = rgbToLab2(meanR, meanG, meanB);
+      const meanLab = rgbToLab(meanR, meanG, meanB);
       let aL = meanLab[0], aA = meanLab[1], aB = meanLab[2];
       let bIdx = 0;
       let bestD = -1;
@@ -21266,9 +22673,9 @@ function areaAverageResize(src, rw, rh) {
       const minorR = minN > 0 ? (majorityIsA ? cBr : cAr) / minN : meanR;
       const minorG = minN > 0 ? (majorityIsA ? cBg : cAg) / minN : meanG;
       const minorB = minN > 0 ? (majorityIsA ? cBb : cAb) / minN : meanB;
-      const minorityDistFromWhiteSq = labDistSq(rgbToLab2(minorR, minorG, minorB), WHITE_LAB);
+      const minorityDistFromWhiteSq = labDistSq(rgbToLab(minorR, minorG, minorB), WHITE_LAB);
       const minorityIsWhite = isPlainWhite(minorR, minorG, minorB, 235);
-      const colourDistSq = labDistSq(rgbToLab2(minorR, minorG, minorB), rgbToLab2(majorR, majorG, majorB));
+      const colourDistSq = labDistSq(rgbToLab(minorR, minorG, minorB), rgbToLab(majorR, majorG, majorB));
       const isDistinctColour = colourDistSq >= GENERAL_MINORITY_MIN_DIST_SQ;
       const majorityIsLight = majorR + majorG + majorB > 450;
       const lightOnLight = minorityIsWhite && majorityIsLight;
@@ -21546,8 +22953,8 @@ function findOutlineProtectedIndices(outPalette, outUsage, totalPixels) {
   const protectedIds = /* @__PURE__ */ new Set();
   if (outPalette.length < 2) return protectedIds;
   const lightness = outPalette.map((p) => {
-    const rgb4 = hexToRgb2(p.hex);
-    return rgbToLab2(rgb4[0], rgb4[1], rgb4[2])[0];
+    const rgb4 = hexToRgb(p.hex);
+    return rgbToLab(rgb4[0], rgb4[1], rgb4[2])[0];
   });
   let weightedSum = 0, weightTotal = 0;
   outPalette.forEach((_, i) => {
@@ -21596,6 +23003,7 @@ var corsHeaders = {
   "Access-Control-Allow-Methods": "POST, OPTIONS"
 };
 var MAX_LETTERING_PIXELS = 4e6;
+var REDRAW_MIN_PX = 7;
 var SYMBOLS = (
   // No "B": it marks the background alone (background.ts).
   "ACDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789\u2605\u2606\u25CF\u25CB\u25C6\u25C7\u25A0\u25A1\u25B2\u25B3\u25BC\u25BD\u2660\u2665\u2666\u2663\u271A\u2726\u272A\u2731\u2733\u273A\u273F\u2740\u2742\u2744\u2749\u274B\u2600\u2602\u2618\u2691\u2699\u269B\u269C\u26AA\u26AB".split("")
@@ -21634,7 +23042,9 @@ Deno.serve(async (req) => {
       // The drawing style the picture was made in. "heritage" (a painted,
       // shaded picture) keeps all its shades and has its lone stitches tidied
       // (lone-stitches.ts).
-      artStyle = null
+      artStyle = null,
+      // Set by the app for a Graphic picture it generated (redraw.ts).
+      redraw = false
     } = body ?? {};
     let geometricAdvice;
     const requestedColours = Number(body?.maxColours);
@@ -21716,10 +23126,20 @@ Deno.serve(async (req) => {
       "planet-earth-silk": PLANET_EARTH_SILK_PALETTE
     };
     const palette = PALETTES[brand] ?? APPLETONS_PALETTE;
-    const palRgb = palette.map((p) => hexToRgb2(p.hex));
+    const palRgb = palette.map((p) => hexToRgb(p.hex));
     const gridW = Math.max(1, Math.round(finishedWidthInches * mesh));
     const gridH = Math.max(1, Math.round(finishedHeightInches * mesh));
     const img = await decodeImage(imageUrl);
+    if (redraw === true && mode === "motif" && inputType !== "photo" && !geometric && artStyle !== "heritage" && shape !== "brick" && img.width / gridW >= REDRAW_MIN_PX && Math.abs(img.width / img.height / (gridW / gridH) - 1) < 0.03) {
+      const n = img.width * img.height, bm = img.bitmap, rgb4 = new Uint8Array(n * 3);
+      for (let i = 0; i < n; i++) {
+        const a = bm[i * 4 + 3] / 255;
+        for (let c = 0; c < 3; c++) rgb4[i * 3 + c] = Math.round(bm[i * 4 + c] * a + 255 * (1 - a));
+      }
+      const { chart, report } = redrawChart(rgb4, img.width, img.height, gridW, gridH, palette, SYMBOLS, userSetMaxColours ? maxColours : void 0);
+      console.log("redraw:", JSON.stringify(report));
+      if (chart) return new Response(JSON.stringify(chart), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
+    }
     const eyePointsPromise = (async () => {
       try {
         if (eyesPaused()) return [];
@@ -21928,13 +23348,13 @@ Deno.serve(async (req) => {
     const salientIslands = findSalientColourIslands(paletteSourceRgb, srcW, srcH, gridW, gridH);
     const clusterColoursRaw = [...clusterColoursRaw0];
     for (const isl of salientIslands) {
-      const il = rgbToLab2(isl.rgb[0], isl.rgb[1], isl.rgb[2]);
-      let nearest = Infinity;
+      const il = rgbToLab(isl.rgb[0], isl.rgb[1], isl.rgb[2]);
+      let nearest2 = Infinity;
       for (const c of clusterColoursRaw) {
-        const d = ciede2000(il, rgbToLab2(c.rgb[0], c.rgb[1], c.rgb[2]));
-        if (d < nearest) nearest = d;
+        const d = ciede2000(il, rgbToLab(c.rgb[0], c.rgb[1], c.rgb[2]));
+        if (d < nearest2) nearest2 = d;
       }
-      if (nearest >= 12) clusterColoursRaw.push({ rgb: isl.rgb, population: isl.stitches });
+      if (nearest2 >= 12) clusterColoursRaw.push({ rgb: isl.rgb, population: isl.stitches });
     }
     if (salientIslands.length) {
       console.log("salient colour islands:", JSON.stringify(
@@ -21950,7 +23370,7 @@ Deno.serve(async (req) => {
     const SEGMENT_COLOUR_CLUSTER_MAX_DHUE = 30;
     const segColourClusters = [];
     for (const seg of lineSegments) {
-      const segLab = rgbToLab2(seg.colour[0], seg.colour[1], seg.colour[2]);
+      const segLab = rgbToLab(seg.colour[0], seg.colour[1], seg.colour[2]);
       let matched = null;
       let bestD = Infinity;
       for (const cluster of segColourClusters) {
@@ -21976,7 +23396,7 @@ Deno.serve(async (req) => {
           Math.round((matched.rgb[1] * matched.count + seg.colour[1]) / n),
           Math.round((matched.rgb[2] * matched.count + seg.colour[2]) / n)
         ];
-        matched.lab = rgbToLab2(matched.rgb[0], matched.rgb[1], matched.rgb[2]);
+        matched.lab = rgbToLab(matched.rgb[0], matched.rgb[1], matched.rgb[2]);
         matched.count = n;
         seg.clusterRef = matched;
       } else {
@@ -22011,19 +23431,19 @@ Deno.serve(async (req) => {
       const isNearWhiteCluster = cluster.rgb[0] + cluster.rgb[1] + cluster.rgb[2] > 680;
       let isDistinctAccent = false;
       if (!isNearWhiteCluster && cluster.population >= ACCENT_FLOOR && cluster.population < MIN_CLUSTER_POP) {
-        const cLab = rgbToLab2(cluster.rgb[0], cluster.rgb[1], cluster.rgb[2]);
-        let nearest = Infinity;
+        const cLab = rgbToLab(cluster.rgb[0], cluster.rgb[1], cluster.rgb[2]);
+        let nearest2 = Infinity;
         for (const t of allowed) {
           const [tr, tg, tb] = palRgb[t];
-          const d = ciede2000(cLab, rgbToLab2(tr, tg, tb));
-          if (d < nearest) nearest = d;
+          const d = ciede2000(cLab, rgbToLab(tr, tg, tb));
+          if (d < nearest2) nearest2 = d;
         }
-        isDistinctAccent = nearest >= ACCENT_MIN_DE;
+        isDistinctAccent = nearest2 >= ACCENT_MIN_DE;
         if (isDistinctAccent) {
           console.log("accent survival:", JSON.stringify({
             rgb: cluster.rgb,
             population: cluster.population,
-            nearestAllowedDE: Math.round(nearest * 100) / 100
+            nearestAllowedDE: Math.round(nearest2 * 100) / 100
           }));
         }
       }
@@ -22098,7 +23518,7 @@ Deno.serve(async (req) => {
     };
     const neutralClusters = [];
     clusterDesignatedThreads.forEach((t, i) => {
-      const l = rgbToLab2(palRgb[t][0], palRgb[t][1], palRgb[t][2]);
+      const l = rgbToLab(palRgb[t][0], palRgb[t][1], palRgb[t][2]);
       if (Math.hypot(l[1], l[2]) < NEUTRAL_THREAD_CHROMA) neutralClusters.push(i);
     });
     const neutralCentroids = neutralClusters.map((i) => clusterCentroidsRgb[i]);
@@ -22107,12 +23527,12 @@ Deno.serve(async (req) => {
       const key = r << 16 | g << 8 | b;
       const hit = voteCache.get(key);
       if (hit !== void 0) return hit;
-      const l = rgbToLab2(r, g, b);
+      const l = rgbToLab(r, g, b);
       let ci = nearestRgbIndex([r, g, b], clusterCentroidsRgb);
       if (neutralClusters.length && Math.hypot(l[1], l[2]) < NEUTRAL_SOURCE_CHROMA) {
         const neutral = neutralClusters[nearestRgbIndex([r, g, b], neutralCentroids)];
         const [tr, tg, tb] = palRgb[clusterDesignatedThreads[neutral]];
-        if (Math.abs(rgbToLab2(tr, tg, tb)[0] - l[0]) <= NEUTRAL_MAX_LIGHTNESS_GAP) ci = neutral;
+        if (Math.abs(rgbToLab(tr, tg, tb)[0] - l[0]) <= NEUTRAL_MAX_LIGHTNESS_GAP) ci = neutral;
       }
       voteCache.set(key, ci);
       return ci;
@@ -22184,10 +23604,10 @@ Deno.serve(async (req) => {
             let nwThread = bgThreadIdx;
             {
               let _bestD = Infinity;
-              const _target = rgbToLab2(235, 237, 235);
+              const _target = rgbToLab(235, 237, 235);
               for (let _i = 0; _i < allowedIndexes.length; _i++) {
                 if (allowedIndexes[_i] === bgThreadIdx) continue;
-                const _d = labDistSq(rgbToLab2(allowedRgb[_i][0], allowedRgb[_i][1], allowedRgb[_i][2]), _target);
+                const _d = labDistSq(rgbToLab(allowedRgb[_i][0], allowedRgb[_i][1], allowedRgb[_i][2]), _target);
                 if (_d < _bestD) {
                   _bestD = _d;
                   nwThread = allowedIndexes[_i];
@@ -22195,7 +23615,7 @@ Deno.serve(async (req) => {
               }
             }
             const [nw_r, nw_g, nw_b] = palRgb[nwThread];
-            if (rgbToLab2(nw_r, nw_g, nw_b)[0] >= 85) bestThread = nwThread;
+            if (rgbToLab(nw_r, nw_g, nw_b)[0] >= 85) bestThread = nwThread;
           }
         }
         cellWhitePct[outputIdx] = totalPixels > 0 ? Math.max(interiorWhite, offWhite) / totalPixels : 0;
@@ -22291,7 +23711,7 @@ Deno.serve(async (req) => {
         const nonWhite = /* @__PURE__ */ new Set();
         let bgIdx = -1, bgBright = -1;
         for (let i = 0; i < outPalette.length; i++) {
-          const [r, g, b] = hexToRgb2(outPalette[i].hex);
+          const [r, g, b] = hexToRgb(outPalette[i].hex);
           if (!isPlainWhite(r, g, b, 230)) {
             nonWhite.add(i);
             continue;
@@ -22322,7 +23742,7 @@ Deno.serve(async (req) => {
       }
       const bgProtected = /* @__PURE__ */ new Set();
       for (let i = 0; i < outPalette.length; i++) {
-        const [r, g, b] = hexToRgb2(outPalette[i].hex);
+        const [r, g, b] = hexToRgb(outPalette[i].hex);
         if (isPlainWhite(r, g, b, 230) || protectedThreadHexes.has(outPalette[i].hex)) bgProtected.add(i);
       }
       const mergeReport = mergeNearDuplicatePaletteEntries(
@@ -22338,7 +23758,7 @@ Deno.serve(async (req) => {
       if (inputType !== "photo") {
         const bgProtected2 = /* @__PURE__ */ new Set();
         for (let i = 0; i < outPalette.length; i++) {
-          const [r, g, b] = hexToRgb2(outPalette[i].hex);
+          const [r, g, b] = hexToRgb(outPalette[i].hex);
           if (isPlainWhite(r, g, b, 230) || protectedThreadHexes.has(outPalette[i].hex)) bgProtected2.add(i);
         }
         const splitMerge = mergeNearDuplicatePaletteEntries(
@@ -22386,7 +23806,7 @@ Deno.serve(async (req) => {
         const REMNANT_FLOOR = Math.max(10, Math.round(totalStitches * 8e-4));
         const bgProtected3 = /* @__PURE__ */ new Set();
         for (let i = 0; i < outPalette.length; i++) {
-          const [r, g, b] = hexToRgb2(outPalette[i].hex);
+          const [r, g, b] = hexToRgb(outPalette[i].hex);
           if (isPlainWhite(r, g, b, 230) || protectedThreadHexes.has(outPalette[i].hex)) bgProtected3.add(i);
         }
         const cullReport = cullTinyEntries(
@@ -22419,10 +23839,10 @@ Deno.serve(async (req) => {
       const bgNewIdx = oldToNew.get(bgThreadIdx) ?? 0;
       let nwCandIdx = -1;
       let nwCandBestD = Infinity;
-      const nwCandTarget = rgbToLab2(235, 237, 235);
+      const nwCandTarget = rgbToLab(235, 237, 235);
       for (let _i = 0; _i < allowedIndexes.length; _i++) {
         if (allowedIndexes[_i] === bgThreadIdx) continue;
-        const d = labDistSq(rgbToLab2(allowedRgb[_i][0], allowedRgb[_i][1], allowedRgb[_i][2]), nwCandTarget);
+        const d = labDistSq(rgbToLab(allowedRgb[_i][0], allowedRgb[_i][1], allowedRgb[_i][2]), nwCandTarget);
         if (d < nwCandBestD) {
           nwCandBestD = d;
           nwCandIdx = _i;
@@ -22448,8 +23868,8 @@ Deno.serve(async (req) => {
         sec.paletteIndexes.push(nwCandThread);
       }
       const nwEntry = outPalette[nwCandThread];
-      const [nwc_r, nwc_g, nwc_b] = hexToRgb2(nwEntry.hex);
-      const nwcLab = rgbToLab2(nwc_r, nwc_g, nwc_b);
+      const [nwc_r, nwc_g, nwc_b] = hexToRgb(nwEntry.hex);
+      const nwcLab = rgbToLab(nwc_r, nwc_g, nwc_b);
       console.log("pith nwCandThread resolved:", { id: nwEntry.id, hex: nwEntry.hex, labL: Math.round(nwcLab[0]), nwCandThreadOld, allowedIndexesConsidered: allowedIndexes.filter((i) => i !== bgThreadIdx).map((i) => palette[i].id) });
       if (nwcLab[0] >= 85) {
         let initialPithCount = 0;
@@ -22458,7 +23878,7 @@ Deno.serve(async (req) => {
             if (gx < ox || gx >= ox + rw || gy < oy || gy >= oy + rh) continue;
             const outputIdx = gy * gridW + gx;
             const ctNew = remapped[outputIdx];
-            const [ct_r, ct_g, ct_b] = hexToRgb2(outPalette[ctNew].hex);
+            const [ct_r, ct_g, ct_b] = hexToRgb(outPalette[ctNew].hex);
             if (isPlainWhite(ct_r, ct_g, ct_b, 220)) continue;
             if (ct_r + ct_g + ct_b < 350) continue;
             if (cellWhitePct[outputIdx] < 0.12) continue;
@@ -22468,7 +23888,7 @@ Deno.serve(async (req) => {
                 if (dx === 0 && dy === 0) continue;
                 const nr = gy + dy, nc = gx + dx;
                 if (nr < 0 || nr >= gridH || nc < 0 || nc >= gridW) continue;
-                const [nr2, ng2, nb2] = hexToRgb2(outPalette[remapped[nr * gridW + nc]].hex);
+                const [nr2, ng2, nb2] = hexToRgb(outPalette[remapped[nr * gridW + nc]].hex);
                 if (nr2 + ng2 + nb2 < 350) darkN++;
               }
             }
@@ -22489,7 +23909,7 @@ Deno.serve(async (req) => {
               const outputIdx = gy * gridW + gx;
               if (remapped[outputIdx] === nwCandThread) continue;
               const ctNew = remapped[outputIdx];
-              const [ct_r, ct_g, ct_b] = hexToRgb2(outPalette[ctNew].hex);
+              const [ct_r, ct_g, ct_b] = hexToRgb(outPalette[ctNew].hex);
               if (isPlainWhite(ct_r, ct_g, ct_b, 220)) continue;
               if (ct_r + ct_g + ct_b < 350) continue;
               if (cellWhitePct[outputIdx] < 0.08) continue;
@@ -22520,7 +23940,7 @@ Deno.serve(async (req) => {
     {
       const bgThreadIdxSet = /* @__PURE__ */ new Set();
       for (let i = 0; i < outPalette.length; i++) {
-        const [r, g, b] = hexToRgb2(outPalette[i].hex);
+        const [r, g, b] = hexToRgb(outPalette[i].hex);
         if (isPlainWhite(r, g, b, 230)) bgThreadIdxSet.add(i);
       }
       const SEGMENT_ADMIT_DE = 12;
@@ -22668,8 +24088,8 @@ Deno.serve(async (req) => {
             if (to < 0) continue;
             {
               const L = (i) => {
-                const [r, g, b] = hexToRgb2(outPalette[i].hex);
-                return rgbToLab2(r, g, b);
+                const [r, g, b] = hexToRgb(outPalette[i].hex);
+                return rgbToLab(r, g, b);
               };
               const sp = L(colour), ln = L(thread), gd = L(to);
               const d = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
@@ -22689,7 +24109,7 @@ Deno.serve(async (req) => {
         const clusterColour = seg.clusterRef?.rgb ?? seg.colour;
         const clusterPixSum = clusterColour[0] + clusterColour[1] + clusterColour[2];
         const isDarkSegment = clusterPixSum <= 600;
-        const strokeLab = rgbToLab2(clusterColour[0], clusterColour[1], clusterColour[2]);
+        const strokeLab = rgbToLab(clusterColour[0], clusterColour[1], clusterColour[2]);
         const colouredThreads = /* @__PURE__ */ new Set();
         if (Math.hypot(strokeLab[1], strokeLab[2]) < NEUTRAL_THREAD_CHROMA) {
           palette.forEach((p, i) => {
@@ -22710,14 +24130,14 @@ Deno.serve(async (req) => {
           CHART_DIAG.darkSegments.push(darkSegDiag);
         }
         let segThread = oldToNew.get(segThreadOld);
-        const inkLab = rgbToLab2(clusterColour[0], clusterColour[1], clusterColour[2]);
+        const inkLab = rgbToLab(clusterColour[0], clusterColour[1], clusterColour[2]);
         let darkInk = false;
         if (inkLab[0] < DARK_INK_L) {
           let darkest = -1, darkestL = Infinity;
           for (let i = 0; i < outPalette.length; i++) {
             if (bgThreadIdxSet.has(i)) continue;
-            const [pr, pg, pb] = hexToRgb2(outPalette[i].hex);
-            const l = rgbToLab2(pr, pg, pb)[0];
+            const [pr, pg, pb] = hexToRgb(outPalette[i].hex);
+            const l = rgbToLab(pr, pg, pb)[0];
             if (l < darkestL) {
               darkestL = l;
               darkest = i;
@@ -22730,8 +24150,8 @@ Deno.serve(async (req) => {
         }
         if (!darkInk && Math.hypot(inkLab[1], inkLab[2]) >= NEUTRAL_SOURCE_CHROMA) {
           const turnTo = (hex) => {
-            const [pr, pg, pb] = hexToRgb2(hex);
-            const l = rgbToLab2(pr, pg, pb);
+            const [pr, pg, pb] = hexToRgb(hex);
+            const l = rgbToLab(pr, pg, pb);
             const turn = Math.atan2(l[2], l[1]) - Math.atan2(inkLab[2], inkLab[1]);
             return {
               degrees: Math.abs(Math.atan2(Math.sin(turn), Math.cos(turn))) * 180 / Math.PI,
@@ -22756,17 +24176,17 @@ Deno.serve(async (req) => {
         }
         if (segThread === void 0) {
           let nearestIdx = -1, nearestDE = Infinity;
-          const segLab = rgbToLab2(clusterColour[0], clusterColour[1], clusterColour[2]);
+          const segLab = rgbToLab(clusterColour[0], clusterColour[1], clusterColour[2]);
           for (let i = 0; i < outPalette.length; i++) {
-            const [pr, pg, pb] = hexToRgb2(outPalette[i].hex);
-            const dE7 = ciede2000(segLab, rgbToLab2(pr, pg, pb));
+            const [pr, pg, pb] = hexToRgb(outPalette[i].hex);
+            const dE7 = ciede2000(segLab, rgbToLab(pr, pg, pb));
             if (dE7 < nearestDE) {
               nearestDE = dE7;
               nearestIdx = i;
             }
           }
-          const [nr, ng, nb] = hexToRgb2(outPalette[nearestIdx].hex);
-          const near = rgbToLab2(nr, ng, nb);
+          const [nr, ng, nb] = hexToRgb(outPalette[nearestIdx].hex);
+          const near = rgbToLab(nr, ng, nb);
           const tintsInk = Math.hypot(segLab[1], segLab[2]) < NEUTRAL_SOURCE_CHROMA && Math.hypot(near[1], near[2]) >= NEUTRAL_THREAD_CHROMA;
           if (nearestDE <= SEGMENT_ADMIT_DE && !tintsInk) {
             segThread = nearestIdx;
@@ -22822,14 +24242,14 @@ Deno.serve(async (req) => {
           let cellIsInk = false;
           if (standaloneOutline && inkFraction(cell, clusterColour) >= 0.5) {
             const m = cellInkMean(cell, clusterColour);
-            const [oR, oG, oB] = hexToRgb2(outPalette[old].hex);
+            const [oR, oG, oB] = hexToRgb(outPalette[old].hex);
             const dLine = Math.abs(m[0] - clusterColour[0]) + Math.abs(m[1] - clusterColour[1]) + Math.abs(m[2] - clusterColour[2]);
             const dOld = Math.abs(m[0] - oR) + Math.abs(m[1] - oG) + Math.abs(m[2] - oB);
             cellIsInk = dLine < dOld;
           }
           if (!cellIsInk && clusterPixSum >= 250 && isNeutralHex(outPalette[segThread].hex) && !isNeutralHex(outPalette[old].hex)) continue;
           if (isDarkSegment && !cellIsInk) {
-            const [oR, oG, oB] = hexToRgb2(outPalette[old].hex);
+            const [oR, oG, oB] = hexToRgb(outPalette[old].hex);
             if (oR + oG + oB - clusterPixSum < DARK_SEGMENT_MIN_CONTRAST) continue;
           }
           outUsage[String(old)] = Math.max(0, (outUsage[String(old)] ?? 0) - 1);
@@ -22994,7 +24414,7 @@ Deno.serve(async (req) => {
     {
       const bgIds = /* @__PURE__ */ new Set();
       for (let i = 0; i < outPalette.length; i++) {
-        const [r, g, b] = hexToRgb2(outPalette[i].hex);
+        const [r, g, b] = hexToRgb(outPalette[i].hex);
         if (isPlainWhite(r, g, b, 230)) bgIds.add(i);
       }
       const holesFilled = holeFill(remapped, gridW, gridH, outUsage, bgIds, structuralProtected);
@@ -23003,7 +24423,7 @@ Deno.serve(async (req) => {
     {
       const bgIdsGap = /* @__PURE__ */ new Set();
       for (let i = 0; i < outPalette.length; i++) {
-        const [r, g, b] = hexToRgb2(outPalette[i].hex);
+        const [r, g, b] = hexToRgb(outPalette[i].hex);
         if (isPlainWhite(r, g, b, 230)) bgIdsGap.add(i);
       }
       const gapBridged = gapBridge(remapped, gridW, gridH, outUsage, bgIdsGap, structuralProtected);
@@ -23012,7 +24432,7 @@ Deno.serve(async (req) => {
     {
       const bgIdsym = /* @__PURE__ */ new Set();
       for (let i = 0; i < outPalette.length; i++) {
-        const [r, g, b] = hexToRgb2(outPalette[i].hex);
+        const [r, g, b] = hexToRgb(outPalette[i].hex);
         if (isPlainWhite(r, g, b, 230)) bgIdsym.add(i);
       }
       const bgIdDefault = [...bgIdsym][0] ?? 0;
@@ -23085,8 +24505,8 @@ Deno.serve(async (req) => {
       } else {
         const nwIndices = /* @__PURE__ */ new Set();
         outPalette.forEach((p, i) => {
-          const [pr, pg, pb] = hexToRgb2(p.hex);
-          if (rgbToLab2(pr, pg, pb)[0] >= 85) nwIndices.add(i);
+          const [pr, pg, pb] = hexToRgb(p.hex);
+          if (rgbToLab(pr, pg, pb)[0] >= 85) nwIndices.add(i);
         });
         bgIdsym.forEach((i) => nwIndices.delete(i));
         const maxHalf = Math.ceil(gridW / 4) + 2;
@@ -23126,7 +24546,7 @@ Deno.serve(async (req) => {
       const changedGeo = geometricClean(remapped, gridW, gridH) + removeSlivers(remapped, gridW, gridH) + fitShapes(remapped, gridW, gridH) + removeSlivers(remapped, gridW, gridH);
       const rep = exactRepeats(remapped, gridW, gridH, Number(mesh), (c) => {
         const h2 = outPalette[c]?.hex;
-        return h2 && outPalette[c].id !== "BG" ? hexToRgb2(h2) : null;
+        return h2 && outPalette[c].id !== "BG" ? hexToRgb(h2) : null;
       });
       geometricAdvice = rep.advice;
       console.log("geometric repeats:", JSON.stringify(rep));
@@ -23208,7 +24628,7 @@ Deno.serve(async (req) => {
       const lone = tidyLoneStitches(remapped, gridW, gridH, outPalette, outUsage, structuralProtected, edgeBg);
       console.log("heritage lone stitches:", JSON.stringify(lone));
       const beforeHeritageLines = Uint16Array.from(remapped);
-      const prgb = outPalette.map((p) => !p || p.id === "BG" || String(p.id).includes("NOT_STITCHABLE") ? null : hexToRgb2(p.hex));
+      const prgb = outPalette.map((p) => !p || p.id === "BG" || String(p.id).includes("NOT_STITCHABLE") ? null : hexToRgb(p.hex));
       const threadFor = (rgb4) => {
         const palIdx = nearestPaletteIndex(rgb4, palRgb);
         const existing = oldToNew.get(palIdx);
@@ -23216,7 +24636,7 @@ Deno.serve(async (req) => {
         const newIdx = outPalette.length;
         const p = palette[palIdx];
         outPalette.push({ id: p.id, name: p.n, family: p.f, hex: p.hex });
-        prgb.push(hexToRgb2(p.hex));
+        prgb.push(hexToRgb(p.hex));
         oldToNew.set(palIdx, newIdx);
         let sec = sections2.find((sct) => sct.name === p.f);
         if (!sec) {
@@ -23233,17 +24653,17 @@ Deno.serve(async (req) => {
       if (edgeBg !== void 0) {
         const soft = traceSoftLines(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, prgb, edgeBg, threadFor, outUsage, structuralProtected);
         console.log("heritage soft lines:", JSON.stringify(soft));
-        const closed = closeOutlines(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, prgb, edgeBg, palRgb, (bi) => threadFor(palRgb[bi]), outUsage, structuralProtected);
-        console.log("heritage outlines closed:", JSON.stringify({ shapes: closed.shapes, stitches: closed.stitches }));
-        if (closed.outlined.some((v) => v)) {
-          const fitted = fitSilhouettes(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, prgb, edgeBg, outUsage, structuralProtected, closed.outlined);
+        const closed2 = closeOutlines(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, prgb, edgeBg, palRgb, (bi) => threadFor(palRgb[bi]), outUsage, structuralProtected);
+        console.log("heritage outlines closed:", JSON.stringify({ shapes: closed2.shapes, stitches: closed2.stitches }));
+        if (closed2.outlined.some((v) => v)) {
+          const fitted = fitSilhouettes(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, prgb, edgeBg, outUsage, structuralProtected, closed2.outlined);
           console.log("heritage edges fitted:", JSON.stringify(fitted));
           if (fitted.added || fitted.removed) {
-            const again = closeOutlines(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, prgb, edgeBg, palRgb, (bi) => threadFor(palRgb[bi]), outUsage, structuralProtected, closed.outlined);
+            const again = closeOutlines(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, prgb, edgeBg, palRgb, (bi) => threadFor(palRgb[bi]), outUsage, structuralProtected, closed2.outlined);
             console.log("heritage outlines redrawn:", JSON.stringify({ shapes: again.shapes, stitches: again.stitches }));
           }
         }
-        const fittedRest = fitSilhouettes(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, prgb, edgeBg, outUsage, structuralProtected, void 0, closed.outlined);
+        const fittedRest = fitSilhouettes(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, prgb, edgeBg, outUsage, structuralProtected, void 0, closed2.outlined);
         console.log("heritage edges fitted (no outline):", JSON.stringify(fittedRest));
       }
       markPlaced(beforeHeritageLines);
@@ -23316,12 +24736,12 @@ Deno.serve(async (req) => {
           oy,
           bgSet,
           (rgb4) => {
-            const want = rgbToLab2(rgb4[0], rgb4[1], rgb4[2]);
+            const want = rgbToLab(rgb4[0], rgb4[1], rgb4[2]);
             let near = -1, nearD = Infinity;
             outPalette.forEach((p2, i) => {
               if (bgSet.has(i) || p2.id === "BG" || p2.id === "NOT_STITCHABLE" || p2.id === "__NOT_STITCHABLE__") return;
-              const [r, g, b] = hexToRgb2(p2.hex);
-              const d = Math.sqrt(labDistSq(want, rgbToLab2(r, g, b)));
+              const [r, g, b] = hexToRgb(p2.hex);
+              const d = Math.sqrt(labDistSq(want, rgbToLab(r, g, b)));
               if (d < nearD) {
                 nearD = d;
                 near = i;
@@ -23405,7 +24825,7 @@ Deno.serve(async (req) => {
     }
     for (let i = 0; i < beforeEyes.length; i++) if (remapped[i] !== beforeEyes[i]) eyeCells[i] = 1;
     if (inputType !== "photo") {
-      const prgb = outPalette.map((p) => !p || p.id === "BG" || String(p.id).includes("NOT_STITCHABLE") ? null : hexToRgb2(p.hex));
+      const prgb = outPalette.map((p) => !p || p.id === "BG" || String(p.id).includes("NOT_STITCHABLE") ? null : hexToRgb(p.hex));
       const n = traceInteriorLines(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, prgb, mirrored?.outsideEvened, mirrored?.sourceOf);
       console.log("interior lines:", n);
       console.log("one outline:", unifyOutline(remapped, gridW, gridH, prgb));
@@ -23435,7 +24855,7 @@ Deno.serve(async (req) => {
           sec.paletteIndexes.push(newIdx);
           outUsage[String(newIdx)] = 0;
           symMap[String(newIdx)] = SYMBOLS[newIdx % SYMBOLS.length];
-          prgb[newIdx] = hexToRgb2(p.hex);
+          prgb[newIdx] = hexToRgb(p.hex);
           return newIdx;
         };
         const kept2 = keepDetails(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, prgb, ground, outUsage, addThread, locked);
@@ -23463,7 +24883,7 @@ Deno.serve(async (req) => {
       }
       const flatBg = [...et].sort((a, b) => b[1] - a[1])[0]?.[0];
       if (flatBg !== void 0) {
-        const fprgb = outPalette.map((p) => !p || p.id === "BG" || String(p.id).includes("NOT_STITCHABLE") ? null : hexToRgb2(p.hex));
+        const fprgb = outPalette.map((p) => !p || p.id === "BG" || String(p.id).includes("NOT_STITCHABLE") ? null : hexToRgb(p.hex));
         const fringe = clearSoftFringe(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, fprgb, flatBg, outUsage, eyeCells);
         if (fringe.stitches) console.log("soft fringe cleared:", JSON.stringify(fringe));
         const fitFlat = fitSilhouettes(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, fprgb, flatBg, outUsage, structuralProtected, void 0, new Uint8Array(gridW * gridH), true);
@@ -23472,7 +24892,7 @@ Deno.serve(async (req) => {
     }
     if (!geometric) {
       try {
-        const wprgb = outPalette.map((p) => !p || p.id === "BG" || String(p.id).includes("NOT_STITCHABLE") ? null : hexToRgb2(p.hex));
+        const wprgb = outPalette.map((p) => !p || p.id === "BG" || String(p.id).includes("NOT_STITCHABLE") ? null : hexToRgb(p.hex));
         const win = regulariseWindows(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, wprgb, outUsage);
         if (win.found) console.log("windows:", JSON.stringify({ ...win, boxes: void 0 }));
         const winMask = new Uint8Array(gridW * gridH);
@@ -23562,7 +24982,7 @@ Deno.serve(async (req) => {
     {
       const bgProtectedFinal = /* @__PURE__ */ new Set();
       for (let i = 0; i < outPalette.length; i++) {
-        const [r, g, b] = hexToRgb2(outPalette[i].hex);
+        const [r, g, b] = hexToRgb(outPalette[i].hex);
         if ((outUsage[String(i)] ?? 0) <= 0) continue;
         if (isPlainWhite(r, g, b, 230) || segmentAdmittedHexes.has(outPalette[i].hex)) bgProtectedFinal.add(i);
       }

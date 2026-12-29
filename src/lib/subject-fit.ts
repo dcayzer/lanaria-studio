@@ -116,3 +116,37 @@ export function ellipseScale(scan: SubjectScan, dw: number, dh: number, rx: numb
   for (const [x, y] of scan.outline) reach = Math.max(reach, Math.hypot(((x - cx) * dw) / rx, ((y - cy) * dh) / ry));
   return reach > 0 ? Math.min(1, ELLIPSE_FILL / reach) : 1;
 }
+
+/** Share of the free area a Graphic motif is drawn to fill, leaving a margin. */
+export const FILL_SHARE = 0.9;
+/** A motif this small in its picture is enlarged no further. */
+const MAX_ENLARGE = 2.5;
+
+/**
+ * Where to draw a picture so its subject fills the canvas, or null when it
+ * already does. Generated pictures come with wide blank margins, and on a small
+ * canvas those margins cost the motif its detail: a cat drawn across 58% of its
+ * picture had 24 of 42 stitches to be charted in (Delaney, 29 Dec 2026).
+ * `area` is the free part of the canvas (inside a border), and the answer is in
+ * the same units: fractions of the canvas.
+ */
+export function fillRect(
+  scan: SubjectScan, imageAspect: number, canvasAspect: number,
+  area: { x: number; y: number; w: number; h: number } = { x: 0, y: 0, w: 1, h: 1 },
+): { x: number; y: number; w: number; h: number } | null {
+  if (!(imageAspect > 0) || !(canvasAspect > 0)) return null;
+  // The whole picture, fitted inside the free area.
+  let w = area.w, h = (w * canvasAspect) / imageAspect;
+  if (h > area.h) { h = area.h; w = (h * imageAspect) / canvasAspect; }
+  const { minX, maxX, minY, maxY } = scan.bbox;
+  const sw = (maxX - minX) * w, sh = (maxY - minY) * h;
+  if (!(sw > 0) || !(sh > 0)) return null;
+  const scale = Math.min(MAX_ENLARGE, (FILL_SHARE * area.w) / sw, (FILL_SHARE * area.h) / sh);
+  if (scale < 1.03) return null;
+  w *= scale; h *= scale;
+  return {
+    x: area.x + area.w / 2 - ((minX + maxX) / 2) * w,
+    y: area.y + area.h / 2 - ((minY + maxY) / 2) * h,
+    w, h,
+  };
+}

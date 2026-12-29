@@ -6,7 +6,7 @@ import { useProgressSync, type ProgressRemote } from "@/lib/progress-sync";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { ImageCropFrame, type ImageCropFrameHandle, type NormRect } from "@/components/ImageCropFrame";
-import { ellipseScale, scanSubject, type SubjectScan } from "@/lib/subject-fit";
+import { ellipseScale, fillRect, scanSubject, type SubjectScan } from "@/lib/subject-fit";
 import { assessDetailFit, assessSmallLettering, findBetterFit, MIN_LETTERING_STITCHES, type SmallLettering, type DetailFit } from "@/lib/detail-fit";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
@@ -828,6 +828,8 @@ function Index() {
     aspect: number;
     /** Normalised image placement within the canvas (single source of truth). */
     imageRect: NormRect | null;
+    /** The placement came from filling the canvas, not from a crop. */
+    imageRectIsFill?: boolean;
     /** CSS filter applied when rasterising the image (brightness/saturation/contrast). */
     imageFilter?: string;
     /** If set, detect the subject's real extent and fit it into this safe zone. Pass shapeFitSafeRect(canvasShape). */
@@ -851,6 +853,28 @@ function Index() {
     brickSlots?: Partial<Record<BrickSlotKind, { url: string; repeats: number; contentMode?: BrickSlotContentMode }>>;
   };
 
+
+  /** The part of the canvas inside the border, as fractions of the canvas. */
+  function freeArea(style: BorderStyleId, colours: (string | null)[], shape: CanvasShape): { x: number; y: number; w: number; h: number } {
+    const all = { x: 0, y: 0, w: 1, h: 1 };
+    if (style === "none" || shape !== "rectangle") return all;
+    const gw = Math.max(1, Math.round(canvasDims.width * meshCount));
+    const gh = Math.max(1, Math.round(canvasDims.height * meshCount));
+    const layer = borderToLayer(
+      "fit-border",
+      { style, colors: colours.map((c, i) => c ?? BORDER_DEFAULT_COLOURS[i] ?? "#3B4F35") },
+      gw, gh, palette, LAYER_SENTINEL,
+    );
+    const ins = layer ? borderInsets(layer.cells, LAYER_SENTINEL) : null;
+    if (!ins || ins.left + ins.right >= gw * 0.6 || ins.top + ins.bottom >= gh * 0.6) return all;
+    const gap = 1; // one clear stitch between border and picture
+    return {
+      x: (ins.left + gap) / gw,
+      y: (ins.top + gap) / gh,
+      w: 1 - (ins.left + ins.right + 2 * gap) / gw,
+      h: 1 - (ins.top + ins.bottom + 2 * gap) / gh,
+    };
+  }
 
   async function composeDesignCanvas(opts: ComposeOpts): Promise<HTMLCanvasElement> {
     const longest = opts.size ?? 1024;
@@ -921,6 +945,12 @@ function Index() {
           }
           ({ dx, dy, dw, dh } = fitted);
         }
+        // The same where a motif was enlarged about its own middle and the
+        // picture no longer reaches every side.
+        if (opts.imageRectIsFill) {
+          const backdrop = (await detectSubject(opts.baseImageUrl))?.backdrop;
+          if (backdrop) { ctx.fillStyle = `rgb(${backdrop.join(",")})`; ctx.fillRect(0, 0, W, H); }
+        }
         ctx.drawImage(tune ? tunedCopy(img, tune) : img, dx * W, dy * H, dw * W, dh * H);
       } catch (e) {
         console.warn("Could not draw base image", e);
@@ -937,24 +967,8 @@ function Index() {
         // Inside the border, if there is one, so the border doesn't stitch
         // over the ends of the picture (rectangles; shaped canvases have
         // their own safe area below).
-        const inner = { x: 0, y: 0, w: W, h: H };
-        if (opts.borderStyle !== "none" && (opts.canvasShape ?? canvasShape) === "rectangle") {
-          const gw = Math.max(1, Math.round(canvasDims.width * meshCount));
-          const gh = Math.max(1, Math.round(canvasDims.height * meshCount));
-          const layer = borderToLayer(
-            "fit-border",
-            { style: opts.borderStyle, colors: opts.borderColors.map((c, i) => c ?? BORDER_DEFAULT_COLOURS[i] ?? "#3B4F35") },
-            gw, gh, palette, LAYER_SENTINEL,
-          );
-          const ins = layer ? borderInsets(layer.cells, LAYER_SENTINEL) : null;
-          if (ins && ins.left + ins.right < gw * 0.6 && ins.top + ins.bottom < gh * 0.6) {
-            const gap = 1; // one clear stitch between border and picture
-            inner.x = ((ins.left + gap) / gw) * W;
-            inner.y = ((ins.top + gap) / gh) * H;
-            inner.w = W - ((ins.left + ins.right + 2 * gap) / gw) * W;
-            inner.h = H - ((ins.top + ins.bottom + 2 * gap) / gh) * H;
-          }
-        }
+        const free = freeArea(opts.borderStyle, opts.borderColors, opts.canvasShape ?? canvasShape);
+        const inner = { x: free.x * W, y: free.y * H, w: free.w * W, h: free.h * H };
         let dwN = inner.w, dhN = inner.h;
         if (imgAR > inner.w / inner.h) { dwN = inner.w; dhN = dwN / imgAR; }
         else { dhN = inner.h; dwN = dhN * imgAR; }
@@ -1664,15 +1678,44 @@ function Index() {
   // Uses the TRUE dims (see canvasDims) so stocking/brick preview correctly.
   const canvasAspect = (canvasDims.width || 1) / (canvasDims.height || 1);
 
+  // A Graphic picture made in the app fills the canvas until the stitcher crops
+  // it: the generator leaves wide margins, and on a small canvas they cost the
+  // motif the stitches its detail needs (subject-fit.ts).
+  const isGraphicPicture = imageMode === "generate" && imageArtStyle === "classic" && canvasShape !== "brick" && !!generatedImageUrl;
+  async function graphicFill(): Promise<{ rect: NormRect; backdrop: string | null } | null> {
+    if (!isGraphicPicture || !generatedImageUrl) return null;
+    try {
+      const [img, scan] = await Promise.all([loadImage(generatedImageUrl, true), detectSubject(generatedImageUrl)]);
+      if (!scan) return null;
+      const rect = fillRect(scan, img.naturalWidth / img.naturalHeight, canvasAspect, freeArea(borderStyle, borderColors[borderStyle] ?? [], canvasShape));
+      return rect ? { rect, backdrop: scan.backdrop ? `rgb(${scan.backdrop.join(",")})` : null } : null;
+    } catch {
+      return null; // shown whole, as before
+    }
+  }
+  // The same placement for the small previews that show the picture itself.
+  const [fillPlacement, setFillPlacement] = useState<{ rect: NormRect; backdrop: string | null } | null>(null);
+  const fillKey = JSON.stringify([isGraphicPicture, generatedImageUrl, canvasDims.width, canvasDims.height, meshCount, canvasShape, borderStyle, borderColors[borderStyle] ?? [], threadBrand]);
+  useEffect(() => {
+    let cancelled = false;
+    graphicFill().then((f) => { if (!cancelled) setFillPlacement(f); });
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fillKey]);
+  const shownRect = imageRect ?? fillPlacement?.rect ?? null;
+  const shownBackdrop = imageRect ? undefined : fillPlacement?.backdrop ?? undefined;
+
   // Image is pre-flattened with the user's tuning baked in at upload time; the
   // crop frame applies the filter live. For the unified pipeline we hand the
   // raw image + filter to composeDesignCanvas so preview and chart match.
   async function buildComposite(size = 1024, imageOnly = false): Promise<HTMLCanvasElement> {
+    const fill = imageRect ? null : await graphicFill();
     return composeDesignCanvas({
       baseImageUrl: imageMode === "none" ? null : generatedImageUrl,
       size,
       aspect: canvasAspect,
-      imageRect,
+      imageRect: imageRect ?? fill?.rect ?? null,
+      imageRectIsFill: !imageRect && !!fill,
       imageFilter: tuningFilter,
       shapeSafeRect: shapeFitSafeRect(canvasShape),
 
@@ -3492,6 +3535,10 @@ function Index() {
         border: null, // border is stamped client-side after the chart returns (single authority; server stamp retired)
         inputType,
         geometric: geometricUpload,
+        // A Graphic picture made in the app is drawn for the grid rather than
+        // shrunk to it (chart/redraw.ts). The engine falls back to its main
+        // route for a picture that is not flat artwork.
+        redraw: isGraphicPicture,
       };
       // A Heritage picture keeps all its shades and has its lone stitches
       // tidied (chart/lone-stitches.ts).
@@ -5212,23 +5259,23 @@ function Index() {
                             <div className="space-y-2">
                               <div
                                 className="relative mx-auto overflow-hidden rounded-md border-2 border-border bg-secondary/40"
-                                style={{ aspectRatio: `${canvasAspect}`, maxWidth: 480 }}
+                                style={{ aspectRatio: `${canvasAspect}`, maxWidth: 480, background: shownBackdrop }}
                               >
                                 {/* Positioned from imageRect exactly as ImageCropFrame does, so
                                     this preview and the crop frame always agree. object-cover
                                     ignored the crop entirely and showed a centred cover-fit of
                                     the whole image, which is why the two disagreed. */}
-                                {imageRect ? (
+                                {shownRect ? (
                                   <img
                                     src={generatedImageUrl}
                                     alt="Current crop"
                                     draggable={false}
-                                    className="absolute"
+                                    className="absolute max-w-none"
                                     style={{
-                                      left: `${imageRect.x * 100}%`,
-                                      top: `${imageRect.y * 100}%`,
-                                      width: `${imageRect.w * 100}%`,
-                                      height: `${imageRect.h * 100}%`,
+                                      left: `${shownRect.x * 100}%`,
+                                      top: `${shownRect.y * 100}%`,
+                                      width: `${shownRect.w * 100}%`,
+                                      height: `${shownRect.h * 100}%`,
                                       filter: tuningFilter || "none",
                                     }}
                                   />
@@ -5345,19 +5392,19 @@ function Index() {
                                   three always agree. */}
                               <div
                                 className="relative overflow-hidden rounded-md border border-border bg-secondary/40"
-                                style={{ aspectRatio: `${canvasAspect}` }}
+                                style={{ aspectRatio: `${canvasAspect}`, background: shownBackdrop }}
                               >
-                                {imageRect ? (
+                                {shownRect ? (
                                   <img
                                     src={generatedImageUrl}
                                     alt="Tuning preview"
                                     draggable={false}
                                     className="absolute max-w-none"
                                     style={{
-                                      left: `${imageRect.x * 100}%`,
-                                      top: `${imageRect.y * 100}%`,
-                                      width: `${imageRect.w * 100}%`,
-                                      height: `${imageRect.h * 100}%`,
+                                      left: `${shownRect.x * 100}%`,
+                                      top: `${shownRect.y * 100}%`,
+                                      width: `${shownRect.w * 100}%`,
+                                      height: `${shownRect.h * 100}%`,
                                       filter: tuningFilter || "none",
                                     }}
                                   />

@@ -19,6 +19,7 @@ import { redrawSmallLettering } from "./lettering.ts";
 import { foldRareShades } from "./rare-shades.ts";
 import { tidyLoneStitches } from "./lone-stitches.ts";
 import { enforceMinimumPatch, foldMinorShades, holdColourCount } from "./min-patch.ts";
+import { redrawChart } from "./redraw-chart.ts";
 import { easeSmallOutlines } from "./small-outlines.ts";
 import { rescueSmallFeatures } from "./small-features.ts";
 import { thinChartedLines } from "./thin-lines.ts";
@@ -139,6 +140,10 @@ import { MAX_COLOURS, requestProblem } from "./request-limits.ts";
 // Minimum component size is scale-relative — see detectLineSegments body.
 
 const MAX_LETTERING_PIXELS = 4_000_000;      // keeps the lettering pass within the function's limits
+
+// Below this many picture pixels a stitch there is too little to draw from, and
+// a chart that size has room for the main route.
+const REDRAW_MIN_PX = 7;
 
 const SYMBOLS =
   // No "B": it marks the background alone (background.ts).
@@ -416,6 +421,8 @@ Deno.serve(async (req) => {
       // shaded picture) keeps all its shades and has its lone stitches tidied
       // (lone-stitches.ts).
       artStyle = null,
+      // Set by the app for a Graphic picture it generated (redraw.ts).
+      redraw = false,
     } = body ?? {};
     let geometricAdvice: string | undefined;
     // Colour-limit default branches on input regime: generated flat art
@@ -542,6 +549,23 @@ Deno.serve(async (req) => {
     const gridH = Math.max(1, Math.round(finishedHeightInches * mesh));
 
     const img = await decodeImage(imageUrl);
+
+    // A Graphic picture made in the app is drawn for the grid instead of being
+    // shrunk to it and repaired (redraw.ts; Delaney, 29 Dec 2026). When the
+    // picture is not flat artwork on a plain ground, the main route below
+    // charts it as before.
+    if (redraw === true && mode === "motif" && inputType !== "photo" && !geometric && artStyle !== "heritage" && shape !== "brick"
+      && img.width / gridW >= REDRAW_MIN_PX && Math.abs((img.width / img.height) / (gridW / gridH) - 1) < 0.03) {
+      const n = img.width * img.height, bm = img.bitmap, rgb = new Uint8Array(n * 3);
+      for (let i = 0; i < n; i++) {
+        const a = bm[i * 4 + 3] / 255;
+        for (let c = 0; c < 3; c++) rgb[i * 3 + c] = Math.round(bm[i * 4 + c] * a + 255 * (1 - a));
+      }
+      const { chart, report } = redrawChart(rgb, img.width, img.height, gridW, gridH, palette, SYMBOLS, userSetMaxColours ? maxColours : undefined);
+      console.log("redraw:", JSON.stringify(report));
+      if (chart) return new Response(JSON.stringify(chart), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
+    }
+
     // Ask where the eyes are now, in parallel with charting (see eyes.ts).
     const eyePointsPromise: Promise<EyePoint[]> = (async () => {
       try {
