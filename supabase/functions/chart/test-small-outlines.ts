@@ -48,7 +48,7 @@ Deno.test("on a small motif, lines between colours and round a bold motif go; a 
   assertEquals(at(rgb, 300, 160), BLACK);
 });
 
-Deno.test("when the chart is large enough for its lines, nothing changes", () => {
+Deno.test("when the lines are thick enough for a stitch, nothing changes", () => {
   const rgb = picture();
   const before = rgb.slice();
   const r = easeSmallOutlines(rgb, W, H, 80); // 5 pixels a stitch: a 4 pixel line is most of a stitch

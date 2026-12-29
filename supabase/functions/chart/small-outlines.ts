@@ -11,9 +11,8 @@
 //
 //   - a line between two colours goes: the colour change already shows the
 //     edge, so each side's colour is carried to the middle of the line;
-//   - a line drawn inside one colour (a leg against the body, a mouth) goes
-//     too: a tone between line and colour came out as heavy bars of a new
-//     thread and pulled the colour itself off (Delaney, 29 Dec 2026, a cat);
+//   - a line drawn inside one colour (a leg against the body) is softened to
+//     a tone between the line and that colour, rather than the dark line;
 //   - the outline round the motif stays only where the motif's colour is
 //     close to the background's (a cream rabbit on white needs it) and goes
 //     where the motif stands out on its own;
@@ -28,20 +27,19 @@ export type EaseReport = {
   lineWidthPx: number;
   share: number;
   erased?: number;
+  softened?: number;
   keptOutline?: number;
   keptDots?: number;
 };
 
 const LINE_STEP = 25;        // a line pixel is this much darker (0-255 luminance) than what a closing leaves
-const SMALL_PPS = 10;        // pixels a stitch from which a motif is small (as small-features.ts)
-const THIN = 1.0;            // lines narrower than a stitch are "too thin for a stitch"
+const THIN = 0.6;            // lines narrower than this share of a stitch are "too thin for a stitch"
 const SHARE_LIMIT = 0.35;    // ease only when one-stitch lines would take more than this share of the motif
 const BG_NEAR = 8;           // CIELAB: a pixel this close to the background is background
 const LOW_CONTRAST = 22;     // CIELAB: a fill this close to the background needs its outline
+const ONE_FILL = 14;         // RGB standard deviation below which the colours round a line are one fill
 const OUTLINE_SOFTEN = 0.35; // a kept outline moves this far towards the fill beside it
 const OUTLINE_CLEAR = 30;    // CIELAB: but stays at least this far from the background
-const FEATURE_DARK = 90;     // luminance below which a solid shape is drawn in dark (a pupil)
-const FEATURE_MAX = 3.5;     // a dark feature is at most this many stitches across
 
 function lab(r: number, g: number, b: number): [number, number, number] {
   const f1 = (v: number) => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
@@ -99,10 +97,7 @@ export function easeSmallOutlines(rgb: Uint8Array, W: number, H: number, stitche
   const N = W * H;
   const pps = W / Math.max(1, stitchesAcross);
   const report: EaseReport = { applied: false, pxPerStitch: Math.round(pps * 10) / 10, lineWidthPx: 0, share: 0 };
-  // A small motif only: when a stitch covers fewer pixels than this, the chart
-  // is large enough for its lines, and dense line work (a racket's strings)
-  // came out ragged when eased.
-  if (pps < SMALL_PPS) return report;
+  if (pps < 4) return report; // too few pixels a stitch to tell a line from an edge
 
   // Background: the commonest colour round the edge.
   const edge = new Map<number, number>();
@@ -138,11 +133,8 @@ export function easeSmallOutlines(rgb: Uint8Array, W: number, H: number, stitche
     if (dE(lab(rgb[i * 3], rgb[i * 3 + 1], rgb[i * 3 + 2]), bgLab) < BG_NEAR) isBg[i] = 1; else motifPx++;
   }
   if (!motifPx) return report;
-  // Share of the motif's stitches the lines take once charted. A line takes
-  // at least a stitch, and one most of a stitch wide often lands across two:
-  // on average about its width plus half a stitch.
-  const charted = Math.max(1, w / pps + 0.5);
-  const share = (linePx / w) * pps * charted / motifPx;
+  // Share of the motif's stitches the lines take when each is one stitch wide.
+  const share = (linePx / w) * pps / motifPx;
   report.share = Math.round(share * 100) / 100;
   if (w >= THIN * pps || share <= SHARE_LIMIT) return report;
   report.applied = true;
@@ -171,42 +163,14 @@ export function easeSmallOutlines(rgb: Uint8Array, W: number, H: number, stitche
   }
   report.keptDots = keptDots;
 
-  // A feature drawn in dark (a pupil, a dark nose) is bigger than a dot: the
-  // lines round it (the rim of an eye) belong to it and are kept, so an eye
-  // still reads as an eye.
-  const dark = new Uint8Array(N);
-  for (let i = 0; i < N; i++) if (!line[i] && Y[i] < FEATURE_DARK) dark[i] = 1;
-  const fseen = new Uint8Array(N), feature = new Uint8Array(N);
-  let features = 0;
-  for (let s0 = 0; s0 < N; s0++) {
-    if (!dark[s0] || fseen[s0]) continue;
-    const cells = [s0]; fseen[s0] = 1;
-    let x0 = W, x1 = 0, y0 = H, y1 = 0;
-    for (let k = 0; k < cells.length; k++) {
-      const i = cells[k], x = i % W, y = (i / W) | 0;
-      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
-      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-        const X = x + dx, Yy = y + dy;
-        if (X < 0 || Yy < 0 || X >= W || Yy >= H) continue;
-        const j = Yy * W + X;
-        if (dark[j] && !fseen[j]) { fseen[j] = 1; cells.push(j); }
-      }
-    }
-    const span = Math.max(x1 - x0, y1 - y0) + 1;
-    if (span <= FEATURE_MAX * pps && cells.length >= 0.25 * pps * pps) { for (const i of cells) feature[i] = 1; features++; }
-  }
-  if (features) {
-    const zone = morph(feature, W, H, Math.max(2, Math.round(0.6 * pps)), true);
-    for (let i = 0; i < N; i++) if (line[i] && zone[i]) keep[i] = 1;
-  }
-
   // What is right beside each line pixel. The pale fringe a line leaves on
   // either side (anti-aliasing) is not counted as a fill.
   const halo = morph(line, W, H, 2, true);
-  const rb = w + 3;                  // background within a line's width: an outline round the motif
+  const rb = Math.ceil(w / 2) + 3;   // background touching the line: an outline round the motif
   const rf = w + 4;                  // the fills either side of the line
   const bgF = new Float64Array(N), lowF = new Float64Array(N), fillF = new Float64Array(N);
   const sR = new Float64Array(N), sG = new Float64Array(N), sB = new Float64Array(N);
+  const qR = new Float64Array(N), qG = new Float64Array(N), qB = new Float64Array(N);
   for (let i = 0; i < N; i++) {
     if (line[i]) continue;
     if (isBg[i]) { bgF[i] = 1; continue; }
@@ -215,14 +179,16 @@ export function easeSmallOutlines(rgb: Uint8Array, W: number, H: number, stitche
     if (dE(L, bgLab) < LOW_CONTRAST) lowF[i] = 1;
     fillF[i] = 1;
     sR[i] = rgb[i * 3]; sG[i] = rgb[i * 3 + 1]; sB[i] = rgb[i * 3 + 2];
+    qR[i] = sR[i] * sR[i]; qG[i] = sG[i] * sG[i]; qB[i] = sB[i] * sB[i];
   }
   const nBg = boxSums(bgF, W, H, rb), nLow = boxSums(lowF, W, H, rf), nFill = boxSums(fillF, W, H, rf);
   const SR = boxSums(sR, W, H, rf), SG = boxSums(sG, W, H, rf), SB = boxSums(sB, W, H, rf);
+  const QR = boxSums(qR, W, H, rf), QG = boxSums(qG, W, H, rf), QB = boxSums(qB, W, H, rf);
 
-  // Decide each line pixel: keep (an outline needed, a dot, or the rim of a
-  // dark feature), or erase (carried over from the colours either side).
+  // Decide each line pixel: keep (outline needed, or a dot), soften (a line
+  // inside one fill), or erase (carried over from the colours either side).
   const erase = new Uint8Array(N);
-  let keptOutline = 0, erased = 0;
+  let keptOutline = 0, softened = 0, erased = 0;
   for (let i = 0; i < N; i++) {
     if (!line[i] || keep[i]) continue;
     const n = nFill[i];
@@ -244,6 +210,18 @@ export function easeSmallOutlines(rgb: Uint8Array, W: number, H: number, stitche
       }
       erase[i] = 1; erased++;
       continue;
+    }
+    if (n > 0) {
+      const mR = SR[i] / n, mG = SG[i] / n, mB = SB[i] / n;
+      const sd = Math.sqrt(Math.max(0, (QR[i] / n - mR * mR + QG[i] / n - mG * mG + QB[i] / n - mB * mB) / 3));
+      if (sd < ONE_FILL) {
+        // A line inside one fill: half way between the line and the fill.
+        rgb[i * 3] = Math.round((rgb[i * 3] + mR) / 2);
+        rgb[i * 3 + 1] = Math.round((rgb[i * 3 + 1] + mG) / 2);
+        rgb[i * 3 + 2] = Math.round((rgb[i * 3 + 2] + mB) / 2);
+        softened++;
+        continue;
+      }
     }
     erase[i] = 1; erased++;
   }
@@ -283,6 +261,6 @@ export function easeSmallOutlines(rgb: Uint8Array, W: number, H: number, stitche
     const j = from[i];
     rgb[i * 3] = rgb[j * 3]; rgb[i * 3 + 1] = rgb[j * 3 + 1]; rgb[i * 3 + 2] = rgb[j * 3 + 2];
   }
-  Object.assign(report, { erased, keptOutline });
+  Object.assign(report, { erased, softened, keptOutline });
   return report;
 }

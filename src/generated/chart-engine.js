@@ -11740,15 +11740,13 @@ function foldMinorShades(grid, palette, usage, share = 5e-3, maxGap = 20, eyeCel
 
 // ../../supabase/functions/chart/small-outlines.ts
 var LINE_STEP = 25;
-var SMALL_PPS = 10;
-var THIN = 1;
+var THIN = 0.6;
 var SHARE_LIMIT = 0.35;
 var BG_NEAR = 8;
 var LOW_CONTRAST = 22;
+var ONE_FILL = 14;
 var OUTLINE_SOFTEN = 0.35;
 var OUTLINE_CLEAR = 30;
-var FEATURE_DARK = 90;
-var FEATURE_MAX = 3.5;
 function lab6(r, g, b) {
   const f1 = (v) => {
     v /= 255;
@@ -11801,7 +11799,7 @@ function easeSmallOutlines(rgb4, W, H, stitchesAcross) {
   const N = W * H;
   const pps = W / Math.max(1, stitchesAcross);
   const report = { applied: false, pxPerStitch: Math.round(pps * 10) / 10, lineWidthPx: 0, share: 0 };
-  if (pps < SMALL_PPS) return report;
+  if (pps < 4) return report;
   const edge = /* @__PURE__ */ new Map();
   const tallyAt = (i) => {
     const k = rgb4[i * 3] >> 3 << 10 | rgb4[i * 3 + 1] >> 3 << 5 | rgb4[i * 3 + 2] >> 3;
@@ -11859,8 +11857,7 @@ function easeSmallOutlines(rgb4, W, H, stitchesAcross) {
     else motifPx++;
   }
   if (!motifPx) return report;
-  const charted = Math.max(1, w2 / pps + 0.5);
-  const share = linePx / w2 * pps * charted / motifPx;
+  const share = linePx / w2 * pps / motifPx;
   report.share = Math.round(share * 100) / 100;
   if (w2 >= THIN * pps || share <= SHARE_LIMIT) return report;
   report.applied = true;
@@ -11895,46 +11892,12 @@ function easeSmallOutlines(rgb4, W, H, stitchesAcross) {
     }
   }
   report.keptDots = keptDots;
-  const dark = new Uint8Array(N);
-  for (let i = 0; i < N; i++) if (!line[i] && Y[i] < FEATURE_DARK) dark[i] = 1;
-  const fseen = new Uint8Array(N), feature = new Uint8Array(N);
-  let features = 0;
-  for (let s0 = 0; s0 < N; s0++) {
-    if (!dark[s0] || fseen[s0]) continue;
-    const cells = [s0];
-    fseen[s0] = 1;
-    let x0 = W, x1 = 0, y0 = H, y1 = 0;
-    for (let k = 0; k < cells.length; k++) {
-      const i = cells[k], x = i % W, y = i / W | 0;
-      if (x < x0) x0 = x;
-      if (x > x1) x1 = x;
-      if (y < y0) y0 = y;
-      if (y > y1) y1 = y;
-      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-        const X = x + dx, Yy = y + dy;
-        if (X < 0 || Yy < 0 || X >= W || Yy >= H) continue;
-        const j = Yy * W + X;
-        if (dark[j] && !fseen[j]) {
-          fseen[j] = 1;
-          cells.push(j);
-        }
-      }
-    }
-    const span = Math.max(x1 - x0, y1 - y0) + 1;
-    if (span <= FEATURE_MAX * pps && cells.length >= 0.25 * pps * pps) {
-      for (const i of cells) feature[i] = 1;
-      features++;
-    }
-  }
-  if (features) {
-    const zone = morph(feature, W, H, Math.max(2, Math.round(0.6 * pps)), true);
-    for (let i = 0; i < N; i++) if (line[i] && zone[i]) keep[i] = 1;
-  }
   const halo = morph(line, W, H, 2, true);
-  const rb = w2 + 3;
+  const rb = Math.ceil(w2 / 2) + 3;
   const rf = w2 + 4;
   const bgF = new Float64Array(N), lowF = new Float64Array(N), fillF = new Float64Array(N);
   const sR = new Float64Array(N), sG = new Float64Array(N), sB = new Float64Array(N);
+  const qR = new Float64Array(N), qG = new Float64Array(N), qB = new Float64Array(N);
   for (let i = 0; i < N; i++) {
     if (line[i]) continue;
     if (isBg[i]) {
@@ -11948,11 +11911,15 @@ function easeSmallOutlines(rgb4, W, H, stitchesAcross) {
     sR[i] = rgb4[i * 3];
     sG[i] = rgb4[i * 3 + 1];
     sB[i] = rgb4[i * 3 + 2];
+    qR[i] = sR[i] * sR[i];
+    qG[i] = sG[i] * sG[i];
+    qB[i] = sB[i] * sB[i];
   }
   const nBg = boxSums(bgF, W, H, rb), nLow = boxSums(lowF, W, H, rf), nFill = boxSums(fillF, W, H, rf);
   const SR = boxSums(sR, W, H, rf), SG = boxSums(sG, W, H, rf), SB = boxSums(sB, W, H, rf);
+  const QR = boxSums(qR, W, H, rf), QG = boxSums(qG, W, H, rf), QB = boxSums(qB, W, H, rf);
   const erase = new Uint8Array(N);
-  let keptOutline = 0, erased = 0;
+  let keptOutline = 0, softened = 0, erased = 0;
   for (let i = 0; i < N; i++) {
     if (!line[i] || keep[i]) continue;
     const n = nFill[i];
@@ -11976,6 +11943,17 @@ function easeSmallOutlines(rgb4, W, H, stitchesAcross) {
       erase[i] = 1;
       erased++;
       continue;
+    }
+    if (n > 0) {
+      const mR = SR[i] / n, mG = SG[i] / n, mB = SB[i] / n;
+      const sd = Math.sqrt(Math.max(0, (QR[i] / n - mR * mR + QG[i] / n - mG * mG + QB[i] / n - mB * mB) / 3));
+      if (sd < ONE_FILL) {
+        rgb4[i * 3] = Math.round((rgb4[i * 3] + mR) / 2);
+        rgb4[i * 3 + 1] = Math.round((rgb4[i * 3 + 1] + mG) / 2);
+        rgb4[i * 3 + 2] = Math.round((rgb4[i * 3 + 2] + mB) / 2);
+        softened++;
+        continue;
+      }
     }
     erase[i] = 1;
     erased++;
@@ -12022,12 +12000,12 @@ function easeSmallOutlines(rgb4, W, H, stitchesAcross) {
     rgb4[i * 3 + 1] = rgb4[j * 3 + 1];
     rgb4[i * 3 + 2] = rgb4[j * 3 + 2];
   }
-  Object.assign(report, { erased, keptOutline });
+  Object.assign(report, { erased, softened, keptOutline });
   return report;
 }
 
 // ../../supabase/functions/chart/small-features.ts
-var SMALL_PPS2 = 10;
+var SMALL_PPS = 10;
 var DOT_STEP = 45;
 var DOT_MAX = 1.5;
 var DOT_MIN = 0.04;
@@ -12069,7 +12047,7 @@ function morph2(src, W, H, r, max) {
 function rescueSmallFeatures(src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy, prgb, ground, addThread, usage, placed, eyes) {
   const sxs = srcW / rw, sys = srcH / rh, pps = Math.min(sxs, sys);
   const report = { applied: false, pxPerStitch: Math.round(pps * 10) / 10 };
-  if (pps < SMALL_PPS2 || ground < 0) return report;
+  if (pps < SMALL_PPS || ground < 0) return report;
   report.applied = true;
   const N = srcW * srcH;
   const cellOf = (x, y) => {
