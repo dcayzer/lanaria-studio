@@ -906,19 +906,25 @@ export function redrawMotif(
         const ddx = Math.abs(X - x), ddy = -Math.abs(Y - y), stx = x < X ? 1 : -1, sty = y < Y ? 1 : -1;
         for (let e = ddx + ddy; x !== X || y !== Y;) { const e2 = 2 * e; if (e2 >= ddy) { e += ddy; x += stx; } if (e2 <= ddx) { e += ddx; y += sty; } step(y * gridW + x); }
       }
-      // A line that starts at the outline (a stem, a whisker) joins up with it.
+      // A line that meets the outline in the picture (a stem, a whisker) meets
+      // it in the chart: the nearest outline stitch within two, if the picture
+      // has line all the way there.
       for (const end of [0, 1]) {
         const tip = end ? path[path.length - 1] : path[0], x = tip % gridW, y = (tip / gridW) | 0;
         if (t.closed || drawnOver[tip] >= 0 || NB8.some(([fx, fy]) => { const n = at(x + fx, y + fy); return n >= 0 && drawnOver[n] >= 0; })) continue;
-        const back = path[end ? Math.max(0, path.length - 4) : Math.min(path.length - 1, 3)], vx = x - (back % gridW), vy = y - ((back / gridW) | 0);
-        const reach = Math.max(Math.abs(vx), Math.abs(vy));
-        if (!reach) continue;
-        for (let k = 1; k <= 2; k++) {
-          const n = at(Math.round(x + (vx / reach) * k), Math.round(y + (vy / reach) * k)), beyond = at(Math.round(x + (vx / reach) * (k + 1)), Math.round(y + (vy / reach) * (k + 1)));
-          if (n < 0 || beyond < 0 || drawnOver[beyond] < 0) continue;
-          for (let j = 1; j <= k; j++) { const c = at(Math.round(x + (vx / reach) * j), Math.round(y + (vy / reach) * j)); if (end) path.push(c); else path.unshift(c); }
-          break;
+        const [px, py] = t.pts[end ? t.pts.length - 1 : 0];
+        let best: Array<[number, number]> | null = null, bd = Infinity;
+        for (let fy = -3; fy <= 3; fy++) for (let fx = -3; fx <= 3; fx++) {
+          const n = at(x + fx, y + fy), far = Math.max(Math.abs(fx), Math.abs(fy));
+          if (n < 0 || far < 2 || !rim[n] || drawnOver[n] < 0) continue;
+          const qx = (x + fx + 0.5) * sx, qy = (y + fy + 0.5) * sy, l = Math.hypot(qx - px, qy - py);
+          if (l >= bd || l > 3 * s) continue;
+          let inLine = 0; const steps = Math.max(2, Math.ceil(l));
+          for (let k = 0; k <= steps; k++) { const X = Math.round(px + ((qx - px) * k) / steps), Y = Math.round(py + ((qy - py) * k) / steps); if (X >= 0 && Y >= 0 && X < W && Y < H && line[Y * W + X]) inLine++; }
+          if (inLine < 0.75 * (steps + 1)) continue;
+          bd = l; best = Array.from({ length: far - 1 }, (_, k) => [Math.round(x + (fx * (k + 1)) / far), Math.round(y + (fy * (k + 1)) / far)] as [number, number]);
         }
+        for (const [cx, cy] of best ?? []) { const c = at(cx, cy); if (c < 0) continue; if (end) path.push(c); else path.unshift(c); }
       }
       // No corner stitch where the line can step across.
       for (let k = path.length - 2; k > 0; k--) {
