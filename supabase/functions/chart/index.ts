@@ -21,6 +21,7 @@ import { tidyLoneStitches } from "./lone-stitches.ts";
 import { enforceMinimumPatch, foldMinorShades, holdColourCount } from "./min-patch.ts";
 import { easeSmallOutlines } from "./small-outlines.ts";
 import { rescueSmallFeatures } from "./small-features.ts";
+import { thinChartedLines } from "./thin-lines.ts";
 // Heritage colour economy (see the step before the three-stitch minimum).
 const HERITAGE_SAME_SHADE = 7;   // CIELAB: shades this close look the same once stitched
 const HERITAGE_SLIVER = 0.01;    // share of the design below which a shade is a sliver
@@ -570,6 +571,7 @@ Deno.serve(async (req) => {
     // overwhelm it, are eased before charting (small-outlines.ts). Flat
     // artwork only; geometric designs and Heritage keep their own handling.
     // The eye finder above has already taken its copy of the picture.
+    let outlinesEased = false;
     if (inputType !== "photo" && !geometric && artStyle !== "heritage") {
       const bm = img.bitmap, n = img.width * img.height;
       const rgb = new Uint8Array(n * 3);
@@ -579,6 +581,7 @@ Deno.serve(async (req) => {
       }
       const eased = easeSmallOutlines(rgb, img.width, img.height, rw);
       console.log("small outlines:", JSON.stringify(eased));
+      outlinesEased = eased.applied;
       if (eased.applied) {
         for (let i = 0; i < n; i++) {
           if (rgb[i * 3] === bm[i * 4] && rgb[i * 3 + 1] === bm[i * 4 + 1] && rgb[i * 3 + 2] === bm[i * 4 + 2]) continue;
@@ -1640,6 +1643,8 @@ Deno.serve(async (req) => {
       // safety valve for linework the fill-oriented derivation cannot see,
       // not a second palette budget.
       const SEGMENT_ADMIT_DE = 12;        // an existing thread this close serves instead
+      const DARK_INK_L = 20;              // a line darker than this has no hue worth matching
+      const DARK_INK_MAX_DL = 30;         // ...and takes the darkest thread if it is this close in lightness
       const SEGMENT_ADMIT_MAX = 4;        // hard cap on newly admitted threads
       const SEGMENT_ADMIT_MIN_CELLS = 3;  // ignore 1-2 cell specks
       let segmentAdmitted = 0;
@@ -1866,7 +1871,23 @@ Deno.serve(async (req) => {
         // A tinted stroke (a pale green stem) must not be stitched in grey or
         // khaki: use the thread already on the chart that is closest in hue.
         const inkLab = rgbToLab(clusterColour[0], clusterColour[1], clusterColour[2]);
-        if (Math.hypot(inkLab[1], inkLab[2]) >= NEUTRAL_SOURCE_CHROMA) {
+        // Near-black ink has no real hue: a black line blended into an orange
+        // fill reads as a faint red-brown, and matching that "hue" picked a
+        // pale pink thread for a cat's whiskers and mouth (Delaney, 29 Dec
+        // 2026). Such a line takes the chart's own darkest thread when one is
+        // close in lightness.
+        let darkInk = false;
+        if (inkLab[0] < DARK_INK_L) {
+          let darkest = -1, darkestL = Infinity;
+          for (let i = 0; i < outPalette.length; i++) {
+            if (bgThreadIdxSet.has(i)) continue;
+            const [pr, pg, pb] = hexToRgb(outPalette[i].hex);
+            const l = rgbToLab(pr, pg, pb)[0];
+            if (l < darkestL) { darkestL = l; darkest = i; }
+          }
+          if (darkest >= 0 && darkestL - inkLab[0] <= DARK_INK_MAX_DL) { segThread = darkest; darkInk = true; }
+        }
+        if (!darkInk && Math.hypot(inkLab[1], inkLab[2]) >= NEUTRAL_SOURCE_CHROMA) {
           const turnTo = (hex: string) => {
             const [pr, pg, pb] = hexToRgb(hex);
             const l = rgbToLab(pr, pg, pb);
@@ -2798,6 +2819,16 @@ Deno.serve(async (req) => {
         symMap[String(bgIdx)] = BACKGROUND_SYMBOL;
         console.log("background:", JSON.stringify({ stitches: bgFound.cells.length, shownAs: outPalette[from].hex }));
       }
+    }
+
+    // On a small flat motif whose lines are kept (not eased away above), a
+    // line thinner than a stitch in the picture is charted one stitch wide, a
+    // diagonal stepping one stitch at a time (thin-lines.ts; Delaney, 29 Dec
+    // 2026: a small cat's outline overwhelmed it and its whiskers came out in
+    // blocks). Eyes are left as placed.
+    if (!outlinesEased && inputType !== "photo" && !geometric && artStyle !== "heritage") {
+      const thin = thinChartedLines(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, outPalette, outUsage, eyeCells, placedOnPurpose);
+      console.log("thin lines:", JSON.stringify(thin));
     }
 
     // The number of colours asked for is the number given (min-patch.ts).
