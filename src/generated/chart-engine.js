@@ -15186,8 +15186,174 @@ function straightenThinLines(grid, W, H, usage, keep, ground = -1, minSpan = 12,
   return report;
 }
 
-// ../../supabase/functions/chart/rect-structures.ts
+// ../../supabase/functions/chart/soft-fringe.ts
 function lab13(r, g, b) {
+  const f = (c) => {
+    c /= 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  };
+  const R = f(r), G = f(g), B = f(b);
+  const X = (R * 0.4124 + G * 0.3576 + B * 0.1805) / 0.95047, Y = R * 0.2126 + G * 0.7152 + B * 0.0722, Z = (R * 0.0193 + G * 0.1192 + B * 0.9505) / 1.08883;
+  const h2 = (t) => t > 8856e-6 ? Math.cbrt(t) : 7.787 * t + 16 / 116;
+  return [116 * h2(Y) - 16, 500 * (h2(X) - h2(Y)), 200 * (h2(Y) - h2(Z))];
+}
+var RING_SHARE = 0.6;
+var BAND_SHARE_MAX = 0.15;
+var REAL_SHARE_MIN = 0.25;
+var MIN_SIDE_GAP = 15;
+var maxOffFor = (gap) => Math.max(18, 0.12 * gap);
+function isBlend(t, g, a, tl, gl, al) {
+  if (Math.hypot(al[0] - gl[0], al[1] - gl[1], al[2] - gl[2]) < MIN_SIDE_GAP) return false;
+  if (tl[0] < Math.min(gl[0], al[0]) - 3 || tl[0] > Math.max(gl[0], al[0]) + 3) return false;
+  const d0 = a[0] - g[0], d1 = a[1] - g[1], d2 = a[2] - g[2];
+  const dd = d0 * d0 + d1 * d1 + d2 * d2;
+  const s = ((t[0] - g[0]) * d0 + (t[1] - g[1]) * d1 + (t[2] - g[2]) * d2) / dd;
+  if (s < 0.1 || s > 0.85) return false;
+  const r0 = t[0] - g[0] - s * d0, r1 = t[1] - g[1] - s * d1, r2 = t[2] - g[2] - s * d2;
+  return Math.sqrt(r0 * r0 + r1 * r1 + r2 * r2) <= maxOffFor(Math.sqrt(dd));
+}
+function clearSoftFringe(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteRgb, ground, usage, keep) {
+  const report = { threads: [], toShape: 0, toGround: 0, stitches: 0 };
+  if (!paletteRgb[ground]) return report;
+  const N = W * H;
+  const labs = paletteRgb.map((c) => c ? lab13(c[0], c[1], c[2]) : null);
+  const nearGround = (c, r) => {
+    const cx = c % W, cy = c / W | 0;
+    for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
+      if (!dx && !dy) continue;
+      const x = cx + dx, y = cy + dy;
+      if (x < 0 || y < 0 || x >= W || y >= H) continue;
+      if (grid[y * W + x] === ground) return true;
+    }
+    return false;
+  };
+  const all = /* @__PURE__ */ new Map(), along = /* @__PURE__ */ new Map();
+  for (let c = 0; c < N; c++) {
+    const v = grid[c];
+    if (v === ground || !labs[v]) continue;
+    all.set(v, (all.get(v) ?? 0) + 1);
+    if (nearGround(c, 2)) along.set(v, (along.get(v) ?? 0) + 1);
+  }
+  const ring = /* @__PURE__ */ new Set();
+  for (const [v, n] of all) {
+    if (n < 3 || (along.get(v) ?? 0) < n * RING_SHARE) continue;
+    let blend = false;
+    for (const [a] of all) if (a !== v && labs[a] && isBlend(paletteRgb[v], paletteRgb[ground], paletteRgb[a], labs[v], labs[ground], labs[a])) {
+      blend = true;
+      break;
+    }
+    if (blend) ring.add(v);
+  }
+  if (!ring.size) return report;
+  {
+    const rgb4 = unblendSoftEdges(src instanceof Uint8Array ? src : Uint8Array.from(src), srcW, srcH);
+    const threads = [...all.keys(), ground].filter((v) => labs[v]);
+    const cache = /* @__PURE__ */ new Map();
+    const real = /* @__PURE__ */ new Map();
+    for (let p = 0; p < srcW * srcH; p++) {
+      const r = rgb4[p * 3], g = rgb4[p * 3 + 1], b = rgb4[p * 3 + 2];
+      const key = r >> 2 << 12 | g >> 2 << 6 | b >> 2;
+      let t = cache.get(key);
+      if (t === void 0) {
+        const l = lab13(r, g, b);
+        let best = -1, bd = Infinity;
+        for (const i of threads) {
+          const m = labs[i];
+          const d = (l[0] - m[0]) ** 2 + (l[1] - m[1]) ** 2 + (l[2] - m[2]) ** 2;
+          if (d < bd) {
+            bd = d;
+            best = i;
+          }
+        }
+        t = best;
+        cache.set(key, t);
+      }
+      if (ring.has(t)) real.set(t, (real.get(t) ?? 0) + 1);
+    }
+    const perStitch = srcW / rw * (srcH / rh);
+    for (const v of [...ring]) if ((real.get(v) ?? 0) >= (all.get(v) ?? 0) * perStitch * REAL_SHARE_MIN) ring.delete(v);
+    if (!ring.size) return report;
+  }
+  const sx = srcW / rw, sy = srcH / rh;
+  const readCell = (c, a) => {
+    const out = { ground: 0, side: 0, other: 0, band: 0, n: 0 };
+    const gx = c % W - ox, gy = (c / W | 0) - oy;
+    if (gx < 0 || gy < 0 || gx >= rw || gy >= rh) return out;
+    const G = paletteRgb[ground], A = paletteRgb[a];
+    const d0 = A[0] - G[0], d1 = A[1] - G[1], d2 = A[2] - G[2];
+    const dd = d0 * d0 + d1 * d1 + d2 * d2;
+    const maxOff = maxOffFor(Math.sqrt(dd));
+    const bins = new Array(10).fill(0);
+    const x0 = Math.floor(gx * sx), x1 = Math.max(x0 + 1, Math.floor((gx + 1) * sx));
+    const y0 = Math.floor(gy * sy), y1 = Math.max(y0 + 1, Math.floor((gy + 1) * sy));
+    for (let y = y0; y < Math.min(y1, srcH); y++) for (let x = x0; x < Math.min(x1, srcW); x++) {
+      const p = (y * srcW + x) * 3;
+      const q0 = src[p] - G[0], q1 = src[p + 1] - G[1], q2 = src[p + 2] - G[2];
+      out.n++;
+      const t = Math.min(1, Math.max(0, (q0 * d0 + q1 * d1 + q2 * d2) / dd));
+      const r0 = q0 - t * d0, r1 = q1 - t * d1, r2 = q2 - t * d2;
+      if (r0 * r0 + r1 * r1 + r2 * r2 > maxOff * maxOff * 4) {
+        out.other++;
+        continue;
+      }
+      if (t < 0.5) out.ground++;
+      else out.side++;
+      if (t > 0.1 && t < 0.9) bins[Math.min(9, Math.floor(t * 10))]++;
+    }
+    out.band = Math.max(...bins);
+    return out;
+  };
+  const touched = /* @__PURE__ */ new Set();
+  for (let pass = 0; pass < 2; pass++) {
+    const moves = [];
+    for (let c = 0; c < N; c++) {
+      const v = grid[c];
+      if (!ring.has(v) || keep[c]) continue;
+      const cx = c % W, cy = c / W | 0;
+      let touchesGround = false;
+      const beside = /* @__PURE__ */ new Map();
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        if (!dx && !dy) continue;
+        const x = cx + dx, y = cy + dy;
+        if (x < 0 || y < 0 || x >= W || y >= H) continue;
+        const u = grid[y * W + x];
+        if (u === ground) touchesGround = true;
+        else if (u !== v && labs[u]) beside.set(u, (beside.get(u) ?? 0) + 1);
+      }
+      if (!touchesGround || !beside.size) continue;
+      const sides = [...beside.keys()].filter((a) => isBlend(paletteRgb[v], paletteRgb[ground], paletteRgb[a], labs[v], labs[ground], labs[a]));
+      if (!sides.length) continue;
+      let best = null, side = -1;
+      for (const a of sides) {
+        const r = readCell(c, a);
+        if (!best || r.ground + r.side > best.ground + best.side) {
+          best = r;
+          side = a;
+        }
+      }
+      if (!best || !best.n) continue;
+      if (best.other > best.n * 0.5 || best.band > best.n * BAND_SHARE_MAX) continue;
+      const to = best.side > best.ground ? side : ground;
+      moves.push([c, to]);
+    }
+    if (!moves.length) break;
+    for (const [c, to] of moves) {
+      const from = grid[c];
+      grid[c] = to;
+      usage[String(from)] = Math.max(0, (usage[String(from)] ?? 0) - 1);
+      usage[String(to)] = (usage[String(to)] ?? 0) + 1;
+      touched.add(from);
+      if (to === ground) report.toGround++;
+      else report.toShape++;
+    }
+  }
+  report.threads = [...touched];
+  report.stitches = report.toGround + report.toShape;
+  return report;
+}
+
+// ../../supabase/functions/chart/rect-structures.ts
+function lab14(r, g, b) {
   const f = (c) => {
     c /= 255;
     return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
@@ -15205,7 +15371,7 @@ function rectStructures(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteRgb,
   const rgb4 = unblendSoftEdges(src instanceof Uint8Array ? src : Uint8Array.from(src), srcW, srcH);
   const threads = paletteRgb.map((c, i) => c ? i : -1).filter((i) => i >= 0);
   if (!threads.length) return report;
-  const labs = paletteRgb.map((c) => c ? lab13(c[0], c[1], c[2]) : null);
+  const labs = paletteRgb.map((c) => c ? lab14(c[0], c[1], c[2]) : null);
   const cache = /* @__PURE__ */ new Map();
   const label = new Int16Array(P);
   for (let p = 0; p < P; p++) {
@@ -15213,7 +15379,7 @@ function rectStructures(src, srcW, srcH, grid, W, H, rw, rh, ox, oy, paletteRgb,
     const key = r >> 2 << 12 | g >> 2 << 6 | b >> 2;
     let t = cache.get(key);
     if (t === void 0) {
-      const l = lab13(r, g, b);
+      const l = lab14(r, g, b);
       let best = -1, bd = Infinity;
       for (const i of threads) {
         const m = labs[i];
@@ -16380,10 +16546,10 @@ function reserveNeutralTones(samples, alreadyUsed) {
   const bands = /* @__PURE__ */ new Map();
   for (let i = 0; i < samples.length; i++) {
     if (alreadyUsed.has(i)) continue;
-    const lab15 = rgbToLabLocal(samples[i][0], samples[i][1], samples[i][2]);
-    const chroma = Math.sqrt(lab15[1] * lab15[1] + lab15[2] * lab15[2]);
+    const lab16 = rgbToLabLocal(samples[i][0], samples[i][1], samples[i][2]);
+    const chroma = Math.sqrt(lab16[1] * lab16[1] + lab16[2] * lab16[2]);
     if (chroma > NEUTRAL_MAX_CHROMA) continue;
-    const band = Math.floor(lab15[0] / NEUTRAL_BAND_L);
+    const band = Math.floor(lab16[0] / NEUTRAL_BAND_L);
     let e = bands.get(band);
     if (!e) {
       e = { idx: [], r: 0, g: 0, b: 0 };
@@ -16971,7 +17137,7 @@ async function findEyePoints(imageDataUri) {
     clearTimeout(timer);
   }
 }
-function lab14(r, g, b) {
+function lab15(r, g, b) {
   const f = (v) => {
     v /= 255;
     return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
@@ -16989,11 +17155,11 @@ var EYE_STEP = 8;
 var GOOD_MATCH = 15;
 function placeEyes(points, src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy, palette, usage, excludeIds, addThread) {
   const pxPerCell = srcW / rw;
-  const L = (i) => lab14(src[i * 3], src[i * 3 + 1], src[i * 3 + 2])[0];
+  const L = (i) => lab15(src[i * 3], src[i * 3 + 1], src[i * 3 + 2])[0];
   const placed = [];
   const palLab = () => palette.map((p) => {
     const [r, g, b] = hexRgb(p.hex);
-    return lab14(r, g, b);
+    return lab15(r, g, b);
   });
   for (const p of points) {
     const px = Math.round(p.x * (srcW - 1)), py = Math.round(p.y * (srcH - 1));
@@ -17034,7 +17200,7 @@ function placeEyes(points, src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy, 
     }
     const ex = sx / core.length, ey = sy / core.length;
     const pupil = [cr / core.length, cg / core.length, cb / core.length];
-    const pupilLab = lab14(...pupil);
+    const pupilLab = lab15(...pupil);
     const gx = Math.floor(ex * rw / srcW) + ox, gy = Math.floor(ey * rh / srcH) + oy;
     if (gx < 0 || gy < 0 || gx >= gridW || gy >= gridH) continue;
     const cell = gy * gridW + gx;
@@ -19147,10 +19313,10 @@ function rgbToLab2(r, g, b) {
     const key = r << 16 | g << 8 | b;
     const hit = LAB_CACHE.get(key);
     if (hit) return [hit[0], hit[1], hit[2]];
-    const lab15 = rgbToLabExact(r, g, b);
+    const lab16 = rgbToLabExact(r, g, b);
     if (LAB_CACHE.size > 2e5) LAB_CACHE.clear();
-    LAB_CACHE.set(key, lab15);
-    return [lab15[0], lab15[1], lab15[2]];
+    LAB_CACHE.set(key, lab16);
+    return [lab16[0], lab16[1], lab16[2]];
   }
   return rgbToLabExact(r, g, b);
 }
@@ -19301,12 +19467,12 @@ function enforceColourCeiling(colours, ceiling) {
 }
 var labCache = /* @__PURE__ */ new WeakMap();
 function getLabs(colours) {
-  let lab15 = labCache.get(colours);
-  if (!lab15) {
-    lab15 = colours.map((c) => rgbToLab2(c[0], c[1], c[2]));
-    labCache.set(colours, lab15);
+  let lab16 = labCache.get(colours);
+  if (!lab16) {
+    lab16 = colours.map((c) => rgbToLab2(c[0], c[1], c[2]));
+    labCache.set(colours, lab16);
   }
-  return lab15;
+  return lab16;
 }
 function nearestRgbIndex(rgb4, colours) {
   const labs = getLabs(colours);
@@ -20381,10 +20547,10 @@ function areaAverageResize(src, rw, rh) {
           pxG[i] = pg;
           pxB[i] = pb;
           pxA[i] = pa;
-          const lab15 = rgbToLab2(pr, pg, pb);
-          pxL[i] = lab15[0];
-          pxLa[i] = lab15[1];
-          pxLb[i] = lab15[2];
+          const lab16 = rgbToLab2(pr, pg, pb);
+          pxL[i] = lab16[0];
+          pxLa[i] = lab16[1];
+          pxLb[i] = lab16[2];
           rSum += pr;
           gSum += pg;
           bSum += pb;
@@ -22644,6 +22810,8 @@ Deno.serve(async (req) => {
       const flatBg = [...et].sort((a, b) => b[1] - a[1])[0]?.[0];
       if (flatBg !== void 0) {
         const fprgb = outPalette.map((p) => !p || p.id === "BG" || String(p.id).includes("NOT_STITCHABLE") ? null : hexToRgb2(p.hex));
+        const fringe = clearSoftFringe(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, fprgb, flatBg, outUsage, eyeCells);
+        if (fringe.stitches) console.log("soft fringe cleared:", JSON.stringify(fringe));
         const fitFlat = fitSilhouettes(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, fprgb, flatBg, outUsage, structuralProtected, void 0, new Uint8Array(gridW * gridH), true);
         console.log("flat straight edges fitted:", JSON.stringify(fitFlat));
       }

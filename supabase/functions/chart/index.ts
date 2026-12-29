@@ -32,6 +32,7 @@ import { keepDetails } from "./detail-keep.ts";
 import { trimToPicture } from "./edge-trim.ts";
 import { regulariseWindows } from "./window-regularise.ts";
 import { straightenThinLines } from "./straight-lines.ts";
+import { clearSoftFringe } from "./soft-fringe.ts";
 import { rectStructures } from "./rect-structures.ts";
 import { holeFill, gapBridge } from "./cleanup-passes.ts";
 import { mergeNearDuplicatePaletteEntries, cullTinyEntries } from "./palette-merge.ts";
@@ -2719,6 +2720,10 @@ Deno.serve(async (req) => {
       const flatBg = [...et].sort((a, b) => b[1] - a[1])[0]?.[0];
       if (flatBg !== undefined) {
         const fprgb = outPalette.map((p) => (!p || p.id === "BG" || String(p.id).includes("NOT_STITCHABLE") ? null : hexToRgb(p.hex))) as ([number, number, number] | null)[];
+        // No pale outline round the motif where the picture has only a soft
+        // edge (soft-fringe.ts), before the edges are fitted.
+        const fringe = clearSoftFringe(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, fprgb, flatBg, outUsage, eyeCells);
+        if (fringe.stitches) console.log("soft fringe cleared:", JSON.stringify(fringe));
         const fitFlat = fitSilhouettes(srcPixelRgb, srcW, srcH, remapped, gridW, gridH, rw, rh, ox, oy, fprgb, flatBg, outUsage, structuralProtected, undefined, new Uint8Array(gridW * gridH), true);
         console.log("flat straight edges fitted:", JSON.stringify(fitFlat));
       }
