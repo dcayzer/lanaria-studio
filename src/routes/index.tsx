@@ -3485,16 +3485,28 @@ function Index() {
       setIsCharting(true);
       setChartError(null);
       setChartData(null);
+      let stage = "starting the blank canvas";
       try {
         const blank = buildBlankChart(w, h, ivory);
-        const finalChart = recomposeChart(blank, true);
+        stage = "adding lettering, border and motifs";
+        // A picture charted earlier is kept as its own motif ("picture-…").
+        // A blank canvas has no picture, and the design preview doesn't draw
+        // that copy, so it is left off here too, as charting a new picture
+        // does -- nothing turns up on the chart that the preview didn't show.
+        const motifsNow = placedMotifs.filter((m) => !m.instanceId.startsWith("picture-"));
+        if (motifsNow.length !== placedMotifs.length) setPlacedMotifs(motifsNow);
+        const finalChart = recomposeChart(blank, true, motifsNow);
+        stage = "showing the chart";
         chartBaseRef.current = blank;
         lastCompositeRef.current = finalChart;
         setChartData(finalChart);
         setProgressGrid(makeProgressGrid(finalChart.width, finalChart.height));
       } catch (err) {
         console.error(err);
-        setChartError("Sorry, we couldn't build your blank chart. Please try again.");
+        // Say where it stopped and why, as the picture path does, so the
+        // cause can be seen from the message alone.
+        const detail = err instanceof Error ? err.message : String(err);
+        setChartError(`Sorry, we couldn't build your blank chart. Please try again. (Stopped while ${stage}: ${detail})`);
       } finally {
         setIsCharting(false);
       }
