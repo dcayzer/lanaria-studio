@@ -18,7 +18,12 @@
 //   6. Small parts that stand out (an eye, a nose, spots) always get their
 //      stitches.
 //
+// Before any of that, the picture's straight lines are fitted to the grid
+// together (straight.ts), so that a window's panes come out alike.
+//
 // Pure functions on pixels and grids: no thread brand, no network.
+
+import { fitStraights } from "./straight.ts";
 
 export type RedrawReport = {
   used: boolean;
@@ -32,6 +37,8 @@ export type RedrawReport = {
   strokes?: number;
   strokesDropped?: number;
   parts?: number;
+  /** Straight sides fitted to the grid. */
+  sides?: number;
 };
 
 export type Redrawn = {
@@ -51,6 +58,8 @@ const MIN_COLOUR_SHARE = 0.0002; // a colour must cover this much of the picture
 const MAX_REDRAW_COLOURS = 24;
 const FRAME_PLAIN = 0.85;    // share of the picture's edge that must be plain ground
 const FLAT_SHARE = 0.3;      // share of the motif that must be flat colour
+const SOFT_LINE_DE = 30;     // a line with no flat part must be this near its thread colour...
+const SOFT_LINE_STEP = 18;   // ...and this much darker or paler than what is on both sides
 const LINE_MAX = 2.6;        // a line is narrower than this, in stitches
 const BOLD_LINE = 1.7;       // from this width a line is charted two stitches wide
 const LINE_DL = 15;          // a dark line is this much darker than what it lies on
@@ -229,6 +238,14 @@ function centreLines(mask: Uint8Array, W: number, H: number): Uint8Array {
   return m;
 }
 
+/** How wide the lines of a mask usually are, in pixels. */
+function widthAlong(line: Uint8Array, W: number, H: number, sk = centreLines(line, W, H)): number {
+  const { d2 } = nearest((i) => !line[i], W, H), w: number[] = [];
+  for (let i = 0; i < line.length; i++) if (sk[i]) w.push(2 * Math.sqrt(d2[i]) - 1);
+  w.sort((a, b) => a - b);
+  return w.length ? w[w.length >> 1] : 0;
+}
+
 // ------------------------------------------------------------------- reading
 
 type Picture = {
@@ -330,9 +347,48 @@ function readColours(rgb: Uint8Array, W: number, H: number, maxColours: number):
     }
     colour[i] = best; sure[i] = flat[i];
   }
+  // A line can be so thin or so soft that no part of it is flat, and it would be
+  // lost. Its middle is still the darkest (or palest) pixel on the way across,
+  // which the edge between two colours never is. What is on each side has washed
+  // into it, so its own colour is at least as dark (or as pale) as it looks.
+  const reach = Math.max(3, Math.round(W / 128)), soft = new Int16Array(N).fill(-1);
+  // How far lightness goes on rising (way 1) or falling (way -1) from a pixel.
+  const climb = (i: number, step: number, room: number, way: number) => {
+    let top = lab[i * 3];
+    for (let r = 1; r <= reach && r <= room; r++) { const v = lab[(i + step * r) * 3]; if ((v - top) * way < -0.5) break; top = v; }
+    return (top - lab[i * 3]) * way;
+  };
+  for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
+    const i = y * W + x, L = lab[i * 3];
+    if (flat[i]) continue;
+    let way = 0;
+    for (const v of [-1, 1]) if (!way) {
+      if (climb(i, -1, x, -v) > SOFT_LINE_STEP && climb(i, 1, W - 1 - x, -v) > SOFT_LINE_STEP) way = v;
+      else if (climb(i, -W, y, -v) > SOFT_LINE_STEP && climb(i, W, H - 1 - y, -v) > SOFT_LINE_STEP) way = v;
+    }
+    if (!way) continue;
+    let bd = SOFT_LINE_DE, bk = -1;
+    for (let k = 0; k < labs.length; k++) {
+      if ((labs[k][0] - L) * way < -4) continue;
+      const d = Math.hypot(L - labs[k][0], lab[i * 3 + 1] - labs[k][1], lab[i * 3 + 2] - labs[k][2]);
+      if (d < bd) { bd = d; bk = k; }
+    }
+    if (bk < 0) continue;
+    // The tip of something that is flat close by has its colour already.
+    let had = false;
+    for (let dy = -4; dy <= 4 && !had; dy += 2) for (let dx = -4; dx <= 4; dx += 2) { const X = x + dx, Y = y + dy; if (X >= 0 && Y >= 0 && X < W && Y < H && flat[Y * W + X] && colour[Y * W + X] === bk) { had = true; break; } }
+    if (!had) soft[i] = bk;
+  }
+  // A line, not the odd pixel where three colours meet.
+  for (const b of blobs(soft, W, H, true)) if (b.px.length >= W / 100) for (const i of b.px) { colour[i] = soft[i]; sure[i] = 1; }
   const { idx } = nearest((i) => sure[i] === 1, W, H);
   const out = new Uint8Array(N);
   for (let i = 0; i < N; i++) out[i] = colour[idx[i]];
+  // Specks of a few pixels, left at soft corners, belong to what is round them.
+  const least = Math.max(3, Math.round(N / 150000)), keep = new Uint8Array(N).fill(1);
+  let specks = 0;
+  for (const b of blobs(out, W, H, true)) if (b.px.length < least) { specks++; for (const i of b.px) keep[i] = 0; }
+  if (specks) { const { idx: to } = nearest((i) => keep[i] === 1, W, H); for (let i = 0; i < N; i++) if (!keep[i] && to[i] >= 0) out[i] = out[to[i]]; }
   return { colour: out, labs, rgbs };
 }
 
@@ -477,15 +533,55 @@ function straighten(pts: Array<[number, number]>, tol: number, ring: boolean): A
   return out;
 }
 
+/**
+ * The middle of a line cuts the corner where it turns; where two straight runs
+ * meet square, the corner is put back.
+ */
+function squareUp(pts: Array<[number, number]>, ring: boolean, s: number): Array<[number, number]> {
+  let p = pts;
+  if (ring && p.length > 3) {
+    // Start a ring half way along its longest run, so that no corner is at the join.
+    const q = p[0][0] === p[p.length - 1][0] && p[0][1] === p[p.length - 1][1] ? p.slice(0, -1) : p, n = q.length;
+    let k = 0, far = -1;
+    for (let i = 0; i < n; i++) { const [a, b] = [q[i], q[(i + 1) % n]], l = Math.hypot(a[0] - b[0], a[1] - b[1]); if (l > far) { far = l; k = i; } }
+    const a = q[k], b = q[(k + 1) % n], m: [number, number] = [Math.round((a[0] + b[0]) / 2), Math.round((a[1] + b[1]) / 2)];
+    p = [m, ...Array.from({ length: n }, (_, i) => q[(k + 1 + i) % n]), m];
+  }
+  // 1 level, 2 upright, 0 neither.
+  const way = (a: [number, number], b: [number, number]) => { const dx = Math.abs(a[0] - b[0]), dy = Math.abs(a[1] - b[1]); return dx >= 1.2 * s && dy < 0.35 * s ? 1 : dy >= 1.2 * s && dx < 0.35 * s ? 2 : 0; };
+  const out: Array<[number, number]> = [p[0]];
+  for (let i = 1; i < p.length; i++) {
+    const before = p[i - 1], a = p[i];
+    // The run after this one, past the few pixels of the turn.
+    let j = i;
+    while (j + 2 < p.length && !(j > i && way(p[j], p[j + 1])) && Math.hypot(p[j + 1][0] - a[0], p[j + 1][1] - a[1]) < 1.2 * s) j++;
+    const w0 = way(before, a), w1 = j > i && j + 1 < p.length ? way(p[j], p[j + 1]) : 0;
+    if (w0 && w1 && w0 !== w1) { out.push(w0 === 1 ? [p[j][0], a[1]] : [a[0], p[j][1]]); i = j; }
+    else out.push(a);
+  }
+  // A run that is level or upright, but for a pixel or two at one end, is so all along.
+  for (let i = 1; i < out.length; i++) {
+    const [ax, ay] = out[i - 1], [bx, by] = out[i], dx = Math.abs(ax - bx), dy = Math.abs(ay - by);
+    if (dx >= 1.2 * s && dy < Math.min(0.35 * s, 0.12 * dx)) { const y = (ay + by) / 2; out[i - 1] = [ax, y]; out[i] = [bx, y]; }
+    else if (dy >= 1.2 * s && dx < Math.min(0.35 * s, 0.12 * dy)) { const x = (ax + bx) / 2; out[i - 1] = [x, ay]; out[i] = [x, by]; }
+  }
+  if (ring && out.length > 3) out[0] = [...out[out.length - 1]];
+  return out;
+}
+
 // ------------------------------------------------------------------ redrawing
 
+/** The picture once its straight lines have been fitted: already in place, so it is not moved again. */
+type Fitted = Picture & { line: Uint8Array; darkLine: Uint8Array; sides: number; cellX: number | null; cellY: number | null };
+
 export function redrawMotif(
-  rgbIn: Uint8Array, W: number, H: number, gridW: number, gridH: number, maxColours = MAX_REDRAW_COLOURS,
+  rgbIn: Uint8Array, W: number, H: number, gridW: number, gridH: number, maxColours = MAX_REDRAW_COLOURS, fitted?: Fitted,
 ): { drawn: Redrawn | null; report: RedrawReport } {
   const sx = W / gridW, sy = H / gridH, s = (sx + sy) / 2, N = W * H, G = gridW * gridH;
   const report: RedrawReport = { used: false, pxPerStitch: Math.round(s * 10) / 10 };
   const no = (why: string) => { report.why = why; return { drawn: null, report }; };
-  const read = readColours(rgbIn, W, H, Math.min(maxColours, MAX_REDRAW_COLOURS));
+  if (fitted) report.sides = fitted.sides;
+  const read = fitted ?? readColours(rgbIn, W, H, Math.min(maxColours, MAX_REDRAW_COLOURS));
   if (typeof read === "string") return no(read);
   let colour = read.colour;
   const { labs, rgbs } = read;
@@ -573,6 +669,7 @@ export function redrawMotif(
       if (joined > 0.3 * n) for (const i of b.px) line[i] = 1;
     }
   }
+  const darkLine = line.slice();
   for (const { b, k } of pale) {
     const e = extents(b, W);
     const lengthy = (b.px.length / Math.max(1, e.long)) < 1.1 * s; // thin along its whole length
@@ -582,6 +679,21 @@ export function redrawMotif(
     for (const i of b.px) for (const d of [-3, 3, -3 * W, 3 * W]) if (i + d >= 0 && i + d < N && line[i + d]) ink++;
     for (const [c, w] of near) { n += w; if (w > top) { top = w; topK = c; } }
     if (n && top >= 0.75 * n && ink < 0.25 * n && dist(labs[topK], labs[k]) >= LINE_DE) for (const i of b.px) line[i] = 1;
+  }
+
+  // Once fitted, the same things are lines as before: a slope is thicker now
+  // than the lines beside it, and a pane may be as narrow as one.
+  if (fitted) {
+    const v = new Int16Array(N), inkOf = new Float64Array(K);
+    let all = 0;
+    for (let i = 0; i < N; i++) if (fitted.darkLine[i]) { inkOf[colour[i]]++; all++; }
+    for (let i = 0; i < N; i++) v[i] = line[i] && !fitted.darkLine[i] ? colour[i] : -1;
+    line = fitted.darkLine;
+    for (const b of blobs(v, W, H, true)) {
+      let was = 0;
+      for (const i of b.px) was += fitted.line[i];
+      if (was >= 0.4 * b.px.length || inkOf[v[b.px[0]]] > 0.2 * all) for (const i of b.px) line[i] = 1;
+    }
   }
 
   // --- The ground around the motif: what the picture's edge reaches without
@@ -603,8 +715,24 @@ export function redrawMotif(
     // snowman drawn with a loose line) is still a shape.
     flood(0.8, 6);
     flood(0.6, 0);
+    // What was sealed over goes with the ground it opens on to, not with
+    // whatever is nearest across a line (a strip of wall beside a window).
+    const queue = new Int32Array(N);
+    let end = 0;
+    for (let i = 0; i < N; i++) if (part[i] > 0) queue[end++] = i;
+    for (let q = 0; q < end; q++) {
+      const i = queue[q], x = i % W;
+      if (x > 0 && !part[i - 1] && isGround(i - 1)) { part[i - 1] = part[i]; queue[end++] = i - 1; }
+      if (x < W - 1 && !part[i + 1] && isGround(i + 1)) { part[i + 1] = part[i]; queue[end++] = i + 1; }
+      if (i >= W && !part[i - W] && isGround(i - W)) { part[i - W] = part[i]; queue[end++] = i - W; }
+      if (i < N - W && !part[i + W] && isGround(i + W)) { part[i + W] = part[i]; queue[end++] = i + W; }
+    }
     const { idx } = nearest((i) => part[i] > 0, W, H);
     for (let i = 0; i < N; i++) if (isGround(i) && (idx[i] < 0 || part[idx[i]] === 1)) outside[i] = 1;
+    // A speck shut inside the motif is not a way through to the ground.
+    const v = new Int8Array(N).fill(-1);
+    for (let i = 0; i < N; i++) if (outside[i]) v[i] = 1;
+    for (const p of blobs(v, W, H, true)) if (p.px.length < 0.3 * s * s) for (const i of p.px) outside[i] = 0;
   }
 
   // --- 2. Is it the same on both sides? If so its middle goes on the middle of
@@ -618,10 +746,11 @@ export function redrawMotif(
   const bx = box();
   if (bx.x1 < 0) return no("blank");
   const { d2: toLine } = nearest((i) => line[i] === 1, W, H);
-  const mirrorLine = (down: boolean): { at: number; odd: Uint8Array } | null => {
+  const mirrorLine = (down: boolean, known?: number | null): { at: number; odd: Uint8Array } | null => {
+    if (known === null) return null; // looked for already, and not found
     // Try mirror lines near the middle, on a coarse sample first.
     const lo = down ? bx.y0 : bx.x0, hi = down ? bx.y1 : bx.x1, c0 = (lo + hi) / 2, st = Math.max(1, Math.round(s / 8));
-    const score = (c: number) => {
+    const score = (c: number, st: number) => {
       let same = 0, n = 0;
       for (let y = bx.y0; y <= bx.y1; y += st) for (let x = bx.x0; x <= bx.x1; x += st) {
         const X = down ? x : Math.round(2 * c - x), Y = down ? Math.round(2 * c - y) : y;
@@ -632,9 +761,12 @@ export function redrawMotif(
       return n ? same / n : 0;
     };
     let best = -1, at = c0;
-    const reach = Math.max(0.8 * s, 0.06 * (hi - lo));
-    for (let c = c0 - reach; c <= c0 + reach; c += Math.max(0.5, s / 12)) { const v = score(c) - Math.abs(c - c0) * 1e-6; if (v > best) { best = v; at = c; } }
-    if (best < 0.55) return null;
+    const reach = Math.max(0.8 * s, 0.06 * (hi - lo)), fine = Math.max(0.5, s / 12);
+    const look = (from: number, to: number, by: number, st: number) => { best = -1; let b = at; for (let c = from; c <= to; c += by) { const v = score(c, st) - Math.abs(c - c0) * 1e-6; if (v > best) { best = v; b = c; } } at = b; };
+    if (known !== undefined) { at = (known + 0.5) * (down ? sy : sx) - 0.5; best = score(at, st); }
+    else { look(c0 - reach, c0 + reach, 3 * fine, 3 * st); look(at - 4 * fine, at + 4 * fine, fine, st); }
+    const settled = known !== undefined; // decided before the lines were fitted
+    if (!settled && best < 0.55) return null;
     // Only a difference with some body to it counts: a line a pixel or two off does not.
     const diff = new Uint8Array(N);
     let motif = 0;
@@ -650,11 +782,11 @@ export function redrawMotif(
     const off = opened(shape, W, H, 0.4 * s);
     let offN = 0;
     for (let i = 0; i < N; i++) if (off[i] && !outside[i]) offN++;
-    if (offN > MIRROR_SHAPE * motif) return null;
+    if (!settled && offN > MIRROR_SHAPE * motif) return null;
     const odd = opened(diff, W, H, 0.4 * s);
     let n = 0;
     for (let i = 0; i < N; i++) if (odd[i] && !outside[i]) n++;
-    if (n > (down ? MIRROR_ODD_DOWN : MIRROR_ODD) * motif) return null;
+    if (!settled && n > (down ? MIRROR_ODD_DOWN : MIRROR_ODD) * motif) return null;
     // Lines must have their twins too (a face is round, but its mouth has none
     // above its eyes). The few that do not are among the parts that differ.
     let lines = 0, alone = 0;
@@ -664,14 +796,15 @@ export function redrawMotif(
       lines++;
       if (X < 0 || Y < 0 || X >= W || Y >= H || toLine[Y * W + X] > near) { alone++; lone[i] = 1; }
     }
-    if (alone > MIRROR_LONE * lines) return null;
+    if (!settled && alone > MIRROR_LONE * lines) return null;
     if (alone) { const wide = within(lone, W, H, 0.5 * s); for (let i = 0; i < N; i++) if (wide[i]) odd[i] = 1; }
     return { at, odd };
   };
-  const across = mirrorLine(false), down = mirrorLine(true);
+  const across = mirrorLine(false, fitted?.cellX), down = mirrorLine(true, fitted?.cellY);
   report.mirroredAcross = !!across; report.mirroredDown = !!down;
-  const shiftTo = (at: number, step: number) => { const cell = Math.floor(at / step); return { cell, by: Math.round((cell + 0.5) * step - at - 0.5) }; };
-  const ax = across ? shiftTo(across.at, sx) : null, ay = down ? shiftTo(down.at, sy) : null;
+  const shiftTo = (at: number, step: number, cellNow: number | null | undefined) => {
+    if (cellNow !== null && cellNow !== undefined) return { cell: cellNow, by: 0 }; const cell = Math.floor(at / step); return { cell, by: Math.round((cell + 0.5) * step - at - 0.5) }; };
+  const ax = across ? shiftTo(across.at, sx, fitted?.cellX) : null, ay = down ? shiftTo(down.at, sy, fitted?.cellY) : null;
   const move = <T extends Uint8Array>(m: T, dx: number, dy: number, blank: number): T => {
     if (!dx && !dy) return m;
     const out = new Uint8Array(N).fill(blank) as T;
@@ -711,7 +844,7 @@ export function redrawMotif(
   let dx = ax ? ax.by : 0, dy = ay ? ay.by : 0;
   {
     const st = Math.max(1, Math.round(s / 8));
-    const tryX = ax ? [dx] : [-0.33, 0, 0.33].map((v) => Math.round(v * sx)), tryY = ay ? [dy] : [-0.33, 0, 0.33].map((v) => Math.round(v * sy));
+    const tryX = ax || fitted ? [dx] : [-0.33, 0, 0.33].map((v) => Math.round(v * sx)), tryY = ay || fitted ? [dy] : [-0.33, 0, 0.33].map((v) => Math.round(v * sy));
     let best = -1;
     for (const ty of tryY) for (const tx of tryX) {
       if (bx.x0 + tx < 0 || bx.x1 + tx >= W || bx.y0 + ty < 0 || bx.y1 + ty >= H) continue;
@@ -725,6 +858,11 @@ export function redrawMotif(
       v *= tx || ty ? 1 : 1.002;
       if (v > best) { best = v; dx = tx; dy = ty; }
     }
+  }
+  if (!fitted) {
+    const there = move(colour, dx, dy, 0);
+    const fit = fitStraights(there, move(line, dx, dy, 0), W, H, sx, sy, labs.map((l) => l[0]), ax ? ax.cell : null, ay ? ay.cell : null);
+    if (fit) return redrawMotif(rgbIn, W, H, gridW, gridH, maxColours, { colour: fit.map, line: fit.fit(move(line, dx, dy, 0)), darkLine: fit.fit(move(darkLine, dx, dy, 0)), labs, rgbs, sides: fit.sides, cellX: ax ? ax.cell : null, cellY: ay ? ay.cell : null });
   }
   colour = move(colour, dx, dy, 0); line = move(line, dx, dy, 0); outside = move(outside, dx, dy, 1); fill = move(fill, dx, dy, 0);
   const looseM = move(loose, dx, dy, 0);
@@ -802,14 +940,7 @@ export function redrawMotif(
   }
 
   const drawnOver = new Int16Array(G).fill(-1), placed = new Uint8Array(G), rim = new Uint8Array(G);
-  let lineWidth = 0;
-  const sk = centreLines(line, W, H);
-  {
-    const { d2 } = nearest((i) => !line[i], W, H), w: number[] = [];
-    for (let i = 0; i < N; i++) if (sk[i]) w.push(2 * Math.sqrt(d2[i]) - 1);
-    w.sort((a, b) => a - b);
-    lineWidth = w.length ? w[w.length >> 1] : 0;
-  }
+  const sk = centreLines(line, W, H), lineWidth = widthAlong(line, W, H, sk);
   report.lineWidth = Math.round((lineWidth / s) * 100) / 100;
   const bold = lineWidth >= BOLD_LINE * s;
 
@@ -897,7 +1028,10 @@ export function redrawMotif(
       const ink = [...own].sort((a, b) => b[1] - a[1])[0][0];
       // A thin line between two colours that already differ adds nothing.
       if (lineWidth < THIN_OUTLINE * s && sides && split >= 0.6 * sides) { dropped++; continue; }
-      const pts = straighten(t.pts, 0.38 * s, t.closed).map(([x, y]) => [Math.min(gridW - 1, Math.max(0, Math.floor((x + 0.5) / sx - (bold ? 0.5 : 0)))), Math.min(gridH - 1, Math.max(0, Math.floor((y + 0.5) / sy - (bold ? 0.5 : 0))))]);
+      // A line that comes back to where it began is a ring, whatever spur its corner left.
+      const [head, tail] = [t.pts[0], t.pts[t.pts.length - 1]];
+      if (!t.closed && t.len > 6 * s && Math.hypot(head[0] - tail[0], head[1] - tail[1]) < 1.2 * s) { t.closed = true; t.pts.push([...head]); }
+      const pts = squareUp(straighten(t.pts, 0.38 * s, t.closed), t.closed, s).map(([x, y]) => [Math.min(gridW - 1, Math.max(0, Math.floor((x + 0.5) / sx - (bold ? 0.5 : 0)))), Math.min(gridH - 1, Math.max(0, Math.floor((y + 0.5) / sy - (bold ? 0.5 : 0))))]);
       const path: number[] = [];
       const step = (c: number) => { if (path[path.length - 1] !== c) path.push(c); };
       step(pts[0][1] * gridW + pts[0][0]);
@@ -918,7 +1052,7 @@ export function redrawMotif(
           const n = at(x + fx, y + fy), far = Math.max(Math.abs(fx), Math.abs(fy));
           if (n < 0 || far < 2 || !rim[n] || drawnOver[n] < 0) continue;
           const qx = (x + fx + 0.5) * sx, qy = (y + fy + 0.5) * sy, l = Math.hypot(qx - px, qy - py);
-          if (l >= bd || l > 3 * s) continue;
+          if (l >= bd || l > 4.3 * s) continue; // three stitches, on the slope
           let inLine = 0; const steps = Math.max(2, Math.ceil(l));
           for (let k = 0; k <= steps; k++) { const X = Math.round(px + ((qx - px) * k) / steps), Y = Math.round(py + ((qy - py) * k) / steps); if (X >= 0 && Y >= 0 && X < W && Y < H && line[Y * W + X]) inLine++; }
           if (inLine < 0.75 * (steps + 1)) continue;
@@ -926,13 +1060,20 @@ export function redrawMotif(
         }
         for (const [cx, cy] of best ?? []) { const c = at(cx, cy); if (c < 0) continue; if (end) path.push(c); else path.unshift(c); }
       }
-      // No corner stitch where the line can step across.
+      // No corner stitch where the line can step across, but a square corner
+      // between two straight runs keeps its own.
+      const round = t.closed && path.length > 4 && path[0] === path[path.length - 1];
+      const straightRun = (k: number, by: number) => {
+        const n = path.length - 1, go = (j: number) => path[round ? (j + n) % n : j], p = path[k], q = go(k + by), r = go(k + 2 * by);
+        return r !== undefined && q - p === r - q;
+      };
       for (let k = path.length - 2; k > 0; k--) {
         const a = path[k - 1], b = path[k + 1];
+        if (straightRun(k, -1) && straightRun(k, 1)) continue;
         if (Math.abs((a % gridW) - (b % gridW)) === 1 && Math.abs(((a / gridW) | 0) - ((b / gridW) | 0)) === 1) path.splice(k, 1);
       }
       const mineSet = new Set(path);
-      let crowd = 0, clots = 0;
+      let crowd = 0, clots = 0, fresh = 0;
       const inked = (c: number) => c >= 0 && (mineSet.has(c) || (drawnOver[c] === ink && !rim[c]));
       for (const c of path) {
         const x = c % gridW, y = (c / gridW) | 0;
@@ -942,9 +1083,12 @@ export function redrawMotif(
         const a = path[Math.max(0, k - 1)], b = path[Math.min(path.length - 1, k + 1)], x = path[k] % gridW, y = (path[k] / gridW) | 0;
         const ux = Math.sign((b % gridW) - (a % gridW)), uy = Math.sign(((b / gridW) | 0) - ((a / gridW) | 0));
         const flank = ux && uy ? [[ux, 0], [0, uy], [-ux, 0], [0, -uy]] : [[uy, ux], [-uy, -ux]];
-        if (drawnOver[path[k]] >= 0 || flank.some(([fx, fy]) => { const n = at(x + fx, y + fy); return n >= 0 && !mineSet.has(n) && drawnOver[n] === ink; })) crowd++;
+        // Stitches it shares with a line already drawn are neither here nor there.
+        if (drawnOver[path[k]] >= 0) continue;
+        fresh++;
+        if (flank.some(([fx, fy]) => { const n = at(x + fx, y + fy); return n >= 0 && !mineSet.has(n) && drawnOver[n] === ink; })) crowd++;
       }
-      if (path.length > 1 && (crowd > 0.5 * path.length || (!bold && path.length > 4 && clots > 0.4 * path.length))) { dropped++; continue; }
+      if (path.length > 1 && (!fresh || crowd > 0.5 * fresh || (!bold && path.length > 4 && clots > 0.4 * path.length))) { dropped++; continue; }
       for (const c of path) for (const n of bold ? [c, at(c % gridW + 1, (c / gridW) | 0), at(c % gridW, ((c / gridW) | 0) + 1), at(c % gridW + 1, ((c / gridW) | 0) + 1)] : [c]) if (n >= 0 && (inside[n] || looseCell[n] > 0.04)) { drawnOver[n] = ink; placed[n] = 1; }
       drawn++;
     }
@@ -1116,8 +1260,25 @@ export function redrawMotif(
       grid[to] = grid[from]; placed[to] = placed[from];
     }
   };
-  if (oddXc) alike(false, oddXc);
-  if (oddYc) alike(true, oddYc);
+  // The line along the foot of a part that differs (the roof under a chimney)
+  // belongs to it: made alike, it would be half rubbed out.
+  const withEdge = (isDown: boolean, odd: Uint8Array) => {
+    const out = odd.slice(), part = new Int8Array(G).fill(-1), sizeable = new Uint8Array(G);
+    for (let c = 0; c < G; c++) if (odd[c] && !placed[c]) part[c] = 1;
+    // A chimney, not the glint in an eye.
+    for (const b of blobs(part, gridW, gridH, false)) if (b.px.length >= 6) for (const c of b.px) sizeable[c] = 1;
+    for (let c = 0; c < G; c++) {
+      if (odd[c] || !placed[c] || rim[c]) continue;
+      const x = c % gridW, y = (c / gridW) | 0;
+      if (!NB8.some(([fx, fy]) => { const n = at(x + fx, y + fy); return n >= 0 && sizeable[n]; })) continue;
+      out[c] = 1;
+      const m = mirrorCell(c, isDown);
+      if (m >= 0) out[m] = 1;
+    }
+    return out;
+  };
+  if (oddXc) alike(false, withEdge(false, oddXc));
+  if (oddYc) alike(true, withEdge(true, oddYc));
 
   report.used = true;
   const colours = [...rgbs, rgbs[0]];

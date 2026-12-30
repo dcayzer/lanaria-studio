@@ -4,13 +4,13 @@ Charts two sets of pictures with the engine as it stands, scores every chart
 against its picture, and fails if the engine has got worse than
 `baseline.json`.
 
-- Flat artwork (Graphic): 132 motifs at 3, 4 and 7 inches, scored in stitches
-  lost, wrong, heavy and so on (`supabase/functions/chart/chart-score.ts`).
+- Flat artwork (Graphic): 137 motifs at 3, 4 and 7 inches, scored in stitches
+  lost, wrong, heavy, out of line and so on (`supabase/functions/chart/chart-score.ts`).
 - Shaded pictures (Heritage and uploads): 52 paintings, shaded motifs, pages
   photographed by hand and photographs at 4 and 8 inches, scored on how close
   the chart looks from across the room (`supabase/functions/chart/shade-score.ts`).
 
-A change made for one picture is only good if the other 183 are no worse for
+A change made for one picture is only good if the other 188 are no worse for
 it. Do not add a repair pass for one picture; change the cost, and run this.
 
 - `npm ci && npm run check`: score the engine. Writes `out/sheet.html`, with every
@@ -30,6 +30,7 @@ against the same page seen flat (`*-flat.jpg`); the two photographs are CC0
 (scikit-image). The shaded icons are Noto Emoji (Apache 2.0) and Fluent Emoji
 (MIT), from npm.
 
-The six pictures in `pictures/` were made in the app. The rest are open icon
+Seven of the pictures in `pictures/` were made in the app. The other houses and
+the bus were drawn for this, because windows are where straight lines go wrong. The rest are open icon
 sets installed from npm for testing only (Fluent Emoji, MIT; OpenMoji,
 CC BY-SA 4.0): none of them ships in the app.

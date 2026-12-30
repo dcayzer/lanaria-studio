@@ -7,11 +7,14 @@
 //   wrong   stitches in a colour the picture does not have there
 //   heavy   lines and outlines charted thicker than they are drawn
 //   gaps    breaks in an outline
+//   ragged  stitches out of line along a side that is straight in the picture
 //   uneven  stitches that differ between the two sides of a matching motif
 //   strays  lone stitches the picture does not ask for
 // Knows nothing of how the chart was made, so it judges every route alike.
 
-export type ChartScore = { lost: number; wrong: number; heavy: number; gaps: number; uneven: number; strays: number; total: number; stitches: number };
+import { uprights } from "./straight.ts";
+
+export type ChartScore = { lost: number; wrong: number; heavy: number; gaps: number; ragged: number; uneven: number; strays: number; total: number; stitches: number };
 type Lab = [number, number, number];
 
 function labOf(r: number, g: number, b: number): Lab {
@@ -114,6 +117,32 @@ export function scoreChart(rgb: Uint8Array, W: number, H: number, cells: ArrayLi
     }
   }
 
+  // Straight sides: a window's edge should not step in and out.
+  let ragged = 0;
+  {
+    const map = new Uint8Array(w * h), queue: number[] = [], known = new Uint8Array(w * h);
+    const nearest = (i: number) => { let b = 0, bd = Infinity; for (let k = 0; k < pal.length; k++) { const d = de(at(i), pal[k]); if (d < bd) { bd = d; b = k; } } return b; };
+    for (let i = 0; i < w * h; i++) if (flat[i]) { map[i] = nearest(i); known[i] = 1; queue.push(i); }
+    for (let q = 0; q < queue.length; q++) { const i = queue[q], x = i % w; for (const [d, ok] of [[1, x + 1 < w], [-1, x > 0], [w, i + w < w * h], [-w, i >= w]] as Array<[number, boolean]>) if (ok && !known[i + d]) { map[i + d] = map[i]; known[i + d] = 1; queue.push(i + d); } }
+    for (const down of [false, true]) {
+      const mw = down ? h : w, mh = down ? w : h, m = down ? new Uint8Array(w * h) : map;
+      if (down) for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) m[x * h + y] = map[y * w + x];
+      const cell = (x: number, y: number) => (down ? y : x) < 0 || (down ? y : x) >= gw || (down ? x : y) < 0 || (down ? x : y) >= gh ? null : pal[cells[down ? x * gw + y : y * gw + x]];
+      for (const u of uprights(m, mw, mh, T)) {
+        const y0 = Math.ceil(u.a / T + 0.3), y1 = Math.floor((u.b + 1) / T - 0.3), at0 = Math.round(u.x / T);
+        if (y1 - y0 < 2 || de(pal[u.left], pal[u.right]) < 30) continue;
+        // Both colours have some width to them: the soft edge of a line is neither.
+        const X = Math.round(u.x), far = Math.round(T * 0.45);
+        let real = 0;
+        for (let y = u.a; y <= u.b; y++) if (X > far && X + far < mw && m[y * mw + X - far] === u.left && m[y * mw + X + far - 1] === u.right) real++;
+        if (real < 0.7 * (u.b - u.a + 1)) continue;
+        const inLine = [0, 0, 0];
+        for (let y = y0; y < y1; y++) for (let k = 0; k < 3; k++) { const a = cell(at0 + k - 2, y), b = cell(at0 + k - 1, y); if (a && b && de(a, pal[u.left]) < 20 && de(b, pal[u.right]) < 20) inLine[k]++; }
+        ragged += y1 - y0 - Math.max(...inLine);
+      }
+    }
+  }
+
   let uneven = 0;
   {
     let x0 = w, x1 = -1;
@@ -138,5 +167,5 @@ export function scoreChart(rgb: Uint8Array, W: number, H: number, cells: ArrayLi
     }
   }
   const r1 = (v: number) => Math.round(v * 10) / 10;
-  return { lost: r1(lost), wrong, heavy, gaps, uneven, strays, total: r1(lost + wrong + heavy + gaps + uneven + strays), stitches };
+  return { lost: r1(lost), wrong, heavy, gaps, ragged, uneven, strays, total: r1(lost + wrong + heavy + gaps + ragged + uneven + strays), stitches };
 }

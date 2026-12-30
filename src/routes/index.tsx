@@ -7,7 +7,7 @@ import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { ImageCropFrame, type ImageCropFrameHandle, type NormRect } from "@/components/ImageCropFrame";
 import { ellipseScale, fillRect, scanSubject, type SubjectScan } from "@/lib/subject-fit";
-import { assessDetailFit, assessSmallLettering, findBetterFit, MIN_LETTERING_STITCHES, type SmallLettering, type DetailFit } from "@/lib/detail-fit";
+import { checkCanvasFit, MIN_LETTERING_STITCHES, type CanvasAdvice, type FitWarning } from "@/lib/detail-fit";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   Accordion,
@@ -155,6 +155,9 @@ function withAllBorders(saved: Record<string, (string | null)[]> | null | undefi
   }
   return out;
 }
+
+/** Holes to the inch on the canvases offered. */
+const MESH_COUNTS = [12, 13, 14, 18] as const;
 
 export const Route = createFileRoute("/")({
   head: () => ({
@@ -3396,14 +3399,23 @@ function Index() {
     return codeGridToChart(grid, (code) => entryByCode.get(code));
   }
 
-  // Detail-fit gate. Runs once per click: if the artwork carries more detail
-  // than the chosen stitch count can resolve, offer the choice before
-  // spending a generation rather than after. Bypassed by detailAck (set when
-  // the user chooses "chart it anyway"), and never blocks -- it is advice.
-  const [detailWarning, setDetailWarning] = useState<
-    { fit: DetailFit; lettering: SmallLettering | null; currentStitches: number; suggestion: { mesh: number; inches: number; stitches: number } | null } | null
-  >(null);
+  // Is the canvas large enough for the picture? Asked once per click, before a
+  // chart is made (detail-fit.ts). It is advice and never blocks: "Chart it
+  // anyway" sets detailAck.
+  const [detailWarning, setDetailWarning] = useState<FitWarning | null>(null);
   const [detailAck, setDetailAck] = useState(false);
+  // The size typed in, scaled to the canvas advised (a round or stocking canvas
+  // is larger than the size typed, by its margin).
+  const adviceSize = (a: CanvasAdvice) => {
+    const scaled = (typed: string) => Math.round(((parseFloat(typed) || 0) * a.widthIn * 2) / (canvasDims.width || 1)) / 2;
+    return { width: scaled(finishedWidth), height: scaled(finishedHeight) };
+  };
+  const adviceLabel = (a: CanvasAdvice) => { const s = adviceSize(a); return isSingleDimension(canvasShape) ? len(s.width) : `${len(s.width)} × ${len(s.height)}`; };
+  const takeCanvasAdvice = (a: CanvasAdvice) => {
+    if (a.mesh !== meshCount) setMeshCount(a.mesh);
+    else { const s = adviceSize(a); setFinishedWidth(String(s.width)); setFinishedHeight(String(s.height)); }
+    setDetailWarning(null);
+  };
   // A new image or canvas size deserves a fresh check.
   useEffect(() => { setDetailAck(false); }, [generatedImageUrl, meshCount, canvasDims.width, canvasDims.height]);
 
@@ -3412,36 +3424,18 @@ function Index() {
     if (!threadBrand) return;
     const w = Math.round(canvasDims.width * meshCount);
     const h = Math.round(canvasDims.height * meshCount);
-    if (!acknowledged && !detailAck && generatedImageUrl && w > 0 && h > 0) {
-      const probe = new Image();
-      probe.crossOrigin = "anonymous";
-      const ready = await new Promise<boolean>((res) => {
-        probe.onload = () => res(true);
-        probe.onerror = () => res(false);
-        probe.src = generatedImageUrl;
-      });
-      if (ready) {
-        const fit = assessDetailFit(probe, w, h);
-        const lettering = assessSmallLettering(probe, w);
-        if (fit && (fit.warn || lettering)) {
-          const aspect = (canvasDims.width || 1) / (canvasDims.height || 1);
-          const better = findBetterFit(probe, aspect, [108, 126, 144, 162, 180, 216, 252]);
-          let suggestion: { mesh: number; inches: number; stitches: number } | null = null;
-          if (better) {
-            // Prefer the smallest physical canvas that reaches the needed
-            // stitch count on an available mesh, so the advice is the least
-            // disruptive change rather than simply "make it huge".
-            const options: { mesh: number; inches: number; stitches: number }[] = [];
-            for (const m of [12, 13, 14, 18]) {
-              const inches = Math.ceil((better / m) * 2) / 2;
-              options.push({ mesh: m, inches, stitches: Math.round(inches * m) });
-            }
-            options.sort((a, b) => a.inches - b.inches || b.mesh - a.mesh);
-            suggestion = options[0];
-          }
-          setDetailWarning({ fit, lettering, currentStitches: w, suggestion: fit.warn ? suggestion : null });
-          return;
-        }
+    if (!acknowledged && !detailAck && generatedImageUrl && imageMode !== "none" && canvasShape !== "brick" && w > 0 && h > 0) {
+      try {
+        // Checked as it will be charted: cropped, or filling the canvas.
+        const picture = await buildComposite(1024, true), ctx = picture.getContext("2d");
+        const warning = ctx && checkCanvasFit(
+          { data: ctx.getImageData(0, 0, picture.width, picture.height).data, w: picture.width, h: picture.height },
+          { mesh: meshCount, widthIn: canvasDims.width, heightIn: canvasDims.height },
+          MESH_COUNTS,
+        );
+        if (warning) { setDetailWarning(warning); return; }
+      } catch {
+        // The picture could not be read here: chart it without the check.
       }
     }
     if (!(w > 0) || !(h > 0)) {
@@ -4724,7 +4718,7 @@ function Index() {
                           <div className="space-y-3">
                             <Label className="font-serif text-base">Mesh Count (holes per inch)</Label>
                             <div className="flex gap-3">
-                              {[12, 13, 14, 18].map((count) => (
+                              {MESH_COUNTS.map((count) => (
                                 <button
                                   key={count}
                                   type="button"
@@ -5737,61 +5731,45 @@ function Index() {
                 <DialogContent>
                   <DialogHeader>
                     <DialogTitle className="font-serif">
-                      {detailWarning?.lettering
-                        ? "Small lettering may not be legible"
-                        : "This canvas may not capture all the detail"}
+                      {detailWarning && !detailWarning.crowded
+                        ? "The lettering is too small to read"
+                        : "This picture needs a larger canvas"}
                     </DialogTitle>
                     <DialogDescription asChild>
                       <div className="space-y-3 pt-2 text-left">
-                        {detailWarning?.lettering && (
+                        {detailWarning?.crowded && (
                           <p>
-                            At {meshCount} mesh on {len(canvasDims.width)} × {len(canvasDims.height)}, some
-                            lettering is only about {Math.round(detailWarning.lettering.heightStitches)} stitches
-                            tall and may not be legible once stitched. Aim for at least {MIN_LETTERING_STITCHES}:
-                            enlarge the lettering or the canvas, or remove it from the image and add it with
-                            the Text &amp; Lettering step.
+                            At {meshCount} mesh on {len(canvasDims.width)} × {len(canvasDims.height)}, parts of
+                            this picture are drawn closer together than the stitches can show, so some of its
+                            smaller details would run together or be left out.
                           </p>
                         )}
-                        {detailWarning?.fit.warn && (
-                          <>
-                        <p>
-                          At {meshCount} mesh on {len(canvasDims.width)} × {len(canvasDims.height)}, your
-                          design is {detailWarning?.currentStitches} stitches across.{" "}
-                          {detailWarning?.fit.reason === "fine-linework"
-                            ? "About " + Math.round((detailWarning?.fit.subStitch ?? 0) * 100) +
-                              "% of the linework in this image is finer than a single stitch, so it can't be stitched at this size — thin strokes will break up or disappear."
-                            : "This image has detail finer than a stitch at this size, so the chart would simplify it: small features such as faces may lose their detail."}
-                        </p>
-                        {detailWarning?.suggestion ? (
+                        {detailWarning?.letteringStitches && (
                           <p>
-                            Around {detailWarning.suggestion.stitches} stitches across would hold the
-                            detail. Detail depends on the stitch count, not the mesh on its own — so
-                            you can get there with a finer mesh, a larger canvas, or both.
-                          </p>
-                        ) : (
-                          <p>
-                            No canvas size we offer fully resolves this particular image — it's the
-                            artwork rather than the canvas that sets the limit here. A simpler or
-                            bolder image will always chart more cleanly.
+                            {detailWarning.crowded ? "Its lettering" : `At ${meshCount} mesh on ${len(canvasDims.width)} × ${len(canvasDims.height)}, the lettering`} would
+                            be about {Math.max(1, Math.round(detailWarning.letteringStitches))} stitches tall. Capitals
+                            need at least {MIN_LETTERING_STITCHES} to be read. You can also leave the words out of the
+                            picture and add them with the Text &amp; Lettering step.
                           </p>
                         )}
-                          </>
+                        {detailWarning && !detailWarning.larger && !detailWarning.finer && (
+                          <p>
+                            It would still be so on a much larger canvas. A simpler picture, or a closer crop,
+                            will chart more cleanly.
+                          </p>
                         )}
                       </div>
                     </DialogDescription>
                   </DialogHeader>
                   <div className="flex flex-col gap-2 pt-2">
-                    {detailWarning?.suggestion && (
-                      <Button
-                        onClick={() => {
-                          const s = detailWarning.suggestion!;
-                          setMeshCount(s.mesh);
-                          setFinishedWidth(String(s.inches));
-                          setFinishedHeight(String(s.inches));
-                          setDetailWarning(null);
-                        }}
-                      >
-                        Use {detailWarning.suggestion.mesh} mesh at {len(detailWarning.suggestion.inches)} × {len(detailWarning.suggestion.inches)}
+                    {detailWarning?.larger && (
+                      <Button onClick={() => takeCanvasAdvice(detailWarning.larger!)}>
+                        Larger canvas: {adviceLabel(detailWarning.larger)}
+                      </Button>
+                    )}
+                    {detailWarning?.finer && (
+                      <Button variant={detailWarning.larger ? "outline" : "default"} onClick={() => takeCanvasAdvice(detailWarning.finer!)}>
+                        Same size on {detailWarning.finer.mesh} mesh
                       </Button>
                     )}
                     <Button

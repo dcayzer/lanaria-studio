@@ -46,7 +46,7 @@ if (isMainThread) {
 
   results.sort((a, b) => a.key.localeCompare(b.key));
   const flat = results.filter((r) => !r.shaded), shaded = results.filter((r) => r.shaded && r.score);
-  const kinds = ["lost", "wrong", "heavy", "gaps", "uneven", "strays", "total"];
+  const kinds = ["lost", "wrong", "heavy", "gaps", "ragged", "uneven", "strays", "total"];
   const sum = (rs, k) => Math.round(rs.reduce((t, r) => t + (r.score?.[k] ?? 0), 0));
   const broken = results.filter((r) => r.error);
   if (flat.length) console.log(`\nFlat artwork: ${flat.length} charts. ${kinds.map((k) => `${k} ${sum(flat, k)}`).join(", ")}`);
