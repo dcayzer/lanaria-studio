@@ -48,6 +48,7 @@ import {
 } from "@/components/design-page/parts";
 import { ThreadShoppingList, type ThreadChoice } from "@/components/ThreadShoppingList";
 import { makeLayer, rotateCells, type Layer, type Quarter } from "@/lib/layer-model";
+import { flipMotifCells } from "@/lib/lasso-transform";
 import { applyLayersToChart } from "@/lib/chart-layer-compositor";
 import { mergeManualEdit } from "@/lib/merge-manual-edit";
 import { mergeManualEditAttributed } from "@/lib/merge-manual-edit-attributed";
@@ -2784,7 +2785,7 @@ function Index() {
   // mergeManualEdit first folds any manual paint/select/etc. edits already
   // present in chartData into the base, so those aren't lost either -- same
   // reasoning as every other recompose call site in this file.
-  function recomposePlacedMotifs(nextMotifs: PlacedMotif[]) {
+  function recomposePlacedMotifs(nextMotifs: PlacedMotif[], after?: (m: PlacedMotif) => PlacedMotif) {
     if (!chartBaseRef.current || !lastCompositeRef.current || !chartDataRef.current) {
       setPlacedMotifs(nextMotifs);
       return;
@@ -2798,9 +2799,12 @@ function Index() {
     const folded = foldManualEdits(placedMotifs);
     const updatedBase = folded.base;
     const editedById = new Map(folded.motifs.map((m) => [m.instanceId, m]));
+    // `after` changes a motif's own stitches (a flip), on top of any edits
+    // just folded into them, so neither is lost.
     const merged = nextMotifs.map((m) => {
       const e = editedById.get(m.instanceId);
-      return e ? { ...m, cells: e.cells } : m;
+      const withEdits = e ? { ...m, cells: e.cells } : m;
+      return after ? after(withEdits) : withEdits;
     });
     setPlacedMotifs(merged);
     const next = recomposeChart(updatedBase, includeBorder, merged);
@@ -2962,6 +2966,17 @@ function Index() {
       }),
     );
   }
+  // Flip a placed motif across the chart, in place: "h" mirrors it left to
+  // right, "v" top to bottom, as it shows. Its own stitches are mirrored, so
+  // moving, resizing, saving and flattening all keep the flip. A motif
+  // turned a quarter shows its rows as columns, so a flip across the chart
+  // is the other flip of its own stitches.
+  function flipPlacedMotif(instanceId: string, axis: "h" | "v") {
+    if (instanceId === "text" || instanceId === "mono") return;
+    recomposePlacedMotifs(placedMotifs, (m) =>
+      m.instanceId === instanceId ? { ...m, cells: flipMotifCells(m.cells, (m.rotation ?? 0) as Quarter, axis) } : m,
+    );
+  }
   // Integer scale multiplier per placed motif -- same recompose-on-change
   // pattern as move/rotate. Clamped to a sane range; 1 is "as charted", higher
   // values are a simple integer upscale (each source cell becomes an NxN
@@ -3034,24 +3049,34 @@ function Index() {
       setLetterPlace((p) => ({ ...p, [instanceId]: undefined }));
       return;
     }
-    const target = placedMotifs.find((m) => m.instanceId === instanceId);
-    if (!target) return;
+    flattenPlacedMotifs([instanceId]);
+  }
+  // Flatten several placed motifs at once (Select or Lasso moving their
+  // stitches), bottom to top as they are stacked, in one fold and one
+  // recompose so none is drawn back from a stale list.
+  function flattenPlacedMotifs(ids: string[]) {
+    if (!chartBaseRef.current || !lastCompositeRef.current || !chartDataRef.current) return;
+    const want = new Set(ids.filter((id) => id !== "text" && id !== "mono"));
+    if (!placedMotifs.some((m) => want.has(m.instanceId))) return;
     noteBeforeLayerChange();
     const includeBorder = true; // borders are stamped client-side in every mode (single authority)
     const folded = foldManualEdits(placedMotifs);
     const updatedBase = folded.base;
-    // Use the post-fold version of the target motif, so any edit attributed
-    // to it a moment ago is included in what gets baked in, not lost.
-    const foldedTarget = folded.motifs.find((m) => m.instanceId === instanceId) ?? target;
-    const layer = makeLayer({
-      id: `placed-${foldedTarget.instanceId}`,
+    // Use the post-fold versions of the motifs, so any edit attributed to
+    // them a moment ago is included in what gets baked in, not lost.
+    const rank = new Map(overlayOrder.map((k, i) => [k, i]));
+    const targets = folded.motifs
+      .filter((m) => want.has(m.instanceId))
+      .sort((a, b) => (rank.get(a.instanceId) ?? 1e6) - (rank.get(b.instanceId) ?? 1e6));
+    const layers = targets.map((t) => makeLayer({
+      id: `placed-${t.instanceId}`,
       kind: "motif",
-      cells: rotateCells(placedMotifCells(foldedTarget), foldedTarget.rotation ?? 0),
-      offset: foldedTarget.offset,
-      scale: foldedTarget.scale,
-    });
-    const bakedBase = applyLayersToChart(updatedBase, [layer], palette, LAYER_SENTINEL);
-    const remaining = folded.motifs.filter((m) => m.instanceId !== instanceId);
+      cells: rotateCells(placedMotifCells(t), t.rotation ?? 0),
+      offset: t.offset,
+      scale: t.scale,
+    }));
+    const bakedBase = applyLayersToChart(updatedBase, layers, palette, LAYER_SENTINEL);
+    const remaining = folded.motifs.filter((m) => !want.has(m.instanceId));
     setPlacedMotifs(remaining);
     // Recompose explicitly with the remaining motif list so the flattened one
     // isn't drawn twice from a stale closure this render.
@@ -5970,6 +5995,8 @@ function Index() {
                   onMotifReorder={reorderPlacedMotif}
                   onMotifFlatten={flattenPlacedMotif}
                   onMotifRotate={rotatePlacedMotif}
+                  onMotifFlip={flipPlacedMotif}
+                  onMotifsFlatten={flattenPlacedMotifs}
                   renderLetteringSettings={renderLetteringSettings}
                   onMotifResize={resizePlacedMotif}
                   onMotifToggleBackground={toggleMotifBackground}

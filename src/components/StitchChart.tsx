@@ -83,6 +83,7 @@ import {
   isBargelloStitch,
 } from "@/lib/stitch-types";
 import { tidyArea, type TidyStrength } from "@/lib/tidy-area";
+import { clearLasso, transformLasso, type LassoTransform } from "@/lib/lasso-transform";
 import { findNearPairs, describeDifference, SIMILARITY, type Similarity } from "@/lib/near-colours";
 import { QuickColours, type ColourChip } from "@/components/QuickColours";
 import {
@@ -253,6 +254,8 @@ export function StitchChart({
   onMotifReorder,
   onMotifFlatten,
   onMotifRotate,
+  onMotifFlip,
+  onMotifsFlatten,
   renderLetteringSettings,
   onMotifResize,
   onMotifToggleBackground,
@@ -321,6 +324,12 @@ export function StitchChart({
   onMotifReorder?: (id: string, direction: "forward" | "backward") => void;
   onMotifFlatten?: (id: string) => void;
   onMotifRotate?: (id: string) => void;
+  /** Flip a placed motif across the chart ("h": left to right, "v": top to bottom). */
+  onMotifFlip?: (id: string, axis: "h" | "v") => void;
+  /** Turn placed motifs into ordinary stitches, before Select or Lasso moves
+   *  stitches that belong to them (so the motif and the stitches under it
+   *  never disagree). */
+  onMotifsFlatten?: (ids: string[]) => void;
   /** Text settings (wording, position, rotation, alignment, wrapping) for a
    *  lettering item, shown in its own section of the Motifs panel. */
   renderLetteringSettings?: (id: string) => React.ReactNode;
@@ -3496,6 +3505,54 @@ export function StitchChart({
 
   const fillReady = !!buildFill() && selection.size > 0;
 
+  // Select and Lasso work on the stitches as they show. A placed motif is
+  // its own layer over the stitches beneath it, so moving, flipping, turning
+  // or clearing an area that holds some of a motif's stitches would leave
+  // the motif one way and the stitches under it another (moving the motif
+  // afterwards dragged it back the old way and left its colours behind).
+  // Those motifs become ordinary stitches first, as Flatten does; to flip or
+  // turn a motif and keep it movable, its own panel in Motifs does that.
+  const motifsTouching = (cells: Iterable<number>): string[] => {
+    if (!placedMotifs || !placedMotifs.length) return [];
+    const W = chart.width;
+    const ids: string[] = [];
+    const list = placedMotifs.filter((pm) => !pm.lettering);
+    if (!list.length) return [];
+    const idxs = [...cells];
+    for (const pm of list) {
+      const x0 = pm.offset.x, y0 = pm.offset.y;
+      const x1 = x0 + pm.width * pm.scale, y1 = y0 + pm.height * pm.scale;
+      const asLayer = { ...pm, kind: "motif" } as unknown as LayerModelLayer;
+      for (const idx of idxs) {
+        const x = idx % W, y = Math.floor(idx / W);
+        if (x < x0 || y < y0 || x >= x1 || y >= y1) continue;
+        const cell = cellAtPoint(asLayer, x, y);
+        if (cell !== null && cell !== motifSentinel) { ids.push(pm.id); break; }
+      }
+    }
+    return ids;
+  };
+  // Returns whether any were flattened. The page records the flatten as an
+  // Undo step; an action that then commits its own edit (whose Undo step
+  // already goes back to before the flatten) calls keepOneUndoStep() first.
+  const flattenMotifsTouching = (cells: Iterable<number>): boolean => {
+    if (!onMotifsFlatten) return false;
+    const ids = motifsTouching(cells);
+    if (!ids.length) return false;
+    onMotifsFlatten(ids);
+    return true;
+  };
+  const keepOneUndoStep = (flattened: boolean) => {
+    if (flattened && undoableChartRef) undoableChartRef.current = null;
+  };
+  const cellsInRect = (s: { r0: number; c0: number; r1: number; c1: number }) => {
+    const out: number[] = [];
+    for (let r = Math.max(0, s.r0); r <= Math.min(chart.height - 1, s.r1); r++)
+      for (let c = Math.max(0, s.c0); c <= Math.min(chart.width - 1, s.c1); c++) out.push(r * chart.width + c);
+    return out;
+  };
+  const hasPlacedMotifs = !!placedMotifs?.some((pm) => !pm.lettering);
+
   // ── Lasso-mode actions ─────────────────────────────────────────────────────
   // Bounding box of the current lasso selection, or null if empty. Every
   // lasso action operates within this box, using the selection Set to decide
@@ -3565,6 +3622,7 @@ export function StitchChart({
   // `origin.mask` (never cleared from the source location either).
   const liftLassoSelection = () => {
     if (!lassoBBox || !canEdit) return;
+    flattenMotifsTouching(lassoSelection);
     const { r0, c0, w, h } = lassoBBox;
     const cells: (ChartPaletteEntry | null)[] = [];
     const mask = new Set<number>();
@@ -3620,6 +3678,45 @@ export function StitchChart({
   const clearLassoSelection = () => {
     setLassoSelection(new Set());
     setLassoSwapIdx(null);
+  };
+
+  // The same actions as Select's, on the freeform shape.
+  const lassoFillIdx = (pal: ChartPaletteEntry[]) => {
+    if (!lassoBBox) return -1;
+    const bg = dominantNeighbourColor(lassoBBox);
+    let i = pal.findIndex((p) => p.id === bg.id);
+    if (i < 0) { pal.push(bg); i = pal.length - 1; }
+    return i;
+  };
+  const lassoLocked = (idx: number) => chart.palette[pixels[idx]]?.id === NOT_STITCHABLE;
+  const deleteLassoArea = () => {
+    if (!lassoBBox || !canEdit) return;
+    const flat = flattenMotifsTouching(lassoSelection);
+    const pal = chart.palette.slice();
+    const fill = lassoFillIdx(pal);
+    const px = clearLasso(pixels, lassoSelection, fill, lassoLocked);
+    keepOneUndoStep(flat);
+    commit({ ...chart, ...rebuildChart(chart.width, chart.height, pal, px) });
+  };
+  const cutLassoSelection = () => {
+    if (!lassoBBox || !canEdit) return;
+    copyLassoSelection();
+    deleteLassoArea();
+  };
+  const selectAllLasso = () => {
+    const all = new Set<number>();
+    for (let i = 0; i < chart.width * chart.height; i++) if (!lassoLocked(i)) all.add(i);
+    setLassoSelection(all);
+  };
+  const transformLassoSelection = (kind: LassoTransform) => {
+    if (!lassoBBox || !canEdit) return;
+    const pal = chart.palette.slice();
+    const fill = lassoFillIdx(pal);
+    const r = transformLasso(pixels, chart.width, chart.height, lassoSelection, kind, fill, lassoLocked);
+    if (!r) return;
+    keepOneUndoStep(flattenMotifsTouching(lassoSelection));
+    commit({ ...chart, ...rebuildChart(chart.width, chart.height, pal, r.pixels) });
+    setLassoSelection(r.selection);
   };
 
   /**
@@ -3807,6 +3904,7 @@ export function StitchChart({
   // are until the user moves the floating layer away.
   const liftSelection = () => {
     if (!selSize || !canEdit) return;
+    flattenMotifsTouching(cellsInRect(selSize.s));
     const { s, w, h } = selSize;
     const cells: ChartPaletteEntry[] = [];
     for (let r = s.r0; r <= s.r1; r++) {
@@ -3839,8 +3937,11 @@ export function StitchChart({
       baseChart = stampFloating(baseChart, floating) ?? baseChart;
       commit(baseChart);
     }
-    const r0 = selSize ? selSize.s.r0 : 0;
-    const c0 = selSize ? selSize.s.c0 : 0;
+    // From the Lasso, the pasted piece lands at the shape's corner, and the
+    // tool switches to Select where it is placed and applied.
+    const fromLasso = mode === "lasso";
+    const r0 = fromLasso ? (lassoBBox?.r0 ?? 0) : selSize ? selSize.s.r0 : 0;
+    const c0 = fromLasso ? (lassoBBox?.c0 ?? 0) : selSize ? selSize.s.c0 : 0;
     setFloating({
       row: r0,
       col: c0,
@@ -3851,6 +3952,11 @@ export function StitchChart({
       cells: clipboard.cells.slice(),
       lockAspect: true,
     });
+    if (fromLasso) {
+      preserveFloatingOnModeChangeRef.current = true;
+      setLassoSelection(new Set());
+      setMode("select");
+    }
   };
 
   const stampFloating = (target: ChartData, f: Floating): ChartData | null => {
@@ -3917,6 +4023,7 @@ export function StitchChart({
   // Cut: copy, then clear the area to the colour around it.
   const clearSelectionArea = () => {
     if (!selSize || !canEdit) return;
+    const flat = flattenMotifsTouching(cellsInRect(selSize.s));
     const { s } = selSize;
     const bg = dominantNeighbourColor(s);
     if (!bg) return;
@@ -3930,6 +4037,7 @@ export function StitchChart({
         if (chart.palette[px[i]]?.id === NOT_STITCHABLE) continue;
         px[i] = bgIdx;
       }
+    keepOneUndoStep(flat);
     commit({ ...chart, ...rebuildChart(chart.width, chart.height, pal, px) });
   };
   const cutSelection = () => {
@@ -3964,6 +4072,7 @@ export function StitchChart({
 
   const transformSelection = (kind: "mirrorH" | "mirrorV" | "rot180" | "rot90") => {
     if (!selSize || !canEdit) return;
+    const flat = flattenMotifsTouching(cellsInRect(selSize.s));
     const { s, w, h } = selSize;
     if (kind === "rot90" && w !== h) {
       // A non-square area turns into a new shape, so it is lifted and turned
@@ -4009,6 +4118,7 @@ export function StitchChart({
     } else if (kind === "rot90") {
       for (let r = 0; r < h; r++) for (let c = 0; c < w; c++) put(r, c, at(w - 1 - c, r));
     }
+    keepOneUndoStep(flat);
     commit({
       ...chart,
       ...rebuildChart(chart.width, chart.height, chart.palette.slice(), px),
@@ -4218,12 +4328,16 @@ export function StitchChart({
     },
     zoomBy: (f) => zoomAt(zoom * f),
     fit: fitToWindow,
-    // Selection shortcuts work in the Select tool, as on a computer.
-    copy: () => { if (mode === "select") copySelection(); },
-    cut: () => { if (mode === "select") cutSelection(); },
-    paste: () => { if (mode === "select") pasteClipboard(); },
-    selectAll: () => { if (mode === "select" && canEdit) selectAll(); },
+    // Selection shortcuts work in the Select and Lasso tools, as on a computer.
+    copy: () => { if (mode === "select") copySelection(); else if (mode === "lasso") copyLassoSelection(); },
+    cut: () => { if (mode === "select") cutSelection(); else if (mode === "lasso") cutLassoSelection(); },
+    paste: () => { if (mode === "select" || mode === "lasso") pasteClipboard(); },
+    selectAll: () => { if (!canEdit) return; if (mode === "select") selectAll(); else if (mode === "lasso") selectAllLasso(); },
     del: () => {
+      if (mode === "lasso" && lassoSelection.size > 0) {
+        deleteLassoArea();
+        return true;
+      }
       if (mode !== "select" || !selRect || floating) return false;
       clearSelectionArea();
       return true;
@@ -5140,6 +5254,32 @@ export function StitchChart({
                               Rotate 90°
                             </button>
                           )}
+                          {onMotifFlip && !pm.lettering && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onMotifFlip(pm.id, "h");
+                                }}
+                                className="rounded border border-border bg-background px-2 py-0.5 text-[11px]"
+                                title="Mirror the motif left to right"
+                              >
+                                Flip horizontal
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onMotifFlip(pm.id, "v");
+                                }}
+                                className="rounded border border-border bg-background px-2 py-0.5 text-[11px]"
+                                title="Mirror the motif top to bottom"
+                              >
+                                Flip vertical
+                              </button>
+                            </>
+                          )}
                           {onMotifFlatten && (
                             <button
                               type="button"
@@ -5222,14 +5362,7 @@ export function StitchChart({
             />
           </div>
           <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={fillLassoWithPaint}
-              disabled={lassoSelection.size === 0 || !paintColor}
-              className="rounded border border-border bg-background px-3 py-1 text-xs disabled:opacity-50"
-            >
-              Fill
-            </button>
+            {/* The same actions as Select, on the freeform shape. */}
             <button
               type="button"
               onClick={copyLassoSelection}
@@ -5240,11 +5373,28 @@ export function StitchChart({
             </button>
             <button
               type="button"
-              onClick={pasteClipboard}
-              disabled={!clipboard}
+              onClick={cutLassoSelection}
+              disabled={lassoSelection.size === 0}
+              className="rounded border border-border bg-background px-3 py-1 text-xs disabled:opacity-50"
+              title="Copy, then clear the shape to the colour around it"
+            >
+              Cut
+            </button>
+            <button
+              type="button"
+              onClick={deleteLassoArea}
+              disabled={lassoSelection.size === 0}
+              className="rounded border border-border bg-background px-3 py-1 text-xs disabled:opacity-50"
+              title="Clear the shape to the colour around it"
+            >
+              Delete
+            </button>
+            <button
+              type="button"
+              onClick={selectAllLasso}
               className="rounded border border-border bg-background px-3 py-1 text-xs disabled:opacity-50"
             >
-              Paste{clipboard ? ` (${clipboard.w}×${clipboard.h})` : ""}
+              Select all
             </button>
             {onSaveAsMotif && (
               <button
@@ -5268,18 +5418,81 @@ export function StitchChart({
             </button>
             <button
               type="button"
+              onClick={liftLassoSelection}
+              disabled={lassoSelection.size === 0}
+              className="rounded border border-border bg-background px-3 py-1 text-xs disabled:opacity-50"
+              title="Resize the selected stitches; drag any corner handle"
+            >
+              Resize
+            </button>
+            <button
+              type="button"
+              onClick={pasteClipboard}
+              disabled={!clipboard}
+              className="rounded border border-border bg-background px-3 py-1 text-xs disabled:opacity-50"
+            >
+              Paste{clipboard ? ` (${clipboard.w}×${clipboard.h})` : ""}
+            </button>
+            <button
+              type="button"
+              onClick={() => transformLassoSelection("mirrorH")}
+              disabled={lassoSelection.size === 0}
+              className="rounded border border-border bg-background px-3 py-1 text-xs disabled:opacity-50"
+            >
+              Flip Horizontal
+            </button>
+            <button
+              type="button"
+              onClick={() => transformLassoSelection("mirrorV")}
+              disabled={lassoSelection.size === 0}
+              className="rounded border border-border bg-background px-3 py-1 text-xs disabled:opacity-50"
+            >
+              Flip Vertical
+            </button>
+            <button
+              type="button"
+              onClick={() => transformLassoSelection("rot180")}
+              disabled={lassoSelection.size === 0}
+              className="rounded border border-border bg-background px-3 py-1 text-xs disabled:opacity-50"
+            >
+              Rotate 180°
+            </button>
+            <button
+              type="button"
+              onClick={() => transformLassoSelection("rot90")}
+              disabled={lassoSelection.size === 0}
+              className="rounded border border-border bg-background px-3 py-1 text-xs disabled:opacity-50"
+            >
+              Rotate 90°
+            </button>
+            <button
+              type="button"
+              onClick={fillLassoWithPaint}
+              disabled={lassoSelection.size === 0 || !paintColor}
+              className="rounded border border-border bg-background px-3 py-1 text-xs disabled:opacity-50"
+            >
+              Fill
+            </button>
+            <button
+              type="button"
               onClick={clearLassoSelection}
               disabled={lassoSelection.size === 0}
               className="rounded border border-border bg-background px-3 py-1 text-xs disabled:opacity-50"
             >
-              Clear selection
+              Deselect
             </button>
           </div>
           {selectionColoursList}
           <p className="text-[11px] italic text-muted-foreground">
-            Move switches to Select mode automatically -- Apply/Cancel and the resize handles are
-            the exact same floating-layer controls Select's own Move uses.
+            Move and Resize switch to Select, where you place the stitches and press Apply.
           </p>
+          {hasPlacedMotifs && (
+            <p className="text-[11px] italic text-muted-foreground">
+              Moving, flipping, turning or clearing stitches of a placed motif turns that motif into
+              ordinary stitches. To flip or turn a motif and keep it movable, use its own buttons in
+              Motifs.
+            </p>
+          )}
         </div>
       )}
       {/* Select controls */}
@@ -5414,6 +5627,13 @@ export function StitchChart({
               Deselect
             </button>
           </div>
+          {hasPlacedMotifs && (
+            <p className="text-[11px] italic text-muted-foreground">
+              Moving, flipping, turning or clearing stitches of a placed motif turns that motif into
+              ordinary stitches. To flip or turn a motif and keep it movable, use its own buttons in
+              Motifs.
+            </p>
+          )}
           {floating && (
             <div className="flex flex-wrap items-center gap-2 rounded border border-emerald-500/40 bg-emerald-50/60 p-2 dark:bg-emerald-900/20">
               <span className="text-xs font-medium text-emerald-800 dark:text-emerald-200">
