@@ -699,7 +699,7 @@ SPECS = [
     dict(id="open-inline-didone", label="Inline Didone", file="abrilfatface_AbrilFatface-Regular.ttf",
          ref="H", cap=24, top=27, bottom=9, stroke=0.0, thr=0.5, chars=UP + LO, effect="inline",
          coverage="A-Z, a-z", source="Abril Fatface by TypeTogether, SIL Open Font License 1.1"),
-    dict(id="open-copperplate", label="Copperplate", file="playfairdisplay_PlayfairDisplay-Italic[wght].ttf",
+    dict(engine="v2", id="open-copperplate", label="Copperplate", file="playfairdisplay_PlayfairDisplay-Italic[wght].ttf",
          weight=800, ref="H", cap=17, top=22, bottom=11, stroke=0.06, thr=0.48, chars=UP + LO + DG,
          coverage="A-Z, a-z, 0-9", source="Playfair Display Italic, SIL Open Font License 1.1"),
     dict(id="open-shadow-serif", label="Shadow Serif", file="playfairdisplay_PlayfairDisplay[wght].ttf",
