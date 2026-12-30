@@ -13,6 +13,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 from scipy import ndimage
 from skimage.morphology import skeletonize
+import open_font_raster as V2
 
 ROOT = Path(__file__).resolve().parent
 SRC = ROOT / "open-fonts-src"
@@ -543,7 +544,32 @@ def place_fix(fix, top, bottom):
     return g
 
 
+V2_S = 32  # pixels per stitch for the second method
+V2_DYS = (-8, -4, 0, 4, 8)  # heights tried for the whole font, in pixels
+
+
+def v2_glyphs(spec, chars, dys):
+    """Chart chars with the second method (open_font_raster.py), trying the
+    whole font at each height in dys and keeping the closest overall."""
+    probe = load(spec["file"], 200, spec.get("weight"))
+    size = int(200 * spec["cap"] * V2_S / cap_px(probe, spec["ref"]))
+    font = load(spec["file"], size, spec.get("weight"))
+    best = None
+    for dy in dys:
+        out, tot = {}, 0.0
+        for ch in chars:
+            g, err = V2.chart_letter(font, ch, spec["top"], spec["bottom"], int(spec["stroke"] * V2_S),
+                                     V2_S, spec["thr"], spec.get("mono", False), dy)
+            out[ch] = g.astype(int)
+            tot += err
+        if best is None or tot < best[1]:
+            best = (out, tot)
+    return best[0]
+
+
 def build(spec):
+    if spec.get("engine") == "v2":
+        return build_v2(spec)
     font_file, ref, cap_rows = spec["file"], spec["ref"], spec["cap"]
     probe = load(font_file, 200, spec.get("weight"))
     size = int(200 * cap_rows * S / cap_px(probe, ref))
@@ -581,6 +607,47 @@ def build(spec):
     }
 
 
+def effect(spec, g):
+    if spec.get("effect") == "patchwork":
+        g = patchwork(g)
+    elif spec.get("effect") == "flowers":
+        g = flowers(g)
+    elif spec.get("effect") == "inline":
+        g = inline(g)
+    g = trim_cols(g)
+    if spec.get("effect") == "shadow":
+        g = shadow(g)
+    return g
+
+
+def build_v2(spec):
+    """A font charted with the second method. With v2_chars, only those
+    letters are charted again and they go into the box the first method gave
+    the font (Sancreek: Delaney fixed its capitals by hand on that box)."""
+    only = spec.get("v2_chars")
+    if only:
+        first = build({**spec, "engine": None})
+        top_crop = spec["top"] - 1 - first["baseline"]
+        new = v2_glyphs(spec, only, (0,))
+        for ch, g in new.items():
+            g = effect(spec, g)
+            assert not g[:top_crop].any() and not g[top_crop + first["boxH"]:].any(), ch
+            first["glyphs"][ch] = to_rows(g[top_crop: top_crop + first["boxH"]])
+        return first
+    glyphs = {ch: effect(spec, g) for ch, g in v2_glyphs(spec, spec["chars"], V2_DYS).items()}
+    allrows = np.zeros(max(g.shape[0] for g in glyphs.values()), bool)
+    for g in glyphs.values():
+        allrows[: g.shape[0]] |= g.any(axis=1)
+    r0 = int(np.nonzero(allrows)[0].min()); r1 = int(np.nonzero(allrows)[0].max())
+    return {
+        "id": spec["id"], "label": spec["label"], "boxH": r1 - r0 + 1,
+        "baseline": spec["top"] - 1 - r0 + (1 if spec.get("effect") == "shadow" else 0),
+        "colours": 2 if spec.get("effect") == "shadow" else 1,
+        "coverage": spec["coverage"], "missing": "", "source": spec["source"],
+        "glyphs": {ch: to_rows(g[r0: r1 + 1]) for ch, g in glyphs.items()},
+    }
+
+
 UP, LO, DG = string.ascii_uppercase, string.ascii_lowercase, string.digits
 SPECS = [
     dict(id="open-script", label="Script", file="homemadeapple_HomemadeApple-Regular.ttf",
@@ -606,11 +673,15 @@ SPECS = [
          ref="x", cap=8, top=19, bottom=9, stroke=0.0, thr=0.4, chars=UP + LO,
          coverage="A-Z, a-z", source="Satisfy by Sideshow, Apache License 2.0"),
     # Batch chosen by Delaney on 13 Dec 2026. Fonts whose licence reserves
-    # their name have working names here.
-    dict(id="open-sancreek", label="Sancreek", file="sancreek_Sancreek-Regular.ttf",
+    # their name have working names here. engine="v2": charted again with the
+    # second method (open_font_raster.py) on 30 Dec 2026 and checked by
+    # Delaney in the alphabet fixer; the alphabets she had already fixed by
+    # hand keep the first method so her fixes still sit on the letters she
+    # fixed. The rest move to v2 as she checks them.
+    dict(engine="v2", v2_chars=LO, id="open-sancreek", label="Sancreek", file="sancreek_Sancreek-Regular.ttf",
          ref="H", cap=15, top=19, bottom=6, stroke=0.0, thr=0.5, chars=UP + LO,
          coverage="A-Z, a-z", source="Sancreek by Vernon Adams, SIL Open Font License 1.1"),
-    dict(id="open-sweetie", label="Sweetie Script", file="bonbon_Bonbon-Regular.ttf",
+    dict(engine="v2", id="open-sweetie", label="Sweetie Script", file="bonbon_Bonbon-Regular.ttf",
          ref="x", cap=10, top=24, bottom=10, stroke=0.0, thr=0.25, mono=True, chars=UP + LO,
          coverage="A-Z, a-z", source="Bonbon by Cyreal, SIL Open Font License 1.1 (charted, renamed as the licence requires)"),
     dict(id="open-syne-tactile", label="Syne Tactile", file="synetactile_SyneTactile-Regular.ttf",
@@ -640,11 +711,20 @@ SPECS = [
     dict(id="open-patchwork-flower", label="Patchwork Flower Serif", file="ultra_Ultra-Regular.ttf",
          ref="H", cap=21, top=23, bottom=2, stroke=0.0, thr=0.5, chars=UP,
          effect="flowers", coverage="A-Z", source="Ultra, Apache License 2.0"),
+    # Added on 30 Dec 2026 at Delaney's request, charted with the second
+    # method. Stoke's licence reserves its name, so it has a working name.
+    # Kept out of the live pickers until she has finished checking it.
+    dict(engine="v2", id="open-flared-serif", label="Flared Serif", file="stoke_Stoke-Regular.ttf",
+         ref="H", cap=17, top=22, bottom=10, stroke=0.0, thr=0.45, chars=UP + LO + DG,
+         coverage="A-Z, a-z, 0-9", source="Stoke by Sorkin Type, SIL Open Font License 1.1 (charted, renamed as the licence requires)"),
 ]
 
 
 def main():
-    fonts = [build(s) for s in SPECS]
+    import sys
+    from concurrent.futures import ProcessPoolExecutor
+    with ProcessPoolExecutor(max_workers=2) as ex:
+        fonts = list(ex.map(build, SPECS))
     lines = [
         "// GENERATED by scripts/gen_open_fonts.py -- do not hand-edit.",
         "// Replacement alphabets charted from openly licensed fonts (SIL Open Font",
