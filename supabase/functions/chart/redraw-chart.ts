@@ -3,8 +3,9 @@
 // as its own "B" entry (background.ts).
 import { ciede2000 } from "./chartability.ts";
 import { hexToRgb, nearestPaletteIndex, NEUTRAL_SOURCE_CHROMA, pickThreadInFamily, rgbToLab, type Raw } from "./colour-match.ts";
-import { BACKGROUND_CODE, BACKGROUND_SYMBOL } from "./background.ts";
+import { BACKGROUND_CODE, BACKGROUND_SYMBOL, findBackgroundCells } from "./background.ts";
 import { GROUND, redrawMotif, type Redrawn, type RedrawReport } from "./redraw.ts";
+import { shadePicture, type ShadeReport } from "./shade.ts";
 
 export type RedrawnChart = {
   width: number;
@@ -68,18 +69,8 @@ export function toChart(drawn: Redrawn, width: number, height: number, palette: 
     out.usage[String(e)] += n;
     entryOf.set(k, e);
   }
-  if (count.has(GROUND)) {
-    const e = out.palette.length, p = palette[groundThread];
-    out.palette.push({ id: BACKGROUND_CODE, name: "Background (your choice)", family: "Background", hex: p.hex });
-    out.symMap[String(e)] = BACKGROUND_SYMBOL;
-    out.usage[String(e)] = count.get(GROUND)!;
-    out.sections.push({ name: "Background", paletteIndexes: [e] });
-    entryOf.set(GROUND, e);
-  }
-  for (const k of drawn.grid) {
-    const e = entryOf.get(k)!, last = out.pixelsRLE[out.pixelsRLE.length - 1];
-    if (last && last[0] === e) last[1]++; else out.pixelsRLE.push([e, 1]);
-  }
+  if (count.has(GROUND)) addGround(out, entryOf, palette[groundThread].hex, count.get(GROUND)!);
+  runs(out, drawn.grid, entryOf);
   return out;
 }
 
@@ -98,4 +89,53 @@ export function redrawChart(
     if (again.drawn) { drawn = again.drawn; report = again.report; chart = toChart(drawn, gridW, gridH, palette, symbols); }
   }
   return { chart, report };
+}
+
+/** A shaded picture (shade.ts): its threads are already chosen, so this only writes the chart out. */
+export function shadeChart(
+  rgb: Uint8Array, W: number, H: number, gridW: number, gridH: number,
+  palette: Raw[], symbols: string[], maxColours?: number, eyes: { x: number; y: number }[] = [],
+): { chart: RedrawnChart; report: ShadeReport } {
+  const { shaded, report } = shadePicture(rgb, W, H, gridW, gridH, palette.map((p) => hexToRgb(p.hex)), maxColours, eyes);
+  let grid = shaded.grid;
+  if (shaded.ground === null) {
+    const g = findBackgroundCells(Uint16Array.from(grid), gridW, gridH);
+    if (g) { grid = Int16Array.from(grid); for (const c of g.cells) grid[c] = GROUND; }
+    if (g) shaded.ground = shaded.threads[g.colour];
+  }
+  return { chart: writeChart(grid, shaded.threads, shaded.ground, gridW, gridH, palette, symbols), report };
+}
+
+function writeChart(grid: Int16Array, threads: number[], ground: number | null, width: number, height: number, palette: Raw[], symbols: string[]): RedrawnChart {
+  const out: RedrawnChart = { width, height, palette: [], symMap: {}, usage: {}, sections: [], pixelsRLE: [], confettiRemoved: 0, despeckled: 0 };
+  const count = new Map<number, number>(), entryOf = new Map<number, number>();
+  for (const k of grid) count.set(k, (count.get(k) ?? 0) + 1);
+  for (const [k, n] of [...count].filter(([k]) => k !== GROUND).sort((a, b) => b[1] - a[1])) {
+    const e = out.palette.length, p = palette[threads[k]];
+    out.palette.push({ id: p.id, name: p.n, family: p.f, hex: p.hex });
+    out.symMap[String(e)] = symbols[e % symbols.length];
+    out.usage[String(e)] = n;
+    const sec = out.sections.find((s) => s.name === p.f);
+    if (sec) sec.paletteIndexes.push(e); else out.sections.push({ name: p.f, paletteIndexes: [e] });
+    entryOf.set(k, e);
+  }
+  if (count.has(GROUND)) addGround(out, entryOf, palette[ground!].hex, count.get(GROUND)!);
+  runs(out, grid, entryOf);
+  return out;
+}
+
+function addGround(out: RedrawnChart, entryOf: Map<number, number>, hex: string, stitches: number) {
+  const e = out.palette.length;
+  out.palette.push({ id: BACKGROUND_CODE, name: "Background (your choice)", family: "Background", hex });
+  out.symMap[String(e)] = BACKGROUND_SYMBOL;
+  out.usage[String(e)] = stitches;
+  out.sections.push({ name: "Background", paletteIndexes: [e] });
+  entryOf.set(GROUND, e);
+}
+
+function runs(out: RedrawnChart, grid: ArrayLike<number>, entryOf: Map<number, number>) {
+  for (let i = 0; i < grid.length; i++) {
+    const e = entryOf.get(grid[i])!, last = out.pixelsRLE[out.pixelsRLE.length - 1];
+    if (last && last[0] === e) last[1]++; else out.pixelsRLE.push([e, 1]);
+  }
 }
