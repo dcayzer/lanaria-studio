@@ -713,7 +713,7 @@ SPECS = [
          effect="flowers", coverage="A-Z", source="Ultra, Apache License 2.0"),
     # Added on 30 Dec 2026 at Delaney's request, charted with the second
     # method. Stoke's licence reserves its name, so it has a working name.
-    # Kept out of the live pickers until she has finished checking it.
+    # Checked by Delaney in the alphabet fixer on 30 Dec 2026.
     dict(engine="v2", id="open-flared-serif", label="Flared Serif", file="stoke_Stoke-Regular.ttf",
          ref="H", cap=17, top=22, bottom=10, stroke=0.0, thr=0.45, chars=UP + LO + DG,
          coverage="A-Z, a-z, 0-9", source="Stoke by Sorkin Type, SIL Open Font License 1.1 (charted, renamed as the licence requires)"),

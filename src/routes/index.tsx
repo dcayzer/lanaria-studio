@@ -68,6 +68,7 @@ const LIVE_OPEN_FONT_IDS = new Set([
   "open-copperplate", "open-shadow-serif",
   "open-quick-pen", "open-caveat-bold", "open-felt-tip", "open-satisfy",
   "open-sancreek", "open-sweetie", "open-syne-tactile", "open-inline-serif", "open-blackletter", "open-hairline-serif", "open-inline-didone",
+  "open-flared-serif",
 ]);
 const PICKER_OPEN_FONTS = import.meta.env.DEV ? OPEN_FONTS : OPEN_FONTS.filter((f) => LIVE_OPEN_FONT_IDS.has(f.id));
 // An older font leaves the pickers once its replacement is offered. Saved
