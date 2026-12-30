@@ -58,10 +58,20 @@ const MIN_COLOUR_SHARE = 0.0002; // a colour must cover this much of the picture
 const MAX_REDRAW_COLOURS = 24;
 const FRAME_PLAIN = 0.85;    // share of the picture's edge that must be plain ground
 const FLAT_SHARE = 0.3;      // share of the motif that must be flat colour
-const SOFT_LINE_DE = 30;     // a line with no flat part must be this near its thread colour...
+const SOFT_LINE_DE = 24;     // a line with no flat part must be this near its colour, washed out...
+const SOFT_LINE_SHOWS = 0.45; // ...by no more than half...
+const ONE_LINE = 10;         // ...and is one colour all along where that is no further off than this
 const SOFT_LINE_STEP = 18;   // ...and this much darker or paler than what is on both sides
+/** Share of the picture's width that is narrow enough to be a line with no flat part to it. */
+const NARROW = 0.014;
+/** Colours this far apart are two things, and nearer than this are one. */
+const NO_MIX = 18;
+const FRINGE_DE = 20;        // the rim between two colours is this near one of them
 const LINE_MAX = 2.6;        // a line is narrower than this, in stitches
 const BOLD_LINE = 1.7;       // from this width a line is charted two stitches wide
+const CORNER = 1.45;         // a corner cut by no more than one stitch, side to side, is square
+const INK_SHARE = 0.05;      // share of a colour that is line, for it to be an ink
+const LEVEL = 0.45;          // a run that climbs by less than this, in stitches, is level
 const LINE_DL = 15;          // a dark line is this much darker than what it lies on
 const LINE_DE = 20;          // a pale line stands out this much from what it lies on
 const OUTLINE_SHARE = 0.6;   // share of a shape's edge that must be line for it to be outlined
@@ -255,18 +265,25 @@ type Picture = {
   rgbs: Array<[number, number, number]>;
 };
 
-const MED = [[1, 2], [4, 5], [7, 8], [0, 1], [3, 4], [6, 7], [1, 2], [4, 5], [7, 8], [0, 3], [5, 8], [4, 7], [3, 6], [1, 4], [2, 5], [4, 7], [4, 2], [6, 4], [4, 2]];
-
 /** The picture as a few flat colours, with soft edges given to the nearest one. */
-function readColours(rgb: Uint8Array, W: number, H: number, maxColours: number): Picture | string {
+export function readColours(rgb: Uint8Array, W: number, H: number, maxColours: number, anyPicture = false): Picture | string {
   const N = W * H;
   // Take out single-pixel noise.
-  const med = rgb.slice(), w9 = new Uint8Array(9);
-  for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) for (let c = 0; c < 3; c++) {
-    let k = 0;
-    for (let dy = -W; dy <= W; dy += W) for (let dx = -1; dx <= 1; dx++) w9[k++] = rgb[(y * W + x + dy + dx) * 3 + c];
-    for (const [a, b] of MED) if (w9[a] > w9[b]) { const t = w9[a]; w9[a] = w9[b]; w9[b] = t; }
-    med[(y * W + x) * 3 + c] = w9[4];
+  const med = rgb.slice();
+  for (let c = 0; c < 3; c++) for (let y = 1; y < H - 1; y++) {
+    // The middle one of nine, from three columns of three each put in order.
+    let l0 = 0, m0 = 0, h0 = 0, l1 = 0, m1 = 0, h1 = 0;
+    for (let x = 0, i = y * W * 3 + c; x < W; x++, i += 3) {
+      const p = rgb[i - W * 3], q = rgb[i], r = rgb[i + W * 3], a = p < q ? p : q, b = p < q ? q : p;
+      const l2 = a < r ? a : r, h2 = b > r ? b : r, m2 = r < a ? a : r > b ? b : r;
+      if (x > 1) {
+        const l = l0 > l1 ? (l0 > l2 ? l0 : l2) : l1 > l2 ? l1 : l2, h = h0 < h1 ? (h0 < h2 ? h0 : h2) : h1 < h2 ? h1 : h2;
+        const u = m0 < m1 ? m0 : m1, v = m0 < m1 ? m1 : m0, m = m2 < u ? u : m2 > v ? v : m2;
+        const e = l < m ? l : m, f = l < m ? m : l;
+        med[i - 3] = h < e ? e : h > f ? f : h;
+      }
+      l0 = l1; m0 = m1; h0 = h1; l1 = l2; m1 = m2; h1 = h2;
+    }
   }
   const lab = new Float32Array(N * 3), memo = new Map<number, Lab>();
   for (let i = 0; i < N; i++) {
@@ -283,7 +300,7 @@ function readColours(rgb: Uint8Array, W: number, H: number, maxColours: number):
   const groundRgb: [number, number, number] = [mid(0), mid(1), mid(2)], ground = labOf(...groundRgb);
   let plain = 0;
   for (const i of edge) if (Math.hypot(lab[i * 3] - ground[0], lab[i * 3 + 1] - ground[1], lab[i * 3 + 2] - ground[2]) < 6) plain++;
-  if (plain < edge.length * FRAME_PLAIN) return "no plain ground";
+  if (!anyPicture && plain < edge.length * FRAME_PLAIN) return "no plain ground";
   // Flat pixels vote for colours; the soft edge between two colours does not.
   const flat = new Uint8Array(N);
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
@@ -310,7 +327,7 @@ function readColours(rgb: Uint8Array, W: number, H: number, maxColours: number):
     b[0]++; for (let c = 0; c < 3; c++) { b[1 + c] += lab[i * 3 + c]; b[4 + c] += med[i * 3 + c]; }
   }
   if (motifPx < N * 0.01) return "blank";
-  if (motifFlat < motifPx * FLAT_SHARE) return "not flat artwork";
+  if (!anyPicture && motifFlat < motifPx * FLAT_SHARE) return "not flat artwork";
   const groups = [...bins.values()].filter((b) => b[0] >= N * 0.00003).sort((a, b) => b[0] - a[0]).slice(0, 240)
     .map((b) => ({ n: b[0], lab: [b[1] / b[0], b[2] / b[0], b[3] / b[0]] as Lab, rgb: [b[4] / b[0], b[5] / b[0], b[6] / b[0]] as [number, number, number] }))
     .filter((g) => dist(g.lab, ground) >= GROUND_DE);
@@ -329,7 +346,7 @@ function readColours(rgb: Uint8Array, W: number, H: number, maxColours: number):
   while (mergeClosest(MERGE_DE)) { /* until every colour stands apart */ }
   for (let i = groups.length - 1; i >= 0; i--) if (groups[i].n < N * MIN_COLOUR_SHARE) groups.splice(i, 1);
   if (!groups.length) return "blank";
-  if (groups.length > MAX_REDRAW_COLOURS * 1.5) return "too many colours to be flat artwork";
+  if (!anyPicture && groups.length > MAX_REDRAW_COLOURS * 1.5) return "too many colours to be flat artwork";
   while (groups.length > Math.max(1, maxColours) && mergeClosest(Infinity)) { /* down to the number asked for */ }
   const labs: Lab[] = [ground, ...groups.map((g) => g.lab)];
   const rgbs: Array<[number, number, number]> = [groundRgb, ...groups.map((g) => g.rgb.map(Math.round) as [number, number, number])];
@@ -353,24 +370,36 @@ function readColours(rgb: Uint8Array, W: number, H: number, maxColours: number):
   // into it, so its own colour is at least as dark (or as pale) as it looks.
   const reach = Math.max(3, Math.round(W / 128)), soft = new Int16Array(N).fill(-1);
   // How far lightness goes on rising (way 1) or falling (way -1) from a pixel.
+  let end = 0; // ...and the pixel it stops at
   const climb = (i: number, step: number, room: number, way: number) => {
     let top = lab[i * 3];
-    for (let r = 1; r <= reach && r <= room; r++) { const v = lab[(i + step * r) * 3]; if ((v - top) * way < -0.5) break; top = v; }
+    end = i;
+    for (let r = 1; r <= reach && r <= room; r++) { const v = lab[(i + step * r) * 3]; if ((v - top) * way < -0.5) break; if (v !== top) end = i + step * r; top = v; }
     return (top - lab[i * 3]) * way;
+  };
+  // What is seen is the line's own colour washed towards what is either side of
+  // it: how far a pixel is from being colour k, washed so.
+  const washed = new Int32Array(N * 2);
+  const asLine = (i: number, k: number): number => {
+    const p = labs[k], q = (c: number) => lab[i * 3 + c], e = (c: number) => (lab[washed[i * 2] * 3 + c] + lab[washed[i * 2 + 1] * 3 + c]) / 2;
+    const to = [p[0] - e(0), p[1] - e(1), p[2] - e(2)], at = [q(0) - e(0), q(1) - e(1), q(2) - e(2)];
+    const t = Math.min(1, Math.max(0, (to[0] * at[0] + to[1] * at[1] + to[2] * at[2]) / (to[0] ** 2 + to[1] ** 2 + to[2] ** 2 + 1e-6)));
+    return t < SOFT_LINE_SHOWS ? Infinity : Math.hypot(at[0] - t * to[0], at[1] - t * to[1], at[2] - t * to[2]) + 8 * (1 - t);
   };
   for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
     const i = y * W + x, L = lab[i * 3];
     if (flat[i]) continue;
-    let way = 0;
-    for (const v of [-1, 1]) if (!way) {
-      if (climb(i, -1, x, -v) > SOFT_LINE_STEP && climb(i, 1, W - 1 - x, -v) > SOFT_LINE_STEP) way = v;
-      else if (climb(i, -W, y, -v) > SOFT_LINE_STEP && climb(i, W, H - 1 - y, -v) > SOFT_LINE_STEP) way = v;
+    let way = 0, e1 = i, e2 = i;
+    for (const v of [-1, 1]) for (const [step, before, after] of [[1, x, W - 1 - x], [W, y, H - 1 - y]]) if (!way && climb(i, -step, before, -v) > SOFT_LINE_STEP) {
+      e1 = end;
+      if (climb(i, step, after, -v) > SOFT_LINE_STEP) { way = v; e2 = end; }
     }
     if (!way) continue;
+    washed[i * 2] = e1; washed[i * 2 + 1] = e2;
     let bd = SOFT_LINE_DE, bk = -1;
     for (let k = 0; k < labs.length; k++) {
       if ((labs[k][0] - L) * way < -4) continue;
-      const d = Math.hypot(L - labs[k][0], lab[i * 3 + 1] - labs[k][1], lab[i * 3 + 2] - labs[k][2]);
+      const d = asLine(i, k);
       if (d < bd) { bd = d; bk = k; }
     }
     if (bk < 0) continue;
@@ -378,6 +407,28 @@ function readColours(rgb: Uint8Array, W: number, H: number, maxColours: number):
     let had = false;
     for (let dy = -4; dy <= 4 && !had; dy += 2) for (let dx = -4; dx <= 4; dx += 2) { const X = x + dx, Y = y + dy; if (X >= 0 && Y >= 0 && X < W && Y < H && flat[Y * W + X] && colour[Y * W + X] === bk) { had = true; break; } }
     if (!had) soft[i] = bk;
+  }
+  // In a painted picture a glazing bar has ink down both sides of it, and is
+  // neither darkest nor palest. But what lies between two stretches of the same
+  // colour and is unlike it is no edge: it is something of its own.
+  if (anyPicture) for (const [n, m, line, on] of [[H, W, W, 1], [W, H, 1, W]]) for (let a = 0; a < n; a++) for (let b = 0, last = -1; b < m; b++) {
+    const i = a * line + b * on;
+    if (!flat[i]) continue;
+    const from = a * line + last * on;
+    if (last >= 0 && b - last > 1 && b - last <= W * NARROW && dist(labs[colour[from]], labs[colour[i]]) < NO_MIX) for (let j = from + on; j < i; j += on) {
+      const p = labs[colour[from]], q = labs[colour[i]], own: Lab = [lab[j * 3], lab[j * 3 + 1], lab[j * 3 + 2]];
+      if (soft[j] >= 0 || Math.min(dist(own, p), dist(own, q)) < NO_MIX) continue;
+      washed[j * 2] = from; washed[j * 2 + 1] = i;
+      let bd = SOFT_LINE_DE, bk = -1;
+      for (let k = 0; k < labs.length; k++) { const d = asLine(j, k); if (d < bd) { bd = d; bk = k; } }
+      if (bk >= 0) soft[j] = bk;
+    }
+    last = b;
+  }
+  // One line is one colour from end to end, whichever suits the whole of it best.
+  for (const b of blobs(Int16Array.from(soft, (v) => (v < 0 ? -1 : 0)), W, H, true)) {
+    const sum = labs.map((_, k) => b.px.reduce((t, i) => t + Math.min(SOFT_LINE_DE, asLine(i, k)), 0)), k = sum.indexOf(Math.min(...sum));
+    for (const i of b.px) if (asLine(i, k) < asLine(i, soft[i]) + ONE_LINE) soft[i] = k;
   }
   // A line, not the odd pixel where three colours meet.
   for (const b of blobs(soft, W, H, true)) if (b.px.length >= W / 100) for (const i of b.px) { colour[i] = soft[i]; sure[i] = 1; }
@@ -389,7 +440,32 @@ function readColours(rgb: Uint8Array, W: number, H: number, maxColours: number):
   let specks = 0;
   for (const b of blobs(out, W, H, true)) if (b.px.length < least) { specks++; for (const i of b.px) keep[i] = 0; }
   if (specks) { const { idx: to } = nearest((i) => keep[i] === 1, W, H); for (let i = 0; i < N; i++) if (!keep[i] && to[i] >= 0) out[i] = out[to[i]]; }
+  unfringe(out, W, H, labs);
   return { colour: out, labs, rgbs };
+}
+
+/**
+ * The soft rim between two colours can pass for a third (a brown frame beside
+ * a white pane has a rim the colour of the doorstep). A strip a few pixels
+ * wide between two unlike colours, and near one of them, goes to that one. The
+ * ground (0) is never a rim.
+ */
+function unfringe(map: Uint8Array, W: number, H: number, labs: Lab[]) {
+  const wide = Math.max(3, Math.round(W / 220));
+  for (const [n, m, step, line] of [[H, W, 1, W], [W, H, W, 1]]) for (let a = 0; a < n; a++) {
+    const at = (b: number) => a * line + b * step;
+    for (let b = 1; b < m; ) {
+      let e = b;
+      const k = map[at(b)];
+      while (e < m && map[at(e)] === k) e++;
+      const l = map[at(b - 1)], r = e < m ? map[at(e)] : l;
+      if (e - b <= wide && k !== 0 && l !== k && l !== r) {
+        const dl = dist(labs[k], labs[l]), dr = dist(labs[k], labs[r]), d = Math.min(dl, dr);
+        if (d < FRINGE_DE && d < dist(labs[l], labs[r])) for (let q = b; q < e; q++) map[at(q)] = dl < dr ? l : r;
+      }
+      b = e;
+    }
+  }
 }
 
 // ------------------------------------------------------------------- strokes
@@ -554,17 +630,26 @@ function squareUp(pts: Array<[number, number]>, ring: boolean, s: number): Array
     const before = p[i - 1], a = p[i];
     // The run after this one, past the few pixels of the turn.
     let j = i;
-    while (j + 2 < p.length && !(j > i && way(p[j], p[j + 1])) && Math.hypot(p[j + 1][0] - a[0], p[j + 1][1] - a[1]) < 1.2 * s) j++;
+    while (j + 2 < p.length && !(j > i && way(p[j], p[j + 1])) && Math.hypot(p[j + 1][0] - a[0], p[j + 1][1] - a[1]) < CORNER * s) j++;
     const w0 = way(before, a), w1 = j > i && j + 1 < p.length ? way(p[j], p[j + 1]) : 0;
     if (w0 && w1 && w0 !== w1) { out.push(w0 === 1 ? [p[j][0], a[1]] : [a[0], p[j][1]]); i = j; }
     else out.push(a);
   }
-  // A run that is level or upright, but for a pixel or two at one end, is so all along.
-  for (let i = 1; i < out.length; i++) {
-    const [ax, ay] = out[i - 1], [bx, by] = out[i], dx = Math.abs(ax - bx), dy = Math.abs(ay - by);
-    if (dx >= 1.2 * s && dy < Math.min(0.35 * s, 0.12 * dx)) { const y = (ay + by) / 2; out[i - 1] = [ax, y]; out[i] = [bx, y]; }
-    else if (dy >= 1.2 * s && dx < Math.min(0.35 * s, 0.12 * dy)) { const x = (ax + bx) / 2; out[i - 1] = [x, ay]; out[i] = [x, by]; }
+  // A run that is level or upright, but for a pixel or two at one end, is so all
+  // along, past whatever else meets it on the way (the rail of a window, where
+  // its glazing bar comes down).
+  const runs: Array<{ from: number; to: number; d: 0 | 1; at: number; long: number }> = [];
+  const goes = (i: number, d: 0 | 1) => { const l = Math.abs(out[i][d] - out[i - 1][d]); return l >= 1.2 * s && Math.abs(out[i][1 - d] - out[i - 1][1 - d]) < Math.min(LEVEL * s, 0.12 * l); };
+  for (let i = 1; i < out.length; i++) for (const d of [0, 1] as const) {
+    if (!goes(i, d)) continue;
+    const r = { from: i - 1, to: i - 1, d, at: 0, long: 0 }, start = out[i - 1][1 - d];
+    for (; i < out.length && goes(i, d) && Math.abs(out[i][1 - d] - start) < LEVEL * s; i++) { const l = Math.abs(out[i][d] - out[i - 1][d]); r.at += l * (out[i][1 - d] + out[i - 1][1 - d]) / 2; r.long += l; r.to = i; }
+    r.at /= r.long; runs.push(r); i--;
+    break;
   }
+  const first = runs[0], last = runs[runs.length - 1];
+  if (ring && runs.length > 1 && first.from === 0 && last.to === out.length - 1 && first.d === last.d && Math.abs(first.at - last.at) < LEVEL * s) first.at = last.at = (first.at * first.long + last.at * last.long) / (first.long + last.long);
+  for (const r of runs) for (let i = r.from; i <= r.to; i++) out[i] = r.d ? [r.at, out[i][1]] : [out[i][0], r.at];
   if (ring && out.length > 3) out[0] = [...out[out.length - 1]];
   return out;
 }
@@ -827,9 +912,20 @@ export function redrawMotif(
   // The fill, as though the lines were not there: a line's pixels go to the
   // colour beside it, not to a solid shape of its own colour (an eye's pupil
   // would swell by half its rim).
-  const inks = new Uint8Array(K + 1);
-  for (let i = 0; i < N; i++) if (line[i]) inks[colour[i]] = 1;
-  const { idx: fillFrom, d2: fillFar } = nearest((i) => !line[i] && !outside[i] && !inks[colour[i]], W, H);
+  // Its own colour is never what a line lies on. Nor is another ink (a colour a
+  // fair part of which is line) while there is a shape on the other side of it.
+  const inLine = new Float64Array(K + 1), all = new Float64Array(K + 1), fillFrom = new Int32Array(N).fill(-1), fillFar = new Float32Array(N);
+  for (let i = 0; i < N; i++) { all[colour[i]]++; if (line[i]) inLine[colour[i]]++; }
+  const inks = Uint8Array.from(all, (n, k) => (inLine[k] > INK_SHARE * n ? 1 : 0));
+  const shape = nearest((i) => !line[i] && !outside[i] && !inks[colour[i]], W, H);
+  for (let k = 0; k <= K; k++) if (inLine[k]) {
+    const { idx, d2 } = nearest((i) => !line[i] && !outside[i] && colour[i] !== k, W, H);
+    for (let i = 0; i < N; i++) if (line[i] && colour[i] === k) {
+      const j = idx[i], q = shape.idx[i], x = i % W, y = (i / W) | 0;
+      const over = j >= 0 && q >= 0 && inks[colour[j]] && colour[q] !== k && shape.d2[i] <= (2.2 * s) ** 2 && ((j % W) - x) * ((q % W) - x) + (((j / W) | 0) - y) * (((q / W) | 0) - y) < 0;
+      fillFrom[i] = over ? q : j; fillFar[i] = over ? shape.d2[i] : d2[i];
+    }
+  }
   const { idx: anyFrom, d2: anyFar } = nearest((i) => !line[i] && !outside[i], W, H);
   let fill = new Uint8Array(N);
   for (let i = 0; i < N; i++) {
@@ -1010,7 +1106,7 @@ export function redrawMotif(
     const strokes = strokesOf(sk, W, H, s, lineWidth).filter((t) => t.len >= Math.max(0.8 * s, 0.9 * lineWidth)).sort((a, b) => b.len - a.len);
     let drawn = 0, dropped = 0;
     for (const t of strokes) {
-      const own = new Map<number, number>();
+      const own = new Map<number, number>(), lies = new Float64Array(K + 1);
       let split = 0, sides = 0;
       for (let k = 0; k < t.pts.length; k += 3) {
         const x = Math.round(t.pts[k][0]), y = Math.round(t.pts[k][1]), i = y * W + x;
@@ -1021,7 +1117,7 @@ export function redrawMotif(
         const side = (sgn: number) => { const X = Math.round(x + sgn * nx), Y = Math.round(y + sgn * ny); if (X < 0 || Y < 0 || X >= W || Y >= H) return 0; const j = Y * W + X; return outside[j] ? 0 : line[j] ? -1 : colour[j] || K; };
         const a = side(1), b = side(-1);
         if (a < 0 || b < 0) continue;
-        sides++;
+        sides++; lies[a]++; lies[b]++;
         if (a !== b && dist(labAt(a), labAt(b)) >= 20) split++;
       }
       if (!own.size) continue;
@@ -1060,6 +1156,7 @@ export function redrawMotif(
         }
         for (const [cx, cy] of best ?? []) { const c = at(cx, cy); if (c < 0) continue; if (end) path.push(c); else path.unshift(c); }
       }
+      const whole = path.slice();
       // No corner stitch where the line can step across, but a square corner
       // between two straight runs keeps its own.
       const round = t.closed && path.length > 4 && path[0] === path[path.length - 1];
@@ -1088,7 +1185,13 @@ export function redrawMotif(
         fresh++;
         if (flank.some(([fx, fy]) => { const n = at(x + fx, y + fy); return n >= 0 && !mineSet.has(n) && drawnOver[n] === ink; })) crowd++;
       }
-      if (path.length > 1 && (!fresh || crowd > 0.5 * fresh || (!bold && path.length > 4 && clots > 0.4 * path.length))) { dropped++; continue; }
+      if (path.length > 1 && (!fresh || crowd > 0.5 * fresh || (!bold && path.length > 4 && clots > 0.4 * path.length))) {
+        dropped++;
+        // An outline there is no room for leaves its stitches to what it went round, the smaller of the two.
+        const [p, q] = [...lies.keys()].filter((k) => k && lies[k] >= 0.3 * sides).sort((a, b) => all[a % K] - all[b % K]);
+        if (q !== undefined && dist(labAt(p), labAt(q)) >= PART_DE) for (const c of whole) if (drawnOver[c] < 0 && grid[c] === q) grid[c] = p;
+        continue;
+      }
       for (const c of path) for (const n of bold ? [c, at(c % gridW + 1, (c / gridW) | 0), at(c % gridW, ((c / gridW) | 0) + 1), at(c % gridW + 1, ((c / gridW) | 0) + 1)] : [c]) if (n >= 0 && (inside[n] || looseCell[n] > 0.04)) { drawnOver[n] = ink; placed[n] = 1; }
       drawn++;
     }

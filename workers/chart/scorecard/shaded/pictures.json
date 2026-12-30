@@ -120,5 +120,23 @@
   "w": 600,
   "h": 400,
   "kind": "upload"
+ },
+ {
+  "file": "app-house-brown.jpg",
+  "w": 1024,
+  "h": 1024,
+  "kind": "heritage"
+ },
+ {
+  "file": "app-house-cream.jpg",
+  "w": 1024,
+  "h": 1024,
+  "kind": "heritage"
+ },
+ {
+  "file": "app-house-garden.jpg",
+  "w": 1024,
+  "h": 1024,
+  "kind": "heritage"
  }
 ]

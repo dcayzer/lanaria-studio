@@ -22,6 +22,7 @@
 // matched, merged, folded or culled afterwards.
 import { ciede2000 } from "./chartability.ts";
 import { rgbToLab } from "./colour-match.ts";
+import { fitPicture, type Fit } from "./fit-picture.ts";
 
 export const GROUND = -1;
 type RGB = [number, number, number];
@@ -65,6 +66,9 @@ const LINE_LONG = 3;
 /** How much a line's row of stitches is the line, and how much what lies either side. */
 const LINE_SHARE = 0.75;
 const LINE_FULL = 1.6;
+/** A line this wide, in stitches, and this near the colour of a fitted one is in the same ink. */
+const SAME_INK_WIDE = 0.35;
+const SAME_INK = 14;
 /** How far out from its middle, in stitches, a spot has ended. */
 const SPOT = 0.8;
 /** How much extra a wrong hue counts. */
@@ -75,7 +79,7 @@ const GROUND_DE = 5;
 
 /** The grid holds places in `threads`, or GROUND; `ground` is the thread nearest the plain ground, if there is one. */
 export type Shaded = { grid: Int16Array; threads: number[]; ground: number | null };
-export type ShadeReport = { ground: boolean; lit: boolean; lines: number; candidates: number; threads: number; dropped: number };
+export type ShadeReport = { sides: number; ground: boolean; lit: boolean; lines: number; candidates: number; threads: number; dropped: number };
 
 /** Differences too small to see count for little; large ones count in full. */
 const felt = (d: number) => (d * d) / (d + UNSEEN);
@@ -259,7 +263,10 @@ export function shadePicture(
 ): { shaded: Shaded; report: ShadeReport } {
   S = Math.max(2, Math.min(4, Math.floor(900 / Math.max(gridW, gridH))));
   const w = gridW * S, h = gridH * S, n = w * h, N = gridW * gridH;
-  const raw = sample(rgb, W, H, w, h), lit = evenLight(raw, w, h), ch = raw.map((c) => blur(c, w, h, GRAIN * S));
+  const fitted = fitPicture(rgb, W, H, gridW, gridH);
+  const raw = sample(fitted ? fitted.rgb : rgb, W, H, w, h), lit = evenLight(raw, w, h), ch = raw.map((c) => blur(c, w, h, GRAIN * S));
+  // A stitch that was fitted is one colour, and nothing beside it washes in.
+  if (fitted) for (let i = 0; i < n; i++) { const c = ((i / w / S) | 0) * gridW + (((i % w) / S) | 0); if (fitted.plain[c]) for (let k = 0; k < 3; k++) raw[k][i] = ch[k][i] = fitted.colours[fitted.part[c]][k]; }
   const R = labs(raw, n), P = labs(ch, n);
 
   // ---- what stands out: contrast with the surroundings, judged against how busy they are
@@ -313,7 +320,7 @@ export function shadePicture(
   }
 
   // ---- drawn lines: each has its own row of stitches, and no part in any other stitch
-  const lines = [...drawnSpots(R, P, mean, con, stand, round, w, h), ...drawnLines(R, P, busy, w, h)].map((l) => ({ ...l, row: rowOf(l.points, gridW, gridH) }));
+  const lines = [...drawnSpots(R, P, mean, con, stand, round, w, h), ...sameInk(drawnLines(R, P, busy, w, h, fitted && ((x, y) => fitted.drawn[Math.floor(((y + 0.5) * H) / h) * W + Math.floor(((x + 0.5) * W) / w)] === 1)), fitted)].map((l) => ({ ...l, row: rowOf(l.points, gridW, gridH) }));
   const inkOf = new Int32Array(N).fill(-1), onLine = new Uint8Array(n);
   lines.forEach((l, q) => {
     for (const c of l.row) if (inkOf[c] < 0) inkOf[c] = q;
@@ -353,6 +360,13 @@ export function shadePicture(
       pair[q][c] = SMOOTH * s * (0.12 + 0.88 * Math.exp(-(e * e) / (at * at)));
     }
   });
+
+  // Where the picture was fitted to the grid its parts are known: the edge
+  // between two of them is an edge, and each holds together.
+  if (fitted) {
+    const part = fitted.part;
+    DIR.forEach(([dx, dy, s], q) => { for (let y = 0; y + dy < gridH; y++) for (let x = Math.max(0, -dx); x < Math.min(gridW, gridW - dx); x++) { const c = y * gridW + x, d = c + dy * gridW + dx; if (part[c] < 0 || part[d] < 0) continue; pair[q][c] = part[c] === part[d] ? Math.max(pair[q][c], SMOOTH * s) : 0.1 * SMOOTH * s; } });
+  }
 
   // A line is an edge along its sides, and holds together along its length.
   DIR.forEach(([dx, dy, s], q) => { for (let y = 0; y + dy < gridH; y++) for (let x = Math.max(0, -dx); x < Math.min(gridW, gridW - dx); x++) { const c = y * gridW + x, d = c + dy * gridW + dx; if (inkOf[c] !== inkOf[d]) pair[q][c] *= 0.3; } });
@@ -395,18 +409,34 @@ export function shadePicture(
   let { grid, out } = write();
   // The white shut in by the design is one of the colours asked for too.
   if (maxColours && maxColours > 1 && out.length > maxColours) { settle(maxColours - 1); ({ grid, out } = write()); }
-  return { shaded: { grid, threads: out, ground: groundThread }, report: { ground: !!ground, lit, candidates: cand.length, lines: lines.length, threads: out.length, dropped } };
+  return { shaded: { grid, threads: out, ground: groundThread }, report: { sides: fitted ? fitted.sides : 0, ground: !!ground, lit, candidates: cand.length, lines: lines.length, threads: out.length, dropped } };
 }
 
-type Line = { points: [number, number][]; width: number; colour: Lab };
+/** A sloping line in the ink of the upright ones, which were fitted to the grid in their full colour, is that colour too. */
+function sameInk(lines: Line[], fitted: Fit | null): Line[] {
+  if (!fitted) return lines;
+  const used = new Set<number>();
+  fitted.plain.forEach((v, c) => { if (v) used.add(fitted.part[c]); });
+  const inks = [...used].map((k) => rgbToLab(...fitted.colours[k]));
+  for (const l of lines) if (l.width >= SAME_INK_WIDE) {
+    let b = -1, bd = SAME_INK;
+    inks.forEach((v, k) => { const d = Math.hypot(v[0] - l.ink[0], v[1] - l.ink[1], v[2] - l.ink[2]); if (d < bd) { bd = d; b = k; } });
+    if (b >= 0) l.colour = inks[b];
+  }
+  return lines;
+}
+
+/** `colour` is as it looks from afar, `ink` its own. */
+type Line = { points: [number, number][]; width: number; colour: Lab; ink: Lab };
 
 /**
  * The lines the picture draws: thin, and set off from both sides. A drawn line
  * that falls between two rows of stitches darkens both or neither, and one
  * read stitch by stitch comes out as dashes, so each is followed from end to
- * end here and charted as one row of stitches in one colour.
+ * end here and charted as one row of stitches in one colour. `known` says where
+ * the picture was already read as a line.
  */
-function drawnLines(R: Float32Array[], P: Float32Array[], busy: Float32Array, w: number, h: number): Line[] {
+function drawnLines(R: Float32Array[], P: Float32Array[], busy: Float32Array, w: number, h: number, known: ((x: number, y: number) => boolean) | null): Line[] {
   const n = w * h, L = P[0], off = 0.75 * S, set = new Float32Array(n), nx = new Float32Array(n), ny = new Float32Array(n);
   const get = (c: Float32Array, x: number, y: number) => {
     x = Math.max(0, Math.min(w - 1.001, x)); y = Math.max(0, Math.min(h - 1.001, y));
@@ -421,7 +451,7 @@ function drawnLines(R: Float32Array[], P: Float32Array[], busy: Float32Array, w:
     if (way * (get(L, x + ux, y + uy) - L[i]) < 0 || way * (get(L, x - ux, y - uy) - L[i]) < 0) continue;
     const c = Math.min(way * (get(L, x + ux * off, y + uy * off) - L[i]), way * (get(L, x - ux * off, y - uy * off) - L[i]));
     // A pale line is more often the gap between two things than a line.
-    const want = (way > 0 ? LINE_SET : 2 * LINE_SET) + 0.5 * busy[i];
+    const want = known?.(x, y) ? LINE_SET : (way > 0 ? LINE_SET : 2 * LINE_SET) + 0.5 * busy[i];
     if (c < want * 0.55) continue;
     set[i] = way * c / want; nx[i] = ux; ny[i] = uy;
   }
@@ -475,7 +505,7 @@ function drawnLines(R: Float32Array[], P: Float32Array[], busy: Float32Array, w:
     const med = (v: number[]) => [...v].sort((a, b) => a - b)[v.length >> 1], width = med(wide) / S;
     if (width > LINE_WIDE) continue;
     const g = Math.pow(Math.min(1, width), FAINT);
-    lines.push({ points: chain.map((i) => [(i % w + 0.5) / S, (((i / w) | 0) + 0.5) / S]), width, colour: [0, 1, 2].map((k) => { const a = med(side[k]); return a + (med(ink[k]) - a) * g; }) as Lab });
+    lines.push({ points: chain.map((i) => [(i % w + 0.5) / S, (((i / w) | 0) + 0.5) / S]), width, ink: [0, 1, 2].map((k) => med(ink[k])) as Lab, colour: [0, 1, 2].map((k) => { const a = med(side[k]); return a + (med(ink[k]) - a) * g; }) as Lab });
   }
   return lines;
 }
@@ -512,7 +542,7 @@ function drawnSpots(R: Float32Array[], P: Float32Array[], mean: Float32Array[], 
     // Its true size: how far the blending has thinned it out.
     const area = Math.min(1, (part.length / (S * S)) * (c / Math.max(c, deep))), g = Math.pow(area, FAINT);
     if (area < 0.12) continue;
-    out.push({ points: [[(x / part.length + 0.5) / S, (y / part.length + 0.5) / S]], width: Math.sqrt(part.length) / S, colour: [0, 1, 2].map((k) => mean[k][s] + (R[k][best] - mean[k][s]) * Math.min(1, 1.25 * g)) as Lab });
+    out.push({ points: [[(x / part.length + 0.5) / S, (y / part.length + 0.5) / S]], width: Math.sqrt(part.length) / S, ink: [R[0][best], R[1][best], R[2][best]], colour: [0, 1, 2].map((k) => mean[k][s] + (R[k][best] - mean[k][s]) * Math.min(1, 1.25 * g)) as Lab });
   }
   return out;
 }
