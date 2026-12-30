@@ -5537,7 +5537,9 @@ function Index() {
                   <Label className="font-serif text-sm">Shading</Label>
                   {styleId === "motif" ? (
                     <p className="rounded-md border border-border bg-secondary/40 px-3 py-3 text-sm italic text-muted-foreground">
-                      Single Motif is always charted flat, for a clean stitched look.
+                      {(imageMode === "upload" ? !geometricDesign && (inputTypeOverride ?? detectedInputType?.inputType) === "photo" : imageArtStyle === "heritage")
+                        ? "The picture's own shading is kept, in as few threads as it needs."
+                        : "Single Motif is always charted flat, for a clean stitched look."}
                     </p>
                   ) : (
                     <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -5758,7 +5760,7 @@ function Index() {
                           {detailWarning?.fit.reason === "fine-linework"
                             ? "About " + Math.round((detailWarning?.fit.subStitch ?? 0) * 100) +
                               "% of the linework in this image is finer than a single stitch, so it can't be stitched at this size — thin strokes will break up or disappear."
-                            : "This image has fine photographic shading, so many stitches would have to blend several colours into one. That tends to come out as speckling rather than clean areas of colour."}
+                            : "This image has detail finer than a stitch at this size, so the chart would simplify it: small features such as faces may lose their detail."}
                         </p>
                         {detailWarning?.suggestion ? (
                           <p>
