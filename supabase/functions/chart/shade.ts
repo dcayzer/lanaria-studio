@@ -50,6 +50,8 @@ const EASE = 0.5;
 const BUSY = 1.6;
 /** How strongly a line much thinner than a stitch is charted: 1 as faint as it looks from afar, 0 in its full colour. */
 const FAINT = 0.6;
+/** Light and dark make the shape, so a wrong depth counts extra as well (a highlight must not be darker than what is round it). */
+const DEPTH = 0.3;
 /** A thread brighter than the picture jars more than one duller (a mauve eye on a fox). */
 const VIVID = 0.4;
 /** ...and a colour that has gone grey is a loss too (the green of a duck's neck). */
@@ -65,8 +67,8 @@ const LINE_SHARE = 0.75;
 const LINE_FULL = 1.6;
 /** How far out from its middle, in stitches, a spot has ended. */
 const SPOT = 0.8;
-/** How much more a wrong hue counts than a wrong depth of colour. */
-const HUE = 0.75;
+/** How much extra a wrong hue counts. */
+const HUE = 1;
 /** A picture has a plain ground when this much of its rim is one colour. */
 const RIM_PLAIN = 0.8;
 const GROUND_DE = 5;
@@ -287,7 +289,7 @@ export function shadePicture(
   const far = (a: Lab, b: Lab) => {
     const ca = Math.hypot(a[1], a[2]), cb = Math.hypot(b[1], b[2]);
     const turn = HUE * Math.sqrt(Math.max(0, 2 * (ca * cb - a[1] * b[1] - a[2] * b[2])));
-    return felt(Math.hypot(ciede2000(a, b), turn) + VIVID * Math.max(0, cb - ca - 4) + DULL * Math.max(0, ca - cb - 8));
+    return felt(Math.hypot(ciede2000(a, b), turn, DEPTH * (a[0] - b[0])) + VIVID * Math.max(0, cb - ca - 4) + DULL * Math.max(0, ca - cb - 8));
   };
   const table = new Float32Array(F * T);
   for (let f = 0; f < F; f++) for (let t = 0; t < T; t++) table[f * T + t] = far(binLab[f], thrLab[t]);

@@ -35,12 +35,11 @@ Deno.test("an eye smaller than a stitch is one dark stitch", () => {
 
 Deno.test("a hairline between two rows is one unbroken row, not two and not dashes", () => {
   const { shaded } = shadePicture(ball, W, W, N, N, THREADS);
-  let one = 0;
-  for (let x = 21; x < 39; x++) {
-    const l = (y: number) => light(shaded.threads[shaded.grid[y * N + x]]), side = Math.min(l(37), l(42));
-    if ([39, 40].filter((y) => l(y) < side - 6).length === 1) one++;
-  }
-  assertEquals(one, 18);
+  const at = (x: number, y: number) => shaded.threads[shaded.grid[y * N + x]];
+  // One of the two rows is the line's thread from end to end; the other, on the light side of the ball, never is.
+  const row = [39, 40].find((y) => light(at(30, y)) < light(at(30, 37)) - 6)!, line = at(30, row);
+  for (let x = 22; x < 42; x++) assertEquals(at(x, row), line);
+  for (let x = 22; x < 34; x++) assert(at(x, 79 - row) !== line);
 });
 
 Deno.test("half red and half green is never charted grey", () => {
