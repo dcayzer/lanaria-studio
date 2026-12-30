@@ -68,6 +68,7 @@ import {
   Waves,
   PenLine,
   Merge,
+  Palette as PaletteIcon,
   X as XIcon,
   ChevronUp,
   ChevronDown,
@@ -160,7 +161,7 @@ const RULER_LEFT = 26;
 const RULER_TOP = 16;
 
 /** Rail/panel ids: every editing Mode plus the display-only "view" panel. */
-type PanelId = Exclude<Mode, "none"> | "view";
+type PanelId = Exclude<Mode, "none"> | "view" | "key";
 
 /** Rail: each button is a tool, or a family of related tools that share one
  *  button and switch with tabs at the top of the panel. Purely presentational;
@@ -200,6 +201,7 @@ const TOOL_GROUPS: { caption: string; tools: RailTool[] }[] = [
         ],
       },
       { id: "motifs", label: "Motifs", Icon: Stamp },
+      { id: "key", label: "Colour Key", Icon: PaletteIcon },
     ],
   },
   {
@@ -539,6 +541,12 @@ export function StitchChart({
   // Display-only View panel (view mode + guides). Independent of `mode` so the
   // editing state machine is untouched.
   const [viewOpen, setViewOpen] = useState(false);
+  // Display-only Colour Key panel, the same way: the key and Merge similar
+  // colours. Picking any editing tool puts it away.
+  const [keyOpen, setKeyOpen] = useState(false);
+  useEffect(() => {
+    if (mode !== "none" && !progressOnly) setKeyOpen(false);
+  }, [mode, progressOnly]);
   // >=880px: vertical left rail. <880px: bottom bar + sheet panel.
   const [isWide, setIsWide] = useState(true);
   useEffect(() => {
@@ -4475,7 +4483,7 @@ export function StitchChart({
       </div>
     </div>
   );
-  const activePanel: PanelId | null = viewOpen ? "view" : mode === "none" ? null : mode;
+  const activePanel: PanelId | null = viewOpen ? "view" : keyOpen ? "key" : mode === "none" ? null : mode;
   const activeFamily = activePanel ? railOwner(activePanel) : undefined;
   const panelTitle =
     activePanel === "view" ? "View" : activePanel ? (activeFamily?.label ?? "") : "";
@@ -4488,10 +4496,23 @@ export function StitchChart({
         type="button"
         onClick={() => {
           if (t.id === "view") {
+            setKeyOpen(false);
             setViewOpen((v) => !v);
             return;
           }
+          if (t.id === "key") {
+            setViewOpen(false);
+            if (keyOpen) {
+              setKeyOpen(false);
+              return;
+            }
+            // The key's Change and Swap work with no editing tool in hand.
+            if (!progressOnly) setMode("none");
+            setKeyOpen(true);
+            return;
+          }
           setViewOpen(false);
+          setKeyOpen(false);
           if (active) {
             setMode("none");
             return;
@@ -4522,12 +4543,13 @@ export function StitchChart({
       }
     >
       {TOOL_GROUPS.map((g, gi) => {
+        // The Colour Key is how a chart is read, so everyone has it.
         const tools = g.tools.filter((t) =>
           progressOnly
-            ? t.id === "progress"
+            ? t.id === "progress" || t.id === "key"
             : t.id === "progress"
               ? false
-              : t.id === "view" || canEdit,
+              : t.id === "view" || t.id === "key" || canEdit,
         );
         if (tools.length === 0) return null;
         return (
@@ -4557,6 +4579,339 @@ export function StitchChart({
     </div>
   );
 
+  // Colour Key: its own tab on the rail (Delaney, 30 Dec 2026), so the key and
+  // Merge similar colours sit beside the chart with the other tools instead of
+  // below it. Opening it puts the editing tools down, so Change and Swap work.
+  const colourKeyPanel = (
+    // Beside the chart on a wide screen it scrolls on its own, so the chart
+    // stays in view while you work down a long key.
+    <div
+      className={isWide ? "space-y-3 overflow-y-auto pr-1" : "space-y-3"}
+      style={isWide ? { maxHeight: Math.max(320, chartWindowHeight - 40) } : undefined}
+    >
+      {canEdit && (
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            aria-expanded={mergeOpen}
+            onClick={() => setMergeOpen((o) => !o)}
+            className="flex items-center gap-1.5 rounded border border-border bg-background px-3 py-1.5 text-xs"
+          >
+            <Merge size={14} aria-hidden="true" /> Merge similar colours
+          </button>
+        </div>
+      )}
+      {mergeOpen && canEdit && (
+        <div className="space-y-3 rounded-md border border-border bg-card p-3">
+          <p className="text-xs text-muted-foreground">
+            Pairs of threads that will look alike once stitched. Merging one into the other saves
+            a thread and a colour change. Colours that sit side by side a lot are often a
+            deliberate shading step, so check those with Show first.
+          </p>
+          <div
+            className="flex flex-wrap items-center gap-1.5"
+            role="group"
+            aria-label="How alike"
+          >
+            <span className="text-xs">How alike:</span>
+            {(Object.keys(SIMILARITY) as Similarity[]).map((k) => (
+              <button
+                key={k}
+                type="button"
+                aria-pressed={similarity === k}
+                onClick={() => setSimilarity(k)}
+                className={`rounded border px-2 py-1 text-xs capitalize ${
+                  similarity === k
+                    ? "border-primary bg-primary text-primary-foreground"
+                    : "border-border bg-background"
+                }`}
+              >
+                {k}
+              </button>
+            ))}
+          </div>
+          {nearPairs.length === 0 ? (
+            <p className="text-xs">
+              No pairs this alike.{" "}
+              {similarity !== "similar"
+                ? "Try a wider setting."
+                : "The palette is already distinct."}
+            </p>
+          ) : (
+            <ul className="space-y-2">
+              {nearPairs.slice(0, 30).map((pr) => {
+                const ea = chart.palette[pr.a],
+                  eb = chart.palette[pr.b];
+                const ca = usageFor(chart.usage, pr.a, ea.id),
+                  cb = usageFor(chart.usage, pr.b, eb.id);
+                const shown = highlightIdx === pr.b || highlightIdx === pr.a;
+                return (
+                  <li
+                    key={`${pr.a}-${pr.b}`}
+                    className="space-y-1.5 rounded border border-border bg-background p-2"
+                  >
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <SymbolSwatch entry={ea} symbol={resolvedSymbols.byIndex[pr.a]} />
+                      <span>
+                        {threadCodeOf(ea)} · {ca} st
+                      </span>
+                      <span className="text-muted-foreground">and</span>
+                      <SymbolSwatch entry={eb} symbol={resolvedSymbols.byIndex[pr.b]} />
+                      <span>
+                        {threadCodeOf(eb)} · {cb} st
+                      </span>
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      {describeDifference(pr.difference)}
+                      {pr.touching > 0
+                        ? ` · side by side in ${pr.touching} place${pr.touching === 1 ? "" : "s"}`
+                        : " · never touch"}
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => mergeColours(pr.a, pr.b)}
+                        className="rounded bg-primary px-2 py-1 text-xs text-primary-foreground"
+                      >
+                        Keep {threadCodeOf(ea)}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => mergeColours(pr.b, pr.a)}
+                        className="rounded border border-border bg-background px-2 py-1 text-xs"
+                      >
+                        Keep {threadCodeOf(eb)}
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={shown}
+                        onClick={() => setHighlightIdx(shown ? null : pr.b)}
+                        className="rounded border border-border bg-background px-2 py-1 text-xs"
+                      >
+                        {shown ? "Show all" : `Show ${threadCodeOf(eb)}`}
+                      </button>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      )}
+      {canEdit && mode === "none" && (
+        <p className="mt-1 text-xs text-muted-foreground">
+          {Tap} Change on a colour to swap every stitch of it for another shade; the eye shows only
+          that colour on the chart.
+        </p>
+      )}
+      <div className="mt-3 space-y-5">
+        {[...chart.sections]
+          .sort((a, b) => Number(b.name === "Background") - Number(a.name === "Background"))
+          .filter((section) =>
+            section.paletteIndexes.some((idx) => chart.palette[idx]?.id !== NOT_STITCHABLE),
+          )
+          .map((section) => (
+            <div key={section.name}>
+              <p className="text-xs uppercase tracking-[0.2em] text-muted-foreground">
+                {section.name}
+              </p>
+              <ul className="mt-2 grid grid-cols-1 gap-2">
+                {section.paletteIndexes.map((idx) => {
+                  const entry = chart.palette[idx];
+                  if (!entry) return null;
+                  if (entry.id === NOT_STITCHABLE) return null;
+                  const sym = chart.symbolChoices?.[entry.id] ?? symbolFor(chart.symMap, idx, entry.id);
+                  const count = usageFor(chart.usage, idx, entry.id);
+                  const bg = isBackground(entry);
+                  const bgCode = bg ? threadCodeOf(entry) : null;
+                  const current: ThreadColor | null = palette
+                    ? (palette.find((c) => c.code === (bg ? bgCode : entry.id)) ?? {
+                        code: entry.id,
+                        name: entry.name,
+                        family: entry.family ?? "Other",
+                        hex: entry.hex,
+                      })
+                    : null;
+                  const rowContent = (
+                    <>
+                      <span
+                        className={`flex h-8 w-8 shrink-0 items-center justify-center rounded border font-mono ${bg ? "border-foreground text-base font-extrabold" : "border-border text-sm"}`}
+                        style={{ backgroundColor: entry.hex, color: "#000" }}
+                      >
+                        {bg ? BACKGROUND_SYMBOL : <SymbolGlyph s={sym} />}
+                      </span>
+                      <div className="min-w-0 flex-1 text-sm text-left">
+                        <div className="truncate font-medium">
+                          {bg ? backgroundLabel(entry) : entry.name}
+                        </div>
+                        <div className="text-xs text-muted-foreground">
+                          {bg ? (
+                            bgCode ? (
+                              `${bgCode} · ${count} st`
+                            ) : (
+                              `${count} st · ${canEdit ? "tap Choose to pick a colour" : "your choice"}`
+                            )
+                          ) : (
+                            <>
+                              {entry.id}
+                              {entry.family ? ` · ${entry.family}` : ""} · {count} st
+                            </>
+                          )}
+                          {anyProgress &&
+                            colourProgress.get(entry.id) &&
+                            (() => {
+                              const cp = colourProgress.get(entry.id)!;
+                              const left = cp.total - cp.completed;
+                              return (
+                                <>
+                                  {" "}
+                                  ·{" "}
+                                  <span className="font-medium text-foreground">
+                                    {left === 0 ? "all done" : `${left} left`}
+                                  </span>
+                                </>
+                              );
+                            })()}
+                        </div>
+                      </div>
+                    </>
+                  );
+                  return (
+                    <li
+                      key={entry.id}
+                      className={`flex flex-wrap items-center gap-3 rounded border bg-card px-3 py-2 ${keySwapIdx === idx ? "border-primary" : "border-border"}`}
+                    >
+                      {rowContent}
+                      <button
+                        type="button"
+                        onClick={() => setHighlightIdx((h) => (h === idx ? null : idx))}
+                        aria-pressed={highlightIdx === idx}
+                        aria-label={`Highlight ${entry.name}`}
+                        title="Show only this colour"
+                        className={`shrink-0 rounded border p-1.5 ${highlightIdx === idx ? "border-primary bg-primary text-primary-foreground" : "border-border bg-background"}`}
+                      >
+                        <Eye size={14} aria-hidden="true" />
+                      </button>
+                      {canEdit && palette && mode === "none" && (
+                        <button
+                          type="button"
+                          onClick={() => setKeySwapIdx((k) => (k === idx ? null : idx))}
+                          aria-expanded={keySwapIdx === idx}
+                          className={`shrink-0 rounded border px-2 py-1 text-xs ${keySwapIdx === idx ? "border-primary bg-primary text-primary-foreground" : "border-border bg-background"}`}
+                        >
+                          {bg && !bgCode ? "Choose" : "Change"}
+                        </button>
+                      )}
+                      {canEdit && palette && mode === "none" && keySwapIdx === idx && (
+                        <div className="w-full border-t border-border pt-2">
+                          {!bg && (
+                            <div className="mb-2 flex gap-1.5" role="group">
+                              {(
+                                [
+                                  ["change", "Change to"],
+                                  ["swap", "Swap with"],
+                                ] as const
+                              ).map(([id, label]) => (
+                                <button
+                                  key={id}
+                                  type="button"
+                                  aria-pressed={keySwapMode === id}
+                                  onClick={() => setKeySwapMode(id)}
+                                  className={`rounded border px-2 py-1 text-xs ${
+                                    keySwapMode === id
+                                      ? "border-primary bg-primary text-primary-foreground"
+                                      : "border-border bg-background"
+                                  }`}
+                                >
+                                  {label}
+                                </button>
+                              ))}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  makeBackground(idx);
+                                  setKeySwapIdx(null);
+                                }}
+                                title="Every stitch of this colour becomes background (B)"
+                                className="rounded border border-border bg-background px-2 py-1 text-xs"
+                              >
+                                Make background
+                              </button>
+                            </div>
+                          )}
+                          {!bg && keySwapMode === "swap" ? (
+                            <>
+                              <p className="mb-1.5 text-xs text-muted-foreground">
+                                Swap with another colour in the chart (each takes the other's
+                                stitches):
+                              </p>
+                              <div className="flex flex-wrap gap-1.5">
+                                {chart.palette.map((other, oIdx) => {
+                                  if (
+                                    oIdx === idx ||
+                                    !other ||
+                                    other.id === NOT_STITCHABLE ||
+                                    isBackground(other) ||
+                                    usageFor(chart.usage, oIdx, other.id) <= 0
+                                  )
+                                    return null;
+                                  return (
+                                    <button
+                                      key={oIdx}
+                                      type="button"
+                                      aria-label={`Swap with ${other.name ?? other.id}`}
+                                      onClick={() => {
+                                        swapTwoColours(idx, oIdx);
+                                        setKeySwapIdx(null);
+                                      }}
+                                      className="flex items-center gap-1.5 rounded border border-border bg-background px-2 py-1 text-xs"
+                                    >
+                                      <SymbolSwatch
+                                        entry={other}
+                                        symbol={resolvedSymbols.byIndex[oIdx]}
+                                      />
+                                      {threadCodeOf(other)}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </>
+                          ) : (
+                            <>
+                              <p className="mb-1.5 text-xs text-muted-foreground">
+                                {bg
+                                  ? "Background colour:"
+                                  : "Change every stitch of this colour to:"}
+                              </p>
+                              <QuickColours
+                                chips={colourChips.filter(
+                                  (c) => !c.background && c.colour.code !== entry.id,
+                                )}
+                                recent={recentColours.filter(
+                                  (c) => c.code !== threadCodeOf(entry),
+                                )}
+                                value={null}
+                                onChange={(c) => {
+                                  noteRecent(c);
+                                  commit(replaceColor(chart, idx, c));
+                                  setKeySwapIdx(null);
+                                }}
+                                palette={palette}
+                              />
+                            </>
+                          )}
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ))}
+      </div>
+    </div>
+  );
+
   const panel = activePanel && (
     <div
       className={
@@ -4571,6 +4926,10 @@ export function StitchChart({
           type="button"
           onClick={() => {
             setViewOpen(false);
+            if (keyOpen) {
+              setKeyOpen(false);
+              return;
+            }
             setMode("none");
           }}
           className="rounded border border-border bg-card px-2 py-0.5 text-xs"
@@ -4599,6 +4958,8 @@ export function StitchChart({
           ))}
         </div>
       )}
+
+      {activePanel === "key" && colourKeyPanel}
 
       {activePanel === "view" && (
         <div className="space-y-3 rounded-md border border-border bg-card p-3">
@@ -5703,7 +6064,7 @@ export function StitchChart({
         </div>
       )}
       {/* Progress controls */}
-      {mode === "progress" && (
+      {mode === "progress" && !keyOpen && (
         <div className="flex flex-wrap items-center gap-3 rounded-md border border-border bg-card p-3">
           <button
             type="button"
@@ -6069,6 +6430,30 @@ export function StitchChart({
               Inside the border only
             </label>
           )}
+          {/* Whole colours at a tap: this used to be done from the Colour Key's
+          rows, which now has its own tab. */}
+          <div className="w-full space-y-1.5">
+            <span className="text-xs text-muted-foreground">
+              {Tap} a colour to add or remove every stitch of it:
+            </span>
+            <div className="flex flex-wrap gap-1.5" role="group" aria-label="Select by colour">
+              {chart.palette.map((entry, idx) => {
+                if (!entry || entry.id === NOT_STITCHABLE || usageFor(chart.usage, idx, entry.id) <= 0) return null;
+                return (
+                  <button
+                    key={entry.id}
+                    type="button"
+                    onClick={() => toggleAllOfColor(idx)}
+                    aria-label={`Add or remove every stitch of ${isBackground(entry) ? backgroundLabel(entry) : entry.name}`}
+                    className="flex items-center gap-1.5 rounded border border-border bg-background px-2 py-1 text-xs hover:border-primary"
+                  >
+                    <SymbolSwatch entry={entry} symbol={resolvedSymbols.byIndex[idx]} />
+                    {isBackground(entry) ? backgroundLabel(entry) : threadCodeOf(entry)}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
           <span className="text-xs text-muted-foreground">Selected: {selection.size} st</span>
           <button
             type="button"
@@ -6605,358 +6990,17 @@ export function StitchChart({
       </div>
 
       {stitching && stitchingBottomBar}
-      <div className={stitching ? "hidden" : undefined}>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="font-serif text-xl">Colour Key</h3>
-          <div className="flex flex-wrap gap-2">
-            {progress && onProgressChange && (
-              <button
-                type="button"
-                onClick={() => setStitching(true)}
-                className="rounded bg-primary px-3 py-1.5 text-xs text-primary-foreground"
-              >
-                Start stitching
-              </button>
-            )}
-            {canEdit && (
-              <button
-                type="button"
-                aria-expanded={mergeOpen}
-                onClick={() => setMergeOpen((o) => !o)}
-                className="flex items-center gap-1.5 rounded border border-border bg-background px-3 py-1.5 text-xs"
-              >
-                <Merge size={14} aria-hidden="true" /> Merge similar colours
-              </button>
-            )}
-          </div>
+      {progress && onProgressChange && (
+        <div className={stitching ? "hidden" : "flex justify-end"}>
+          <button
+            type="button"
+            onClick={() => setStitching(true)}
+            className="rounded bg-primary px-3 py-1.5 text-xs text-primary-foreground"
+          >
+            Start stitching
+          </button>
         </div>
-        {mergeOpen && canEdit && (
-          <div className="mt-3 space-y-3 rounded-md border border-border bg-card p-3">
-            <p className="text-xs text-muted-foreground">
-              Pairs of threads that will look alike once stitched. Merging one into the other saves
-              a thread and a colour change. Colours that sit side by side a lot are often a
-              deliberate shading step, so check those with Show first.
-            </p>
-            <div
-              className="flex flex-wrap items-center gap-1.5"
-              role="group"
-              aria-label="How alike"
-            >
-              <span className="text-xs">How alike:</span>
-              {(Object.keys(SIMILARITY) as Similarity[]).map((k) => (
-                <button
-                  key={k}
-                  type="button"
-                  aria-pressed={similarity === k}
-                  onClick={() => setSimilarity(k)}
-                  className={`rounded border px-2 py-1 text-xs capitalize ${
-                    similarity === k
-                      ? "border-primary bg-primary text-primary-foreground"
-                      : "border-border bg-background"
-                  }`}
-                >
-                  {k}
-                </button>
-              ))}
-            </div>
-            {nearPairs.length === 0 ? (
-              <p className="text-xs">
-                No pairs this alike.{" "}
-                {similarity !== "similar"
-                  ? "Try a wider setting."
-                  : "The palette is already distinct."}
-              </p>
-            ) : (
-              <ul className="space-y-2">
-                {nearPairs.slice(0, 30).map((pr) => {
-                  const ea = chart.palette[pr.a],
-                    eb = chart.palette[pr.b];
-                  const ca = usageFor(chart.usage, pr.a, ea.id),
-                    cb = usageFor(chart.usage, pr.b, eb.id);
-                  const shown = highlightIdx === pr.b || highlightIdx === pr.a;
-                  return (
-                    <li
-                      key={`${pr.a}-${pr.b}`}
-                      className="space-y-1.5 rounded border border-border bg-background p-2"
-                    >
-                      <div className="flex flex-wrap items-center gap-2 text-xs">
-                        <SymbolSwatch entry={ea} symbol={resolvedSymbols.byIndex[pr.a]} />
-                        <span>
-                          {threadCodeOf(ea)} · {ca} st
-                        </span>
-                        <span className="text-muted-foreground">and</span>
-                        <SymbolSwatch entry={eb} symbol={resolvedSymbols.byIndex[pr.b]} />
-                        <span>
-                          {threadCodeOf(eb)} · {cb} st
-                        </span>
-                      </div>
-                      <p className="text-xs text-muted-foreground">
-                        {describeDifference(pr.difference)}
-                        {pr.touching > 0
-                          ? ` · side by side in ${pr.touching} place${pr.touching === 1 ? "" : "s"}`
-                          : " · never touch"}
-                      </p>
-                      <div className="flex flex-wrap gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => mergeColours(pr.a, pr.b)}
-                          className="rounded bg-primary px-2 py-1 text-xs text-primary-foreground"
-                        >
-                          Keep {threadCodeOf(ea)}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => mergeColours(pr.b, pr.a)}
-                          className="rounded border border-border bg-background px-2 py-1 text-xs"
-                        >
-                          Keep {threadCodeOf(eb)}
-                        </button>
-                        <button
-                          type="button"
-                          aria-pressed={shown}
-                          onClick={() => setHighlightIdx(shown ? null : pr.b)}
-                          className="rounded border border-border bg-background px-2 py-1 text-xs"
-                        >
-                          {shown ? "Show all" : `Show ${threadCodeOf(eb)}`}
-                        </button>
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </div>
-        )}
-        {canEdit && mode === "none" && (
-          <p className="mt-1 text-xs text-muted-foreground">
-            {Tap} Change on a colour to swap every stitch of it for another shade; the eye shows only
-            that colour on the chart.
-          </p>
-        )}
-        {mode === "background" && (
-          <p className="mt-1 text-xs text-muted-foreground">
-            {Tap} a colour row to add or remove every stitch of that shade.
-          </p>
-        )}
-        <div className="mt-4 space-y-6">
-          {[...chart.sections]
-            .sort((a, b) => Number(b.name === "Background") - Number(a.name === "Background"))
-            .filter((section) =>
-              section.paletteIndexes.some((idx) => chart.palette[idx]?.id !== NOT_STITCHABLE),
-            )
-            .map((section) => (
-              <div key={section.name}>
-                <p className="text-xs uppercase tracking-[0.2em] text-muted-foreground">
-                  {section.name}
-                </p>
-                <ul className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                  {section.paletteIndexes.map((idx) => {
-                    const entry = chart.palette[idx];
-                    if (!entry) return null;
-                    if (entry.id === NOT_STITCHABLE) return null;
-                    const sym = chart.symbolChoices?.[entry.id] ?? symbolFor(chart.symMap, idx, entry.id);
-                    const count = usageFor(chart.usage, idx, entry.id);
-                    const bg = isBackground(entry);
-                    const bgCode = bg ? threadCodeOf(entry) : null;
-                    const current: ThreadColor | null = palette
-                      ? (palette.find((c) => c.code === (bg ? bgCode : entry.id)) ?? {
-                          code: entry.id,
-                          name: entry.name,
-                          family: entry.family ?? "Other",
-                          hex: entry.hex,
-                        })
-                      : null;
-                    const rowContent = (
-                      <>
-                        <span
-                          className={`flex h-8 w-8 shrink-0 items-center justify-center rounded border font-mono ${bg ? "border-foreground text-base font-extrabold" : "border-border text-sm"}`}
-                          style={{ backgroundColor: entry.hex, color: "#000" }}
-                        >
-                          {bg ? BACKGROUND_SYMBOL : <SymbolGlyph s={sym} />}
-                        </span>
-                        <div className="min-w-0 flex-1 text-sm text-left">
-                          <div className="truncate font-medium">
-                            {bg ? backgroundLabel(entry) : entry.name}
-                          </div>
-                          <div className="text-xs text-muted-foreground">
-                            {bg ? (
-                              bgCode ? (
-                                `${bgCode} · ${count} st`
-                              ) : (
-                                `${count} st · ${canEdit ? "tap Choose to pick a colour" : "your choice"}`
-                              )
-                            ) : (
-                              <>
-                                {entry.id}
-                                {entry.family ? ` · ${entry.family}` : ""} · {count} st
-                              </>
-                            )}
-                            {anyProgress &&
-                              colourProgress.get(entry.id) &&
-                              (() => {
-                                const cp = colourProgress.get(entry.id)!;
-                                const left = cp.total - cp.completed;
-                                return (
-                                  <>
-                                    {" "}
-                                    ·{" "}
-                                    <span className="font-medium text-foreground">
-                                      {left === 0 ? "all done" : `${left} left`}
-                                    </span>
-                                  </>
-                                );
-                              })()}
-                          </div>
-                        </div>
-                      </>
-                    );
-                    if (mode === "background") {
-                      return (
-                        <li key={entry.id}>
-                          <button
-                            type="button"
-                            onClick={() => toggleAllOfColor(idx)}
-                            className="flex w-full items-center gap-3 rounded border border-border bg-card px-3 py-2 hover:border-primary"
-                          >
-                            {rowContent}
-                          </button>
-                        </li>
-                      );
-                    }
-                    return (
-                      <li
-                        key={entry.id}
-                        className={`flex flex-wrap items-center gap-3 rounded border bg-card px-3 py-2 ${keySwapIdx === idx ? "border-primary" : "border-border"}`}
-                      >
-                        {rowContent}
-                        <button
-                          type="button"
-                          onClick={() => setHighlightIdx((h) => (h === idx ? null : idx))}
-                          aria-pressed={highlightIdx === idx}
-                          aria-label={`Highlight ${entry.name}`}
-                          title="Show only this colour"
-                          className={`shrink-0 rounded border p-1.5 ${highlightIdx === idx ? "border-primary bg-primary text-primary-foreground" : "border-border bg-background"}`}
-                        >
-                          <Eye size={14} aria-hidden="true" />
-                        </button>
-                        {canEdit && palette && mode === "none" && (
-                          <button
-                            type="button"
-                            onClick={() => setKeySwapIdx((k) => (k === idx ? null : idx))}
-                            aria-expanded={keySwapIdx === idx}
-                            className={`shrink-0 rounded border px-2 py-1 text-xs ${keySwapIdx === idx ? "border-primary bg-primary text-primary-foreground" : "border-border bg-background"}`}
-                          >
-                            {bg && !bgCode ? "Choose" : "Change"}
-                          </button>
-                        )}
-                        {canEdit && palette && mode === "none" && keySwapIdx === idx && (
-                          <div className="w-full border-t border-border pt-2">
-                            {!bg && (
-                              <div className="mb-2 flex gap-1.5" role="group">
-                                {(
-                                  [
-                                    ["change", "Change to"],
-                                    ["swap", "Swap with"],
-                                  ] as const
-                                ).map(([id, label]) => (
-                                  <button
-                                    key={id}
-                                    type="button"
-                                    aria-pressed={keySwapMode === id}
-                                    onClick={() => setKeySwapMode(id)}
-                                    className={`rounded border px-2 py-1 text-xs ${
-                                      keySwapMode === id
-                                        ? "border-primary bg-primary text-primary-foreground"
-                                        : "border-border bg-background"
-                                    }`}
-                                  >
-                                    {label}
-                                  </button>
-                                ))}
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    makeBackground(idx);
-                                    setKeySwapIdx(null);
-                                  }}
-                                  title="Every stitch of this colour becomes background (B)"
-                                  className="rounded border border-border bg-background px-2 py-1 text-xs"
-                                >
-                                  Make background
-                                </button>
-                              </div>
-                            )}
-                            {!bg && keySwapMode === "swap" ? (
-                              <>
-                                <p className="mb-1.5 text-xs text-muted-foreground">
-                                  Swap with another colour in the chart (each takes the other's
-                                  stitches):
-                                </p>
-                                <div className="flex flex-wrap gap-1.5">
-                                  {chart.palette.map((other, oIdx) => {
-                                    if (
-                                      oIdx === idx ||
-                                      !other ||
-                                      other.id === NOT_STITCHABLE ||
-                                      isBackground(other) ||
-                                      usageFor(chart.usage, oIdx, other.id) <= 0
-                                    )
-                                      return null;
-                                    return (
-                                      <button
-                                        key={oIdx}
-                                        type="button"
-                                        aria-label={`Swap with ${other.name ?? other.id}`}
-                                        onClick={() => {
-                                          swapTwoColours(idx, oIdx);
-                                          setKeySwapIdx(null);
-                                        }}
-                                        className="flex items-center gap-1.5 rounded border border-border bg-background px-2 py-1 text-xs"
-                                      >
-                                        <SymbolSwatch
-                                          entry={other}
-                                          symbol={resolvedSymbols.byIndex[oIdx]}
-                                        />
-                                        {threadCodeOf(other)}
-                                      </button>
-                                    );
-                                  })}
-                                </div>
-                              </>
-                            ) : (
-                              <>
-                                <p className="mb-1.5 text-xs text-muted-foreground">
-                                  {bg
-                                    ? "Background colour:"
-                                    : "Change every stitch of this colour to:"}
-                                </p>
-                                <QuickColours
-                                  chips={colourChips.filter(
-                                    (c) => !c.background && c.colour.code !== entry.id,
-                                  )}
-                                  recent={recentColours.filter(
-                                    (c) => c.code !== threadCodeOf(entry),
-                                  )}
-                                  value={null}
-                                  onChange={(c) => {
-                                    noteRecent(c);
-                                    commit(replaceColor(chart, idx, c));
-                                    setKeySwapIdx(null);
-                                  }}
-                                  palette={palette}
-                                />
-                              </>
-                            )}
-                          </div>
-                        )}
-                      </li>
-                    );
-                  })}
-                </ul>
-              </div>
-            ))}
-        </div>
-      </div>
+      )}
     </div>
   );
 }
