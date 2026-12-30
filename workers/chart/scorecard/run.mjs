@@ -28,7 +28,7 @@ if (isMainThread) {
     ...Object.entries(icons).flatMap(([set, names]) => names.map((n) => ({ name: n, set, icon: n }))),
     // Shaded pictures: Heritage, paintings, a page photographed by hand, photographs.
     ...JSON.parse(fs.readFileSync(here("./shaded/pictures.json"))).map((p) => ({ ...p, name: `shaded ${p.file.replace(".jpg", "")}`, file: here(`./shaded/${p.file}`), against: p.against && here(`./shaded/${p.against}`) })),
-    ...Object.entries(shadedIcons).flatMap(([set, names]) => names.map((n) => ({ name: `shaded ${n}`, set, icon: n, kind: "heritage" }))),
+    ...Object.entries(shadedIcons).flatMap(([set, names]) => names.map((n) => ({ name: `shaded ${n}${set === "noto" ? "" : " soft"}`, set, icon: n, kind: "heritage" }))),
   ].filter((p) => !only || only.some((o) => p.name === o || p.name === `app ${o}` || p.name === `shaded ${o}` || p.name.split(" ")[0] === o));
   // 42, 56 and 98 stitches: 3, 4 and 7 inches on 14 mesh.
   const mesh = Number(arg("mesh") ?? 14), sizes = (arg("sizes") ?? "3,4,7").split(",").map(Number);
@@ -62,7 +62,9 @@ if (isMainThread) {
   const now = Object.fromEntries(results.filter((r) => r.score).map((r) => [r.key, r.score.total]));
   const file = here("./baseline.json");
   if (process.argv.includes("--accept")) {
-    fs.writeFileSync(file, JSON.stringify(now, null, 1) + "\n");
+    // With --only, the other pictures keep the scores they had.
+    const kept = only && fs.existsSync(file) ? JSON.parse(fs.readFileSync(file)) : {};
+    fs.writeFileSync(file, JSON.stringify({ ...kept, ...now }, null, 1) + "\n");
     console.log("Saved as the new baseline.");
     process.exit(broken.length ? 1 : 0);
   }

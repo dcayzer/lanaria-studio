@@ -1,5 +1,5 @@
 name: Chart scorecard
-# Charts 132 motifs at three sizes and fails if any engine change makes them
+# Charts 184 pictures at two or three sizes and fails if any engine change makes them
 # worse (workers/chart/scorecard/README.md).
 on:
   push:
