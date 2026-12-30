@@ -19,7 +19,7 @@ import { redrawSmallLettering } from "./lettering.ts";
 import { foldRareShades } from "./rare-shades.ts";
 import { tidyLoneStitches } from "./lone-stitches.ts";
 import { enforceMinimumPatch, foldMinorShades, holdColourCount } from "./min-patch.ts";
-import { redrawChart, shadeChart } from "./redraw-chart.ts";
+import { redrawChart, shadeChart, strayShare } from "./redraw-chart.ts";
 import { easeSmallOutlines } from "./small-outlines.ts";
 import { rescueSmallFeatures } from "./small-features.ts";
 import { thinChartedLines } from "./thin-lines.ts";
@@ -144,6 +144,8 @@ const MAX_LETTERING_PIXELS = 4_000_000;      // keeps the lettering pass within 
 // Below this many picture pixels a stitch there is too little to draw from, and
 // a chart that size has room for the main route.
 const REDRAW_MIN_PX = 7;
+/** An uploaded picture whose redrawn chart has more strays than this for each stitch was not flat artwork. */
+const UPLOAD_STRAYS = 0.02;
 
 const SYMBOLS =
   // No "B": it marks the background alone (background.ts).
@@ -421,8 +423,10 @@ Deno.serve(async (req) => {
       // shaded picture) keeps all its shades and has its lone stitches tidied
       // (lone-stitches.ts).
       artStyle = null,
-      // Set by the app for a Graphic picture it generated (redraw.ts).
+      // Set by the app for the two clean routes (redraw.ts, shade.ts).
       redraw = false,
+      // The picture was uploaded, so whether it is flat artwork is a guess.
+      upload = false,
     } = body ?? {};
     let geometricAdvice: string | undefined;
     // Colour-limit default branches on input regime: generated flat art
@@ -580,7 +584,7 @@ Deno.serve(async (req) => {
       if (inputType !== "photo" && artStyle !== "heritage" && img.width / gridW >= REDRAW_MIN_PX) {
         const { chart, report } = redrawChart(rgb, img.width, img.height, gridW, gridH, palette, SYMBOLS, most);
         console.log("redraw:", JSON.stringify(report));
-        if (chart) return send(chart);
+        if (chart && !(upload && strayShare(chart) > UPLOAD_STRAYS)) return send(chart);
       }
       const { chart, report } = shadeChart(rgb, img.width, img.height, gridW, gridH, palette, SYMBOLS, most, await eyePointsPromise);
       console.log("shade:", JSON.stringify(report));

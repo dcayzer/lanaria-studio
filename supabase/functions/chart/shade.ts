@@ -41,7 +41,7 @@ const UNSEEN = 4;
 /** A few stitches of a colour nothing else comes near (an orange foot) outweigh many of a near shade: a stitch this far out counts double. */
 const ACCENT = 8;
 /** Cost of a thread, times the square root of the stitches in the design. */
-const THREAD = 7;
+const THREAD = 8.5;
 /** How much more a part that stands out counts. */
 const STANDOUT = 2.2;
 /** What stands out wins its stitch by its full weight, but speaks for it with only part of it (0 all, 1 none). */
@@ -51,7 +51,11 @@ const BUSY = 1.6;
 /** How strongly a line much thinner than a stitch is charted: 1 as faint as it looks from afar, 0 in its full colour. */
 const FAINT = 0.6;
 /** A thread brighter than the picture jars more than one duller (a mauve eye on a fox). */
-const VIVID = 0.25;
+const VIVID = 0.4;
+/** ...and a colour that has gone grey is a loss too (the green of a duck's neck). */
+const DULL = 0.3;
+/** What a stitch pays for a colour that is nowhere in its patch of the picture: half red and half green is not grey. */
+const ABSENT = 0.6;
 /** A line is this much darker than both its sides, is no wider than this and no shorter, in stitches. */
 const LINE_SET = 5;
 const LINE_WIDE = 1.2;
@@ -62,7 +66,7 @@ const LINE_FULL = 1.6;
 /** How far out from its middle, in stitches, a spot has ended. */
 const SPOT = 0.8;
 /** How much more a wrong hue counts than a wrong depth of colour. */
-const HUE = 0.5;
+const HUE = 0.75;
 /** A picture has a plain ground when this much of its rim is one colour. */
 const RIM_PLAIN = 0.8;
 const GROUND_DE = 5;
@@ -283,7 +287,7 @@ export function shadePicture(
   const far = (a: Lab, b: Lab) => {
     const ca = Math.hypot(a[1], a[2]), cb = Math.hypot(b[1], b[2]);
     const turn = HUE * Math.sqrt(Math.max(0, 2 * (ca * cb - a[1] * b[1] - a[2] * b[2])));
-    return felt(Math.hypot(ciede2000(a, b), turn) + VIVID * Math.max(0, cb - ca - 4));
+    return felt(Math.hypot(ciede2000(a, b), turn) + VIVID * Math.max(0, cb - ca - 4) + DULL * Math.max(0, ca - cb - 8));
   };
   const table = new Float32Array(F * T);
   for (let f = 0; f < F; f++) for (let t = 0; t < T; t++) table[f * T + t] = far(binLab[f], thrLab[t]);
@@ -319,19 +323,19 @@ export function shadePicture(
 
   // ---- likeness cost of every candidate at every stitch; the ground is the last column
   const K = cand.length + (ground ? 1 : 0), G = ground ? K - 1 : -1;
-  const like = new Float32Array(N * K), cell = new Float32Array(N * 3);
+  const like = new Float32Array(N * K), cell = new Float32Array(N * 3), seen = new Float32Array(K);
   for (let gy = 0; gy < gridH; gy++) for (let gx = 0; gx < gridW; gx++) {
     const c = gy * gridW + gx;
     let heed = 0, spot = 0;
+    seen.fill(Infinity);
     for (let v = 0; v < S; v++) for (let u = 0; u < S; u++) {
       const i = (gy * S + v) * w + gx * S + u, f = binOf[i], a = weight[i] * per * (onLine[i] ? 0.05 : 1);
-      for (let k = 0; k < cand.length; k++) like[c * K + k] += a * table[f * T + cand[k]];
-      if (toGround) like[c * K + G] += a * toGround[f];
+      for (let k = 0; k < K; k++) { const d = k === G ? toGround![f] : table[f * T + cand[k]]; like[c * K + k] += a * d; if (d < seen[k]) seen[k] = d; }
       heed += a; if (round[i] * stand[i] > spot) spot = round[i] * stand[i];
       cell[c * 3] += L[i] * per; cell[c * 3 + 1] += A[i] * per; cell[c * 3 + 2] += B[i] * per;
     }
-    const ease = inkOf[c] < 0 ? Math.pow(heed, -EASE * (1 - spot)) : (1 - LINE_SHARE) / heed;
-    for (let k = 0; k < K; k++) like[c * K + k] *= ease;
+    const ease = inkOf[c] < 0 ? Math.pow(heed, -EASE * (1 - 0.6 * spot)) : (1 - LINE_SHARE) / heed;
+    for (let k = 0; k < K; k++) like[c * K + k] = like[c * K + k] * ease + (inkOf[c] < 0 ? ABSENT * Math.max(0, seen[k] - 5) : 0);
     if (inkOf[c] >= 0) for (let k = 0; k < K; k++) like[c * K + k] += LINE_FULL * LINE_SHARE * inkCost[inkOf[c]][k];
   }
   // ---- cost of unlike neighbours: right, down, and the two diagonals
@@ -360,25 +364,22 @@ export function shadePicture(
   board.settle();
   let dropped = 0;
   const price = THREAD * Math.sqrt(board.design(G));
-  for (let round = 0; round < 3; round++) {
-    dropped += board.dropThreads(price, G, maxColours);
-    board.settle();
-  }
+  const settle = (most?: number) => { for (let r = 0; r < 3; r++) { dropped += board.dropThreads(price, G, most); board.settle(); } };
+  settle(maxColours);
 
   // The ground is what reaches the edge of the canvas. The same colour shut in
   // by the design (a white apron) is stitched like any other.
   let groundThread: number | null = null;
-  const grid = new Int16Array(N), used = new Map<number, number>(), out: number[] = [];
-  const entry = (t: number) => { let e = used.get(t); if (e === undefined) { e = out.length; used.set(t, e); out.push(t); } return e; };
-  const outside = new Uint8Array(N);
-  if (ground) {
-    groundThread = 0;
-    const d = thrLab.map((l) => far(ground.lab, l));
-    d.forEach((v, t) => { if (v < d[groundThread!]) groundThread = t; });
+  if (ground) { const d = thrLab.map((l) => far(ground.lab, l)); groundThread = d.indexOf(Math.min(...d)); }
+  const write = () => {
+    const grid = new Int16Array(N), used = new Map<number, number>(), out: number[] = [], outside = new Uint8Array(N);
+    const entry = (t: number) => { let e = used.get(t); if (e === undefined) { e = out.length; used.set(t, e); out.push(t); } return e; };
     const todo: number[] = [];
     const reach = (c: number) => { if (board.at[c] === G && !outside[c]) { outside[c] = 1; todo.push(c); } };
-    for (let x = 0; x < gridW; x++) { reach(x); reach(N - 1 - x); }
-    for (let y = 0; y < gridH; y++) { reach(y * gridW); reach(y * gridW + gridW - 1); }
+    if (ground) {
+      for (let x = 0; x < gridW; x++) { reach(x); reach(N - 1 - x); }
+      for (let y = 0; y < gridH; y++) { reach(y * gridW); reach(y * gridW + gridW - 1); }
+    }
     while (todo.length) {
       const c = todo.pop()!, x = c % gridW;
       if (x) reach(c - 1);
@@ -386,8 +387,12 @@ export function shadePicture(
       if (c >= gridW) reach(c - gridW);
       if (c < N - gridW) reach(c + gridW);
     }
-  }
-  for (let c = 0; c < N; c++) grid[c] = outside[c] ? GROUND : entry(board.at[c] === G ? groundThread! : cand[board.at[c]]);
+    for (let c = 0; c < N; c++) grid[c] = outside[c] ? GROUND : entry(board.at[c] === G ? groundThread! : cand[board.at[c]]);
+    return { grid, out };
+  };
+  let { grid, out } = write();
+  // The white shut in by the design is one of the colours asked for too.
+  if (maxColours && maxColours > 1 && out.length > maxColours) { settle(maxColours - 1); ({ grid, out } = write()); }
   return { shaded: { grid, threads: out, ground: groundThread }, report: { ground: !!ground, lit, candidates: cand.length, lines: lines.length, threads: out.length, dropped } };
 }
 

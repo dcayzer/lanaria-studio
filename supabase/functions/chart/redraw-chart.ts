@@ -91,6 +91,30 @@ export function redrawChart(
   return { chart, report };
 }
 
+/**
+ * Stray patches of one or two stitches for every stitch of the design. Flat
+ * artwork leaves next to none. Many mean the picture was not flat after all (a
+ * watercolour on white paper), and it is charted as a shaded picture instead.
+ */
+export function strayShare(chart: RedrawnChart): number {
+  const { width: W, height: H } = chart, at = new Int16Array(W * H), seen = new Uint8Array(W * H);
+  let i = 0, design = 0, stray = 0;
+  for (const [k, n] of chart.pixelsRLE) { at.fill(k, i, i + n); i += n; if (chart.palette[k].id !== BACKGROUND_CODE) design += n; }
+  for (let s = 0; s < at.length; s++) {
+    if (seen[s]) continue;
+    const p = [s]; seen[s] = 1;
+    for (let q = 0; q < p.length; q++) {
+      const x = p[q] % W, y = (p[q] / W) | 0;
+      for (let v = -1; v < 2; v++) for (let u = -1; u < 2; u++) {
+        const d = (y + v) * W + x + u;
+        if (x + u >= 0 && x + u < W && y + v >= 0 && y + v < H && !seen[d] && at[d] === at[s]) { seen[d] = 1; p.push(d); }
+      }
+    }
+    if (p.length < 3) stray++;
+  }
+  return design ? stray / design : 0;
+}
+
 /** A shaded picture (shade.ts): its threads are already chosen, so this only writes the chart out. */
 export function shadeChart(
   rgb: Uint8Array, W: number, H: number, gridW: number, gridH: number,

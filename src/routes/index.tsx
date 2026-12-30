@@ -1678,12 +1678,12 @@ function Index() {
   // Uses the TRUE dims (see canvasDims) so stocking/brick preview correctly.
   const canvasAspect = (canvasDims.width || 1) / (canvasDims.height || 1);
 
-  // A Graphic picture made in the app fills the canvas until the stitcher crops
+  // A picture made in the app (Graphic or Heritage) fills the canvas until the stitcher crops
   // it: the generator leaves wide margins, and on a small canvas they cost the
   // motif the stitches its detail needs (subject-fit.ts).
-  const isGraphicPicture = imageMode === "generate" && imageArtStyle === "classic" && canvasShape !== "brick" && !!generatedImageUrl;
-  async function graphicFill(): Promise<{ rect: NormRect; backdrop: string | null } | null> {
-    if (!isGraphicPicture || !generatedImageUrl) return null;
+  const isAppPicture = imageMode === "generate" && (imageArtStyle === "classic" || imageArtStyle === "heritage") && canvasShape !== "brick" && !!generatedImageUrl;
+  async function pictureFill(): Promise<{ rect: NormRect; backdrop: string | null } | null> {
+    if (!isAppPicture || !generatedImageUrl) return null;
     try {
       const [img, scan] = await Promise.all([loadImage(generatedImageUrl, true), detectSubject(generatedImageUrl)]);
       if (!scan) return null;
@@ -1695,10 +1695,10 @@ function Index() {
   }
   // The same placement for the small previews that show the picture itself.
   const [fillPlacement, setFillPlacement] = useState<{ rect: NormRect; backdrop: string | null } | null>(null);
-  const fillKey = JSON.stringify([isGraphicPicture, generatedImageUrl, canvasDims.width, canvasDims.height, meshCount, canvasShape, borderStyle, borderColors[borderStyle] ?? [], threadBrand]);
+  const fillKey = JSON.stringify([isAppPicture, generatedImageUrl, canvasDims.width, canvasDims.height, meshCount, canvasShape, borderStyle, borderColors[borderStyle] ?? [], threadBrand]);
   useEffect(() => {
     let cancelled = false;
-    graphicFill().then((f) => { if (!cancelled) setFillPlacement(f); });
+    pictureFill().then((f) => { if (!cancelled) setFillPlacement(f); });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fillKey]);
@@ -1709,7 +1709,7 @@ function Index() {
   // crop frame applies the filter live. For the unified pipeline we hand the
   // raw image + filter to composeDesignCanvas so preview and chart match.
   async function buildComposite(size = 1024, imageOnly = false): Promise<HTMLCanvasElement> {
-    const fill = imageRect ? null : await graphicFill();
+    const fill = imageRect ? null : await pictureFill();
     return composeDesignCanvas({
       baseImageUrl: imageMode === "none" ? null : generatedImageUrl,
       size,
@@ -3535,10 +3535,12 @@ function Index() {
         border: null, // border is stamped client-side after the chart returns (single authority; server stamp retired)
         inputType,
         geometric: geometricUpload,
-        // A Graphic picture made in the app is drawn for the grid rather than
-        // shrunk to it (chart/redraw.ts). The engine falls back to its main
-        // route for a picture that is not flat artwork.
-        redraw: isGraphicPicture,
+        // The two clean chart routes: flat artwork is drawn for the grid
+        // (chart/redraw.ts), and a Heritage picture, a painting or a photograph
+        // is charted as a shaded picture (chart/shade.ts). Geometric designs
+        // and doorstops keep the engine's main route.
+        upload: imageMode === "upload",
+        redraw: isAppPicture || (imageMode === "upload" && !geometricUpload && canvasShape !== "brick"),
       };
       // A Heritage picture keeps all its shades and has its lone stitches
       // tidied (chart/lone-stitches.ts).
