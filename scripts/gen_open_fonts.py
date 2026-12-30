@@ -705,7 +705,7 @@ SPECS = [
     dict(id="open-shadow-serif", label="Shadow Serif", file="playfairdisplay_PlayfairDisplay[wght].ttf",
          weight=700, ref="H", cap=15, top=17, bottom=3, stroke=0.15, thr=0.42, chars=UP,
          effect="shadow", coverage="A-Z", source="Playfair Display, SIL Open Font License 1.1"),
-    dict(id="open-gingham-block", label="Gingham Block Letters", file="arvo_Arvo-Bold.ttf",
+    dict(engine="v2", id="open-gingham-block", label="Gingham Block Letters", file="arvo_Arvo-Bold.ttf",
          ref="H", cap=15, top=17, bottom=2, stroke=0.0, thr=0.7, chars=UP,
          effect="patchwork", coverage="A-Z", source="Arvo, SIL Open Font License 1.1"),
     dict(engine="v2", id="open-patchwork-flower", label="Patchwork Flower Serif", file="ultra_Ultra-Regular.ttf",
