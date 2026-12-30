@@ -708,7 +708,7 @@ SPECS = [
     dict(id="open-gingham-block", label="Gingham Block Letters", file="arvo_Arvo-Bold.ttf",
          ref="H", cap=15, top=17, bottom=2, stroke=0.0, thr=0.7, chars=UP,
          effect="patchwork", coverage="A-Z", source="Arvo, SIL Open Font License 1.1"),
-    dict(id="open-patchwork-flower", label="Patchwork Flower Serif", file="ultra_Ultra-Regular.ttf",
+    dict(engine="v2", id="open-patchwork-flower", label="Patchwork Flower Serif", file="ultra_Ultra-Regular.ttf",
          ref="H", cap=21, top=23, bottom=2, stroke=0.0, thr=0.5, chars=UP,
          effect="flowers", coverage="A-Z", source="Ultra, Apache License 2.0"),
     # Added on 30 Dec 2026 at Delaney's request, charted with the second
