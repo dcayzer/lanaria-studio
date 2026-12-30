@@ -163,6 +163,9 @@ function withAllBorders(saved: Record<string, (string | null)[]> | null | undefi
 /** Holes to the inch on the canvases offered. */
 const MESH_COUNTS = [12, 13, 14, 18] as const;
 
+/** The four step tabs: two lines allowed on a phone, one from tablet up. */
+const STEP_TAB = "h-full whitespace-normal px-1.5 py-1.5 font-serif text-sm leading-tight sm:px-3 sm:text-base";
+
 export const Route = createFileRoute("/")({
   head: () => ({
     meta: [
@@ -2231,7 +2234,7 @@ function Index() {
       return;
     }
     if (!currentDesignId) {
-      setOrderError('Please save your design first -- use "My Designs" or "Finish & Save Chart" on the Stitch Chart tab.');
+      setOrderError('Please save your design first -- use "Save design" on the PDF & Threads page, or "My Designs".');
       return;
     }
     setOrderError(null);
@@ -3898,10 +3901,12 @@ function Index() {
 
       <main className="mx-auto max-w-6xl px-6 py-10">
         <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
-          <TabsList className="mx-auto mb-10 grid w-full max-w-2xl grid-cols-3 bg-secondary/60 p-1">
-            <TabsTrigger value="canvas" className="font-serif text-base">Canvas Design</TabsTrigger>
-            <TabsTrigger value="chart" disabled={!canvasComplete} className="font-serif text-base">Stitch Chart</TabsTrigger>
-            <TabsTrigger value="order" disabled={!chartData} className="font-serif text-base">Order</TabsTrigger>
+          {/* Four steps: on a phone the names may take two lines. */}
+          <TabsList className="mx-auto mb-10 grid h-auto w-full max-w-3xl grid-cols-4 bg-secondary/60 p-1">
+            <TabsTrigger value="canvas" className={STEP_TAB}>Canvas Design</TabsTrigger>
+            <TabsTrigger value="chart" disabled={!canvasComplete} className={STEP_TAB}>Stitch Chart</TabsTrigger>
+            <TabsTrigger value="download" disabled={!chartData} className={STEP_TAB}>PDF &amp; Threads</TabsTrigger>
+            <TabsTrigger value="order" disabled={!chartData} className={STEP_TAB}>Order</TabsTrigger>
           </TabsList>
 
           <TabsContent value="canvas" className="mt-0">
@@ -6020,8 +6025,57 @@ function Index() {
                 />
 
               )}
-              {chartData && !isCharting && (
-                <div className="mx-auto mt-6 max-w-5xl">
+              {!chartData && !isCharting && (
+                <PlaceholderPanel label="Stitch chart preview" />
+              )}
+            </div>
+
+            <div className="mx-auto mt-8 flex max-w-5xl items-center justify-end">
+              <Button
+                onClick={() => setActiveTab("download")}
+                disabled={!chartData}
+              >
+                Next
+              </Button>
+            </div>
+          </TabsContent>
+
+          {/* After the chart, its own page: the PDF and its options, printing
+          at home and the threads to buy, then Save design and on to the
+          finishing options (Delaney, 30 Dec 2026). */}
+          <TabsContent value="download" className="mt-0">
+            <SectionHeading
+              eyebrow="Your chart"
+              title="PDF & Threads"
+              description="Download your chart, print it at home and see the threads to buy."
+            />
+            <div className="mx-auto mt-4 flex max-w-3xl flex-wrap justify-end gap-x-2 gap-y-2">
+              {draftSaved && (
+                <span className="text-xs text-muted-foreground animate-fade-in mr-2 self-center">
+                  Draft saved ✓
+                </span>
+              )}
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={handleOpenMyDesigns}
+                className="border-primary/40 text-primary hover:bg-primary/10"
+              >
+                My Designs
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setShowResetDialog(true)}
+                className="border-primary/40 text-primary hover:bg-primary/10"
+              >
+                <RotateCcw className="mr-2 h-4 w-4" />
+                Start New Design
+              </Button>
+            </div>
+            <div className="mx-auto mt-8 max-w-3xl space-y-6 rounded-md border border-border bg-card/60 p-6">
+              {chartData && (
+                <div>
                   <Button
                     onClick={handleDownloadPdf}
                     disabled={isBuildingPdf}
@@ -6159,7 +6213,7 @@ function Index() {
                 </div>
               )}
               {chartData && (
-                <div className="mx-auto mt-6 max-w-5xl">
+                <div>
                   <ThreadShoppingList
                     chart={chartData}
                     meshCount={meshCount}
@@ -6169,19 +6223,16 @@ function Index() {
                   />
                 </div>
               )}
-              {!chartData && !isCharting && (
-                <PlaceholderPanel label="Stitch chart preview" />
-              )}
+              {!chartData && <PlaceholderPanel label="Make your stitch chart first" />}
             </div>
-
-            <div className="mx-auto mt-8 flex max-w-5xl items-center justify-between">
+            <div className="mx-auto mt-8 flex max-w-3xl items-center justify-between gap-3">
               <Button
                 variant="outline"
                 onClick={handleOpenMyDesigns}
                 disabled={!chartData}
                 className="border-primary/40 text-primary hover:bg-primary/10"
               >
-                Finish &amp; Save Chart
+                Save design
               </Button>
               <Button
                 onClick={() => setActiveTab("order")}
@@ -6225,7 +6276,7 @@ function Index() {
                 </div>
                 {!currentDesignId && (
                   <p className="mt-3 text-xs italic text-amber-700">
-                    Save this design (use "My Designs" or "Finish & Save Chart" on the Stitch Chart tab) before placing an order.
+                    Save this design (use "Save design" on the PDF &amp; Threads page, or "My Designs") before placing an order.
                   </p>
                 )}
               </div>

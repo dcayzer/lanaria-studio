@@ -6736,7 +6736,7 @@ export function StitchChart({
       className={
         stitching
           ? "fixed inset-0 z-[70] flex flex-col gap-2 bg-background p-2"
-          : `space-y-6${isWide ? "" : " pb-[180px]"}`
+          : `space-y-6${isWide ? "" : " pb-[88px]"}`
       }
       style={
         stitching
@@ -6746,7 +6746,7 @@ export function StitchChart({
             }
           : isWide
             ? undefined
-            : { paddingBottom: "calc(180px + env(safe-area-inset-bottom))" }
+            : { paddingBottom: "calc(88px + env(safe-area-inset-bottom))" }
       }
       role={stitching ? "dialog" : undefined}
       aria-label={stitching ? "Stitching" : undefined}

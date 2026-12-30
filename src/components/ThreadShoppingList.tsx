@@ -341,7 +341,7 @@ export function ThreadShoppingList({
                   if (unchosenBg)
                     return (
                       <p className="mt-1 text-xs text-muted-foreground">
-                        Pick the background colour in the Colour Key tab beside the chart; the amount needed is the same
+                        Pick the background colour in the Colour Key tab on the Stitch Chart page; the amount needed is the same
                         whatever colour you choose.
                       </p>
                     );
