@@ -64,11 +64,13 @@ import { COMBINED_FONTS, COMBINED_PART_IDS } from "@/data/combined-fonts";
 // longer offered in the font pickers.
 // Fonts charted from openly licensed typefaces that are approved for the live
 // app. The rest stay visible only in development until they are approved.
+// Syne Tactile was taken out of the pickers on 30 Dec 2026 at Delaney's
+// request; it stays loadable so saved designs that use it still open.
 const LIVE_OPEN_FONT_IDS = new Set([
   "open-gingham-block", "open-patchwork-flower", "open-script", "open-dainty-script", "open-posy-script",
   "open-copperplate", "open-shadow-serif",
   "open-quick-pen", "open-caveat-bold", "open-felt-tip", "open-satisfy",
-  "open-sancreek", "open-sweetie", "open-syne-tactile", "open-inline-serif", "open-blackletter", "open-hairline-serif", "open-inline-didone",
+  "open-sancreek", "open-sweetie", "open-inline-serif", "open-blackletter", "open-hairline-serif", "open-inline-didone",
   "open-flared-serif",
 ]);
 const PICKER_OPEN_FONTS = import.meta.env.DEV ? OPEN_FONTS : OPEN_FONTS.filter((f) => LIVE_OPEN_FONT_IDS.has(f.id));
