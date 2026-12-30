@@ -55,7 +55,7 @@ const DEPTH = 0.3;
 /** A thread brighter than the picture jars more than one duller (a mauve eye on a fox). */
 const VIVID = 0.4;
 /** ...and a colour that has gone grey is a loss too (the green of a duck's neck). */
-const DULL = 0.3;
+const DULL = 0.4;
 /** What a stitch pays for a colour that is nowhere in its patch of the picture: half red and half green is not grey. */
 const ABSENT = 0.6;
 /** A line is this much darker than both its sides, is no wider than this and no shorter, in stitches. */
@@ -289,7 +289,7 @@ export function shadePicture(
   const far = (a: Lab, b: Lab) => {
     const ca = Math.hypot(a[1], a[2]), cb = Math.hypot(b[1], b[2]);
     const turn = HUE * Math.sqrt(Math.max(0, 2 * (ca * cb - a[1] * b[1] - a[2] * b[2])));
-    return felt(Math.hypot(ciede2000(a, b), turn, DEPTH * (a[0] - b[0])) + VIVID * Math.max(0, cb - ca - 4) + DULL * Math.max(0, ca - cb - 8));
+    return felt(Math.hypot(ciede2000(a, b), turn, DEPTH * (a[0] - b[0])) + VIVID * Math.max(0, cb - ca - 4) + DULL * Math.max(0, ca - cb - 5));
   };
   const table = new Float32Array(F * T);
   for (let f = 0; f < F; f++) for (let t = 0; t < T; t++) table[f * T + t] = far(binLab[f], thrLab[t]);

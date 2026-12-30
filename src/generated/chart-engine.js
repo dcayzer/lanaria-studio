@@ -13533,7 +13533,7 @@ var BUSY = 1.6;
 var FAINT = 0.6;
 var DEPTH = 0.3;
 var VIVID = 0.4;
-var DULL = 0.3;
+var DULL = 0.4;
 var ABSENT = 0.6;
 var LINE_SET = 5;
 var LINE_WIDE = 1.2;
@@ -13775,7 +13775,7 @@ function shadePicture(rgb4, W, H, gridW, gridH, threads, maxColours, eyes = []) 
   const far = (a, b) => {
     const ca = Math.hypot(a[1], a[2]), cb = Math.hypot(b[1], b[2]);
     const turn = HUE * Math.sqrt(Math.max(0, 2 * (ca * cb - a[1] * b[1] - a[2] * b[2])));
-    return felt(Math.hypot(ciede2000(a, b), turn, DEPTH * (a[0] - b[0])) + VIVID * Math.max(0, cb - ca - 4) + DULL * Math.max(0, ca - cb - 8));
+    return felt(Math.hypot(ciede2000(a, b), turn, DEPTH * (a[0] - b[0])) + VIVID * Math.max(0, cb - ca - 4) + DULL * Math.max(0, ca - cb - 5));
   };
   const table = new Float32Array(F * T);
   for (let f = 0; f < F; f++) for (let t = 0; t < T; t++) table[f * T + t] = far(binLab[f], thrLab[t]);
