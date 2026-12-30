@@ -311,7 +311,7 @@ export function shadePicture(
   }
 
   // ---- drawn lines: each has its own row of stitches, and no part in any other stitch
-  const lines = drawnLines(R, P, busy, w, h).map((l) => ({ ...l, row: rowOf(l.points, gridW, gridH) }));
+  const lines = [...drawnSpots(R, P, mean, con, stand, round, w, h), ...drawnLines(R, P, busy, w, h)].map((l) => ({ ...l, row: rowOf(l.points, gridW, gridH) }));
   const inkOf = new Int32Array(N).fill(-1), onLine = new Uint8Array(n);
   lines.forEach((l, q) => {
     for (const c of l.row) if (inkOf[c] < 0) inkOf[c] = q;
@@ -476,6 +476,43 @@ function drawnLines(R: Float32Array[], P: Float32Array[], busy: Float32Array, w:
     lines.push({ points: chain.map((i) => [(i % w + 0.5) / S, (((i / w) | 0) + 0.5) / S]), width, colour: [0, 1, 2].map((k) => { const a = med(side[k]); return a + (med(ink[k]) - a) * g; }) as Lab });
   }
   return lines;
+}
+
+/**
+ * Spots smaller than a stitch or so (an eye, a seed). One that falls on the
+ * corner of four stitches is a quarter in each and would be lost from all of
+ * them, so each is given the one stitch its middle is in.
+ */
+function drawnSpots(R: Float32Array[], P: Float32Array[], mean: Float32Array[], con: Float32Array, stand: Float32Array, round: Float32Array, w: number, h: number): Line[] {
+  const found: number[] = [], out: Line[] = [], taken = new Uint8Array(w * h), reach = Math.ceil(0.9 * S);
+  for (let i = 0; i < w * h; i++) if (round[i] > 0.5 && stand[i] > 0.5) found.push(i);
+  found.sort((a, b) => con[b] - con[a] || a - b);
+  for (const s of found) {
+    if (taken[s]) continue;
+    const d = [0, 1, 2].map((k) => P[k][s] - mean[k][s]), c = con[s], sx = s % w, sy = (s / w) | 0;
+    // Everything round the middle that is at least half as strong as it.
+    const part = [s], seen = new Set(part);
+    let far = 0, x = 0, y = 0, open = false;
+    let best = s, deep = 0;
+    for (let q = 0; q < part.length; q++) {
+      const i = part[q], ix = i % w, iy = (i / w) | 0;
+      far = Math.max(far, Math.hypot(ix - sx, iy - sy)); x += ix; y += iy; taken[i] = 1;
+      const v = ((R[0][i] - mean[0][s]) * d[0] + (R[1][i] - mean[1][s]) * d[1] + (R[2][i] - mean[2][s]) * d[2]) / c;
+      if (v > deep) { deep = v; best = i; }
+      if (far > reach) { open = true; break; }
+      for (const [u, e] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const X = ix + u, Y = iy + e, j = Y * w + X;
+        if (X < 0 || Y < 0 || X >= w || Y >= h || seen.has(j)) continue;
+        if (((P[0][j] - mean[0][s]) * d[0] + (P[1][j] - mean[1][s]) * d[1] + (P[2][j] - mean[2][s]) * d[2]) / c > 0.5 * c) { seen.add(j); part.push(j); }
+      }
+    }
+    if (open) continue;
+    // Its true size: how far the blending has thinned it out.
+    const area = Math.min(1, (part.length / (S * S)) * (c / Math.max(c, deep))), g = Math.pow(area, FAINT);
+    if (area < 0.12) continue;
+    out.push({ points: [[(x / part.length + 0.5) / S, (y / part.length + 0.5) / S]], width: Math.sqrt(part.length) / S, colour: [0, 1, 2].map((k) => mean[k][s] + (R[k][best] - mean[k][s]) * Math.min(1, 1.25 * g)) as Lab });
+  }
+  return out;
 }
 
 /** The row of stitches a line runs through, corner to corner, with no doubled steps. */

@@ -1,0 +1,124 @@
+[
+ {
+  "file": "app-tulip.jpg",
+  "w": 640,
+  "h": 640,
+  "kind": "heritage"
+ },
+ {
+  "file": "app-duck.jpg",
+  "w": 640,
+  "h": 640,
+  "kind": "heritage"
+ },
+ {
+  "file": "greenaway-poppy.jpg",
+  "w": 640,
+  "h": 640,
+  "kind": "heritage"
+ },
+ {
+  "file": "greenaway-vase.jpg",
+  "w": 640,
+  "h": 640,
+  "kind": "heritage"
+ },
+ {
+  "file": "greenaway-pears.jpg",
+  "w": 640,
+  "h": 640,
+  "kind": "heritage"
+ },
+ {
+  "file": "greenaway-lily-of-the-valley.jpg",
+  "w": 640,
+  "h": 640,
+  "kind": "heritage"
+ },
+ {
+  "file": "greenaway-carnations.jpg",
+  "w": 640,
+  "h": 640,
+  "kind": "heritage"
+ },
+ {
+  "file": "greenaway-cornucopia.jpg",
+  "w": 640,
+  "h": 640,
+  "kind": "heritage"
+ },
+ {
+  "file": "potter-cat-basket.jpg",
+  "w": 640,
+  "h": 640,
+  "kind": "heritage"
+ },
+ {
+  "file": "potter-hedgehog.jpg",
+  "w": 640,
+  "h": 640,
+  "kind": "heritage"
+ },
+ {
+  "file": "potter-rabbits.jpg",
+  "w": 640,
+  "h": 640,
+  "kind": "heritage"
+ },
+ {
+  "file": "potter-duck.jpg",
+  "w": 640,
+  "h": 640,
+  "kind": "heritage"
+ },
+ {
+  "file": "crane-jack-and-jill.jpg",
+  "w": 640,
+  "h": 629,
+  "kind": "upload"
+ },
+ {
+  "file": "crane-garden.jpg",
+  "w": 638,
+  "h": 640,
+  "kind": "upload"
+ },
+ {
+  "file": "caldecott-dog.jpg",
+  "w": 541,
+  "h": 640,
+  "kind": "upload"
+ },
+ {
+  "file": "potter-mouse.jpg",
+  "w": 618,
+  "h": 640,
+  "kind": "upload"
+ },
+ {
+  "file": "photographed-cat-basket.jpg",
+  "w": 638,
+  "h": 640,
+  "kind": "upload",
+  "against": "photographed-cat-basket-flat.jpg"
+ },
+ {
+  "file": "photographed-pears.jpg",
+  "w": 617,
+  "h": 640,
+  "kind": "upload",
+  "against": "photographed-pears-flat.jpg"
+ },
+ {
+  "file": "photo-cat.jpg",
+  "w": 451,
+  "h": 300,
+  "kind": "upload"
+ },
+ {
+  "file": "photo-coffee.jpg",
+  "w": 600,
+  "h": 400,
+  "kind": "upload"
+ }
+]

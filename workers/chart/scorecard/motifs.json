@@ -130,5 +130,43 @@
    "baseball",
    "candle"
   ]
+ },
+ "shadedIcons": {
+  "noto": [
+   "dog",
+   "cat",
+   "rabbit",
+   "fox",
+   "owl",
+   "duck",
+   "rooster",
+   "hedgehog",
+   "butterfly",
+   "tulip",
+   "rose",
+   "sunflower",
+   "mushroom",
+   "pineapple",
+   "strawberry",
+   "teapot",
+   "house-with-garden",
+   "castle",
+   "sailboat",
+   "christmas-tree",
+   "teddy-bear",
+   "parrot",
+   "horse",
+   "cow"
+  ],
+  "fluent-emoji": [
+   "dog-face",
+   "fox",
+   "parrot",
+   "peacock",
+   "hibiscus",
+   "mushroom",
+   "teapot",
+   "cupcake"
+  ]
  }
 }
