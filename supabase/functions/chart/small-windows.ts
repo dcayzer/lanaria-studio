@@ -12,10 +12,13 @@
 // is made like the next.
 //
 // Pure functions on a map of colour numbers: no threads.
+import { rgbToLab } from "./colour-match.ts";
 import { apart, boxes, SHADES, type Box, type Lab } from "./straight-shaded.ts";
 
 /** A window: its glass and bars, how that is divided, and how far its frames reach on each side (left, top, right, bottom). */
-export type Window = Rect & { across: number; down: number; glass: number; bar: number; wall: number; frames: number; frame: number; outer: number; reach: [number, number, number, number]; clear: [number, number, number, number]; sill: number; trim: Set<number>; thick: Thick };
+export type Window = Rect & { across: number; down: number; glass: number; bar: number; wall: number; frames: number; frame: number; outer: number; reach: [number, number, number, number]; clear: [number, number, number, number]; sill: number; trim: Set<number>; thick: Thick; ledge: Ledge | null };
+/** A sill in the wall's own colour, of which only the shadow shows: a line a little below the window, `gap` under it and `over` past each side of it. */
+type Ledge = { gap: number; tall: number; over: number; k: number };
 /** How thick its bars, its inner and outer frames and its sill are. */
 type Thick = { bar: number; frame: number; outer: number; sill: number };
 type Rect = { x0: number; y0: number; x1: number; y1: number };
@@ -138,8 +141,29 @@ function read(map: Uint8Array, W: number, H: number, labs: Lab[], near: Uint8Arr
   const clear = ways.map((v, i) => { let d = ends[i]; while (d < deep && near[wall][v[d]]) d++; return d === deep ? Infinity : d - ends[i]; });
   const trim = new Set(ways.flatMap((v, i) => v.slice(0, ends[i])).filter((k) => !near[wall][k]));
   const below = lines(ways[3].slice(0, ends[3])), last = below[below.length - 1], sill = last && !near[bar][last.k] && !rings.some((q) => near[q.k][last.k]) ? last.k : -1;
-  return { ...r, across, down, glass: common(pane), bar, wall, frames, frame: !rings.length || near[bar][rings[0].k] ? bar : rings[0].k, outer: rings.length ? rings[rings.length - 1].k : bar, reach: ends as Window["reach"], clear: clear as Window["clear"], sill, trim,
+  return { ...r, across, down, glass: common(pane), bar, wall, ledge: sill < 0 ? ledgeOf(map, W, H, near[wall], { x0: r.x0 - ends[0], y0: r.y0 - ends[1], x1: r.x1 + ends[2], y1: r.y1 + ends[3] }) : null, frames, frame: !rings.length || near[bar][rings[0].k] ? bar : rings[0].k, outer: rings.length ? rings[rings.length - 1].k : bar, reach: ends as Window["reach"], clear: clear as Window["clear"], sill, trim,
     thick: { bar: bars.reduce((a, b) => a + b, 0) / Math.max(1, bars.length), frame: rings.length ? rings[0].n : 0, outer: rings.length > 1 ? rings[rings.length - 1].n : 0, sill: sill >= 0 ? last.n : 0 } };
+}
+
+/** The line under a window that is the shadow of its sill: about as wide as the window, thin, in the middle of it, and with wall above and below. */
+function ledgeOf(map: Uint8Array, W: number, H: number, wall: Uint8Array, o: Rect): Ledge | null {
+  const wide = o.x1 - o.x0, tall = o.y1 - o.y0, side = Math.round(0.3 * wide), rows: Array<{ y: number; x0: number; x1: number }> = [];
+  for (let y = o.y1; y < Math.min(H, o.y1 + 0.35 * tall); y++) {
+    let n = 0;
+    for (let x = Math.max(0, o.x0); x < Math.min(W, o.x1); x++) if (!wall[map[y * W + x]]) n++;
+    if (n < 0.75 * wide) { if (rows.length) break; continue; }
+    let x0 = (o.x0 + o.x1) >> 1, x1 = x0;
+    const on = (x: number) => x >= 0 && x < W && (!wall[map[y * W + x]] || (x > 0 && !wall[map[y * W + x - 1]]) || (x + 1 < W && !wall[map[y * W + x + 1]]));
+    while (x0 > o.x0 - side - 1 && on(x0 - 1)) x0--;
+    while (x1 < o.x1 + side + 1 && on(x1)) x1++;
+    rows.push({ y, x0, x1 });
+  }
+  if (!rows.length || rows.length > 0.15 * tall || rows[rows.length - 1].y >= o.y1 + 0.35 * tall - 2) return null;
+  const mid = (v: number[]) => v.sort((a, b) => a - b)[v.length >> 1], x0 = mid(rows.map((q) => q.x0)), x1 = mid(rows.map((q) => q.x1));
+  if (x0 <= o.x0 - side || x1 >= o.x1 + side || x1 - x0 < 0.8 * wide || Math.abs(x0 + x1 - o.x0 - o.x1) > 0.2 * wide) return null;
+  const n = new Map<number, number>();
+  for (const q of rows) for (let x = q.x0; x < q.x1; x++) { const k = map[q.y * W + x]; if (!wall[k]) n.set(k, (n.get(k) ?? 0) + 1); }
+  return { gap: rows[0].y - o.y1, tall: rows.length, over: (x1 - x0 - wide) / 2, k: [...n].sort((a, b) => b[1] - a[1])[0][0] };
 }
 
 /** How a window is charted: panes across and down, stitches a pane, frames round them, rows for the sill, and how thick it all is. */
@@ -171,15 +195,40 @@ function plan(w: Window, roomX: number, roomY: number, sx: number, sy: number, f
 }
 
 /** How each window is to be charted, in what colours, and where its middle is in the picture; with `less` room, in stitches, than there seems. */
-function plans(all: Window[], W: number, sx: number, sy: number, labs: Lab[], fine: boolean, less = 0) {
+function plans(all: Window[], map: Uint8Array, W: number, sx: number, sy: number, labs: Lab[], fine: boolean, less = 0, rgb: Uint8Array | null = null) {
   // The windows of one wall are all of the same glass and the same wood, and
   // those alike in the picture are alike in the chart, down to the sill.
   const near = (a: number, b: number) => apart(labs[a], labs[b]) < SHADES, area = (w: Window) => (w.x1 - w.x0) * (w.y1 - w.y0);
   const alike = (a: Window, b: Window) => a.across === b.across && a.down === b.down && near(a.wall, b.wall) && Math.abs(a.x1 - a.x0 - b.x1 + b.x0) < 0.12 * (a.x1 - a.x0) + 2 && Math.abs(a.y1 - a.y0 - b.y1 + b.y0) < 0.12 * (a.y1 - a.y0) + 2;
   const usual = (of: Window[], what: (v: Window) => number) => { const n = new Map<number, number>(); for (const v of of) n.set(what(v), (n.get(what(v)) ?? 0) + area(v)); return [...n].sort((a, b) => b[1] - a[1])[0][0]; };
-  const inks = all.map((w) => { const of = all.filter((v) => near(v.wall, w.wall) && near(v.glass, w.glass)); return { glass: usual(of, (v) => v.glass), bar: usual(of, (v) => v.bar), frame: usual(of, (v) => v.frame), outer: usual(of, (v) => v.outer), wall: usual(of, (v) => v.wall), sill: usual(of.some((v) => v.sill >= 0) ? of.filter((v) => v.sill >= 0) : of, (v) => v.sill) }; });
+  const inks = all.map((w) => { const of = all.filter((v) => near(v.wall, w.wall) && near(v.glass, w.glass)); return { glass: usual(of, (v) => v.glass), bar: usual(of, (v) => v.bar), frame: usual(of, (v) => v.frame), outer: usual(of, (v) => v.outer), wall: usual(of, (v) => v.wall), ledge: usual(of.some((v) => v.ledge) ? of.filter((v) => v.ledge) : of, (v) => v.ledge?.k ?? -1), sill: usual(of.some((v) => v.sill >= 0) ? of.filter((v) => v.sill >= 0) : of, (v) => v.sill) }; });
   const sets = all.map((w) => all.map((_, j) => j).filter((j) => alike(all[j], w)));
-  const same = all.map((w, i): Window => ({ ...w, frames: Math.min(near(inks[i].outer, inks[i].frame) ? 1 : 2, Math.max(...sets[i].map((j) => all[j].frames))), sill: sets[i].some((j) => all[j].sill >= 0) ? inks[i].sill : -1, trim: new Set(sets[i].flatMap((j) => [...all[j].trim])),
+  // What one has and the next does not is looked for again there, and is never
+  // lent to it: a window with no sill in the picture has none in the chart.
+  const drawn = (w: Window, side: number, k: number, from: number, to: number) => {
+    const way = [0, 1, 2].map((q) => labs[k][q] - labs[w.wall][q]), long = way.reduce((t, v) => t + v * v, 0);
+    for (let d = from; d < to; d++) {
+      const flat = side % 2 === 0, a = flat ? w.y0 : w.x0, z = flat ? w.y1 : w.x1; let n = 0;
+      for (let q = a; q < z; q++) {
+        const x = side === 0 ? w.x0 - 1 - d : side === 2 ? w.x1 + d : q, y = side === 1 ? w.y0 - 1 - d : side === 3 ? w.y1 + d : q, i = y * W + x;
+        if (x < 0 || y < 0 || x >= W || i >= map.length) continue;
+        if (near(map[i], k)) { n++; continue; }
+        if (!rgb || !near(map[i], w.wall)) continue;
+        // Paler than in the next one, and still not wall.
+        const l = rgbToLab(rgb[i * 3] + 1e-4, rgb[i * 3 + 1], rgb[i * 3 + 2]);
+        if ([0, 1, 2].reduce((t, c) => t + (l[c] - labs[w.wall][c]) * way[c], 0) > 0.3 * long) n++;
+      }
+      if (n > 0.5 * (z - a)) return true;
+    }
+    return false;
+  };
+  const deep = Math.round(2 * W * FINE), framesOf = (w: Window, i: number) => {
+    const most = Math.max(...sets[i].map((j) => all[j].frames));
+    if (w.frames >= most) return w.frames;
+    const has = (k: number) => [0, 1, 2].filter((q) => drawn(w, q, k, 0, w.reach[q] + deep)).length > 1;
+    return !has(inks[i].frame) ? w.frames : most > 1 && has(inks[i].outer) ? most : Math.max(1, w.frames);
+  };
+  const same = all.map((w, i): Window => ({ ...w, frames: Math.min(near(inks[i].outer, inks[i].frame) ? 1 : 2, framesOf(w, i)), sill: w.sill >= 0 || (inks[i].sill >= 0 && sets[i].some((j) => all[j].sill >= 0) && drawn(w, 3, inks[i].sill, Math.max(0, w.reach[3] - deep), w.reach[3] + deep)) ? inks[i].sill : -1, trim: new Set(sets[i].flatMap((j) => [...all[j].trim])),
     reach: w.reach.map((r, q) => Math.min(r + Math.round(2 * W * FINE), Math.max(...sets[i].map((j) => all[j].reach[q])))) as Window["reach"] }));
   const outer: Rect[] = same.map((w) => ({ x0: w.x0 - w.reach[0], y0: w.y0 - w.reach[1], x1: w.x1 + w.reach[2], y1: w.y1 + w.reach[3] }));
   const room = same.map((w, i) => { const o = outer[i], grow = (side: number, s: number) => Math.max(0, Math.min(GROW / 2, w.clear[side] / s - CLEAR)); 
@@ -200,23 +249,29 @@ function plans(all: Window[], W: number, sx: number, sy: number, labs: Lab[], fi
   });
   // All of a wall have as many frames as each other, whatever does best for them
   // together; only where there is hardly room for any does a large one keep its own.
-  const framed = (i: number, frames: number) => plan(same[sets[i][0]], Math.min(...sets[i].map((j) => room[j][0])) - less, Math.min(...sets[i].map((j) => room[j][1])) - less, sx, sy, Math.min(same[i].frames, frames || +((outer[i].x1 - outer[i].x0) / sx > SPARE)), thick[i]);
+  const framed = (i: number, frames: number) => plan({ ...same[sets[i][0]], sill: same[i].sill, frames: same[i].frames }, Math.min(...sets[i].map((j) => room[j][0])) - less, Math.min(...sets[i].map((j) => room[j][1])) - less, sx, sy, Math.min(same[i].frames, frames || +((outer[i].x1 - outer[i].x0) / sx > SPARE)), thick[i]);
   const plan_ = same.map((w, i) => {
     let most = framed(i, 0), worth = -Infinity;
     for (const frames of [0, 1, 2]) { let sum = 0; same.forEach((v, j) => { if (near(v.wall, w.wall)) sum += framed(j, frames).worth; }); if (sum > worth) { worth = sum; most = framed(i, frames); } }
     return most.plan;
   });
+  // The line of a sill: under its window, as far past it on the left as on the right, and the same all along a wall.
+  const ledges = same.map((w) => {
+    const of = same.filter((v) => v.ledge && near(v.wall, w.wall)), mean = (what: (l: Ledge) => number) => of.reduce((t, v) => t + what(v.ledge!), 0) / of.length;
+    return w.ledge && !fine ? { gap: Math.floor(mean((l) => l.gap) / sy + 0.1), tall: Math.max(1, Math.round(mean((l) => l.tall) / sy)), over: Math.round(mean((l) => l.over) / sx) } : null;
+  });
   // Windows over one another, or side by side, are kept in line.
   const line = (at: number[], s: number) => at.map((v) => { const of = at.filter((u) => Math.abs(u - v) < 0.6 * s); return of.reduce((a, b) => a + b, 0) / of.length; });
   const midX = line(outer.map((o) => (o.x0 + o.x1) / 2), sx), midY = line(outer.map((o, i) => (o.y0 + o.y1 - plan_[i].sill * sy) / 2), sy);
-  return { same, outer, inks, sets, plan: plan_, midX, midY, near };
+  return { same, outer, inks, sets, plan: plan_, ledges, midX, midY, near };
 }
 
 /** The rectangles of a window, one on another, in stitches from its corner; and its size without the sill. */
-function rectangles(p: Plan, ink: { glass: number; bar: number; frame: number; outer: number; sill: number }, near: (a: number, b: number) => boolean): { of: Array<Rect & { k: number }>; wide: number; tall: number } {
+function rectangles(p: Plan, ink: { glass: number; bar: number; frame: number; outer: number; sill: number; ledge: number }, near: (a: number, b: number) => boolean, ledge: { gap: number; tall: number; over: number } | null = null): { of: Array<Rect & { k: number }>; wide: number; tall: number } {
   const t = p.thick, f = edges(p.frames, t), wide = p.across * (p.wide + t.bar) - t.bar + 2 * f, tall = p.down * (p.tall + t.bar) - t.bar + 2 * f, d = p.frames > 1 ? t.outer : 0, of: Array<Rect & { k: number }> = [];
   const add = (x0: number, y0: number, x1: number, y1: number, k: number) => { of.push({ x0, y0, x1, y1, k }); };
   if (p.sill) add(0, tall, wide, tall + p.sill, ink.sill);
+  else if (ledge) add(-ledge.over, tall + ledge.gap, wide + ledge.over, tall + ledge.gap + ledge.tall, ink.ledge);
   if (p.frames > 1) add(0, 0, wide, tall, ink.outer);
   add(d, d, wide - d, tall - d, f ? ink.frame : ink.bar);
   if (f && !near(ink.frame, ink.bar)) add(f, f, wide - f, tall - f, ink.bar);
@@ -233,25 +288,26 @@ function rectangles(p: Plan, ink: { glass: number; bar: number; frame: number; o
 export function drawSmallWindows(rgb: Uint8Array, map: Uint8Array, W: number, H: number, sx: number, sy: number, labs: Lab[], rgbs: Array<[number, number, number]>): Box[] {
   const all = findWindows(map, W, H, labs), out: Box[] = [];
   if (!all.length) return out;
-  const { same, outer, inks, plan: least, midX, midY, near } = plans(all, W, sx, sy, labs, false);
+  const { same, outer, inks, plan: least, ledges, midX, midY, near } = plans(all, map, W, sx, sy, labs, false, 0, rgb);
   const paint = (x0: number, y0: number, x1: number, y1: number, k: number) => {
     for (let y = Math.max(0, Math.round(y0)); y < Math.min(H, Math.round(y1)); y++) for (let x = Math.max(0, Math.round(x0)); x < Math.min(W, Math.round(x1)); x++) { const j = y * W + x; map[j] = k; for (let q = 0; q < 3; q++) rgb[j * 3 + q] = rgbs[k][q]; }
   };
   const rim = Math.round(3 * W * FINE);
   // The old window goes, and so does what is close round it and does not carry
   // on past it: the edge of its surround, the ends and the shadow of its sill.
-  same.forEach((_, i) => { const o = outer[i]; paint(o.x0, o.y0, o.x1, o.y1, inks[i].wall); });
-  same.forEach((_, i) => {
-    const o = outer[i], k = inks[i].wall, x0 = Math.max(0, o.x0 - rim), y0 = Math.max(0, o.y0 - rim), x1 = Math.min(W, o.x1 + rim), y1 = Math.min(H, o.y1 + rim), wide = x1 - x0, tall = y1 - y0;
+  const old = same.flatMap((w, i) => { const o = outer[i], l = w.ledge, y = o.y1 + (l ? l.gap : 0), soft = Math.round(rim / 6); return [{ o, i }, ...(l ? [{ o: { x0: Math.round(o.x0 - l.over) - soft, y0: y - soft, x1: Math.round(o.x1 + l.over) + soft, y1: y + l.tall + soft }, i }] : [])]; });
+  for (const { o, i } of old) paint(o.x0, o.y0, o.x1, o.y1, inks[i].wall);
+  for (const { o, i } of old) {
+    const k = inks[i].wall, x0 = Math.max(0, o.x0 - rim), y0 = Math.max(0, o.y0 - rim), x1 = Math.min(W, o.x1 + rim), y1 = Math.min(H, o.y1 + rim), wide = x1 - x0, tall = y1 - y0;
     const other = (j: number) => !near(map[j], k) || [0, 1, 2].some((q) => Math.abs(rgb[j * 3 + q] - rgbs[k][q]) > PLAIN), past = new Uint8Array(wide * tall), todo: number[] = [];
     const go = (x: number, y: number) => { const c = (y - y0) * wide + x - x0; if (x >= x0 && y >= y0 && x < x1 && y < y1 && !past[c] && other(y * W + x)) { past[c] = 1; todo.push(c); } };
     for (let x = x0; x < x1; x++) { go(x, y0); go(x, y1 - 1); }
     for (let y = y0; y < y1; y++) { go(x0, y); go(x1 - 1, y); }
     for (let q = 0; q < todo.length; q++) { const y = y0 + ((todo[q] / wide) | 0), x = x0 + (todo[q] % wide); go(x - 1, y); go(x + 1, y); go(x, y - 1); go(x, y + 1); }
     for (let c = 0; c < past.length; c++) if (!past[c]) { const j = (y0 + ((c / wide) | 0)) * W + x0 + (c % wide); map[j] = k; for (let q = 0; q < 3; q++) rgb[j * 3 + q] = rgbs[k][q]; }
-  });
+  }
   same.forEach((_, i) => {
-    const { of, wide, tall } = rectangles(least[i], inks[i], near), x0 = midX[i] - (wide * sx) / 2, y0 = midY[i] - (tall * sy) / 2;
+    const { of, wide, tall } = rectangles(least[i], inks[i], near, ledges[i]), x0 = midX[i] - (wide * sx) / 2, y0 = midY[i] - (tall * sy) / 2;
     for (const r of of) { const b = { x0: Math.round(x0 + r.x0 * sx), y0: Math.round(y0 + r.y0 * sy), x1: Math.round(x0 + r.x1 * sx), y1: Math.round(y0 + r.y1 * sy), k: r.k, set: i }; paint(b.x0, b.y0, b.x1, b.y1, b.k); out.push(b); }
   });
   return out;
@@ -260,8 +316,10 @@ export function drawSmallWindows(rgb: Uint8Array, map: Uint8Array, W: number, H:
 /** A wall's own colour is within this much of the usual one, in red, green or blue. */
 const PLAIN = 12;
 
-/** Panes this many stitches across and more are left as they were charted. */
+/** Panes this many stitches across and more are looked at twice before they are drawn again... */
 const ROOMY = 4;
+/** ...and these are left as they were charted. */
+const LARGE = 12;
 
 /**
  * Looks at each window of flat artwork once it is charted, and draws again any
@@ -271,9 +329,9 @@ const ROOMY = 4;
  * moved, in pixels; `axis` the stitch its middle is on, if it is mirrored.
  */
 export function mendWindows(grid: Int16Array, gridW: number, gridH: number, map: Uint8Array, W: number, H: number, labs: Lab[], inner: number, by: [number, number], axis: number | null): number {
-  const sx = W / gridW, sy = H / gridH, all = findWindows(map, W, H, labs).filter((w) => Math.max((w.x1 - w.x0) / sx / w.across, (w.y1 - w.y0) / sy / w.down) < ROOMY);
+  const sx = W / gridW, sy = H / gridH, all = findWindows(map, W, H, labs).filter((w) => Math.max((w.x1 - w.x0) / sx / w.across, (w.y1 - w.y0) / sy / w.down) < LARGE);
   if (!all.length) return 0;
-  const { same, outer, inks, sets, near } = plans(all, W, sx, sy, labs, true);
+  const { same, outer, inks, sets, near } = plans(all, map, W, sx, sy, labs, true);
   const k = (c: number) => (grid[c] === inner ? 0 : grid[c]), as = (v: number) => v || inner;
   const inside = (r: Rect, more: number) => ({ x0: Math.max(0, Math.round((r.x0 + by[0]) / sx) - more), y0: Math.max(0, Math.round((r.y0 + by[1]) / sy) - more), x1: Math.min(gridW, Math.round((r.x1 + by[0]) / sx) + more), y1: Math.min(gridH, Math.round((r.y1 + by[1]) / sy) + more) });
   const even = (i: number): boolean => {
@@ -298,7 +356,23 @@ export function mendWindows(grid: Int16Array, gridW: number, gridH: number, map:
     for (const c of [(y0 - 1) * gridW + x0 - 1, (y0 - 1) * gridW + x1, y1 * gridW + x0 - 1, y1 * gridW + x1]) if (w.frames) round.add(grid[c]);
     return bars.size <= 1 && round.size <= 1;
   };
-  const good = same.map((_, i) => even(i)), again = same.map((_, i) => i).filter((i) => !sets[i].every((j) => good[j]));
+  // A large one is drawn again only if there is nothing to it but glass, bars and frame: shutters are not to be lost.
+  const only = same.map((w, i) => {
+    if (Math.max((w.x1 - w.x0) / sx / w.across, (w.y1 - w.y0) / sy / w.down) < ROOMY) return true;
+    const o = inside(outer[i], 0), own = [...Object.values(inks[i]), w.wall].filter((v) => v >= 0);
+    for (let y = o.y0; y < o.y1; y++) for (let x = o.x0; x < o.x1; x++) { const c = y * gridW + x; if (grid[c] >= 0 && !own.some((v) => near(k(c), v))) return false; }
+    // Nor are bars that were charted and not read (the strings of a racket).
+    const seen = new Set<number>();
+    let panes = 0;
+    for (let y = o.y0; y < o.y1; y++) for (let x = o.x0; x < o.x1; x++) {
+      if (seen.has(y * gridW + x) || grid[y * gridW + x] < 0 || !near(k(y * gridW + x), w.glass)) continue;
+      panes++;
+      const todo = [[x, y]]; seen.add(y * gridW + x);
+      for (const [u, v] of todo) for (const [a, b] of [[u + 1, v], [u - 1, v], [u, v + 1], [u, v - 1]]) if (a >= o.x0 && a < o.x1 && b >= o.y0 && b < o.y1 && !seen.has(b * gridW + a) && grid[b * gridW + a] >= 0 && near(k(b * gridW + a), w.glass)) { seen.add(b * gridW + a); todo.push([a, b]); }
+    }
+    return panes <= w.across * w.down;
+  });
+  const good = same.map((_, i) => even(i)), again = same.map((_, i) => i).filter((i) => !sets[i].every((j) => good[j]) && sets[i].every((j) => only[j]));
   if (!again.length) return 0;
   const within = (q: Rect, x: number, y: number) => x >= q.x0 && x < q.x1 && y >= q.y0 && y < q.y1, wall = (i: number, c: number) => grid[c] >= 0 && near(k(c), same[i].wall);
   for (const i of again) {
@@ -314,7 +388,7 @@ export function mendWindows(grid: Int16Array, gridW: number, gridH: number, map:
   }
   // Its middle on the middle of a stitch, or between two; the two sides of a mirrored motif alike.
   const put = (mid: number, size: number, about: number | null) => { const a = about === null ? 0 : about + 0.5, d = mid - a, half = (about === null ? size / 2 : size / 2 - 0.5) % 1, at = Math.sign(d) * (Math.round(Math.abs(d) - half) + half); return Math.round(a + at - size / 2); };
-  const laid = (less: number) => { const p = plans(all, W, sx, sy, labs, true, less); return again.map((i) => { const { of, wide, tall } = rectangles(p.plan[i], inks[i], near), x0 = put((p.midX[i] + by[0]) / sx, wide, axis), y0 = put((p.midY[i] + by[1]) / sy, tall, null); return { of, x0, y0, x1: x0 + wide, y1: y0 + tall + p.plan[i].sill }; }); };
+  const laid = (less: number) => { const p = plans(all, map, W, sx, sy, labs, true, less); return again.map((i) => { const { of, wide, tall } = rectangles(p.plan[i], inks[i], near), x0 = put((p.midX[i] + by[0]) / sx, wide, axis), y0 = put((p.midY[i] + by[1]) / sy, tall, null); return { of, x0, y0, x1: x0 + wide, y1: y0 + tall + p.plan[i].sill }; }); };
   // With wall all round it, or if it cannot be, as large as there was room for.
   const clear = (all_: ReturnType<typeof laid>) => all_.every((r, q) => { for (let y = r.y0 - 1; y <= r.y1; y++) for (let x = r.x0 - 1; x <= r.x1; x++) if (x < 0 || y < 0 || x >= gridW || y >= gridH || !wall(again[q], y * gridW + x)) return false; return true; });
   const rows = [0, 1, 2].map(laid).find(clear) ?? laid(0);

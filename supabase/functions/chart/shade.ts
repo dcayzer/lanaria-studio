@@ -23,6 +23,7 @@
 import { ciede2000 } from "./chartability.ts";
 import { rgbToLab } from "./colour-match.ts";
 import { fitPicture, type Fit } from "./fit-picture.ts";
+import { laySlopes } from "./slopes.ts";
 
 export const GROUND = -1;
 type RGB = [number, number, number];
@@ -79,7 +80,7 @@ const GROUND_DE = 5;
 
 /** The grid holds places in `threads`, or GROUND; `ground` is the thread nearest the plain ground, if there is one. */
 export type Shaded = { grid: Int16Array; threads: number[]; ground: number | null };
-export type ShadeReport = { sides: number; ground: boolean; lit: boolean; lines: number; candidates: number; threads: number; dropped: number };
+export type ShadeReport = { sides: number; slopes: number; ground: boolean; lit: boolean; lines: number; candidates: number; threads: number; dropped: number };
 
 /** Differences too small to see count for little; large ones count in full. */
 const felt = (d: number) => (d * d) / (d + UNSEEN);
@@ -409,7 +410,9 @@ export function shadePicture(
   let { grid, out } = write();
   // The white shut in by the design is one of the colours asked for too.
   if (maxColours && maxColours > 1 && out.length > maxColours) { settle(maxColours - 1); ({ grid, out } = write()); }
-  return { shaded: { grid, threads: out, ground: groundThread }, report: { sides: fitted ? fitted.sides : 0, ground: !!ground, lit, candidates: cand.length, lines: lines.length, threads: out.length, dropped } };
+  // The slopes of a roof are whole lines too.
+  const slopes = fitted ? laySlopes(grid, gridW, gridH, fitted.map, W, H, fitted.labs, fitted.slopes, out.map((t) => thrLab[t]), GROUND, ground ? ground.lab : null, fitted.axis, fitted.now, fitted.drawn) : 0;
+  return { shaded: { grid, threads: out, ground: groundThread }, report: { slopes, sides: fitted ? fitted.sides : 0, ground: !!ground, lit, candidates: cand.length, lines: lines.length, threads: out.length, dropped } };
 }
 
 /** A sloping line in the ink of the upright ones, which were fitted to the grid in their full colour, is that colour too. */

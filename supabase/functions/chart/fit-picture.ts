@@ -7,9 +7,10 @@
 // by about a stitch at most, until its straight lines lie on the stitches
 // (straight-shaded.ts), and is charted as before. A picture with no straight lines to
 // speak of (an animal, a flower) is left exactly as it is.
-import { edgesOnly, fitStraights, inksOf, onlyEdge, SHADES, uprights, type Side } from "./straight-shaded.ts";
+import { edgesOnly, fitStraights, inksOf, onlyEdge, SHADES, squareStacks, uprights, type Side } from "./straight-shaded.ts";
 import { readColours } from "./redraw.ts";
 import { drawSmallWindows } from "./small-windows.ts";
+import { findSlopes, type Slope } from "./slopes.ts";
 import { rgbToLab } from "./colour-match.ts";
 
 /** The colours the picture is read in to find its lines. */
@@ -35,9 +36,10 @@ const MIRRORED = 0.7;
  * `part` is which part of the picture each stitch is, or -1 where it is on the
  * edge of two; `plain` marks the stitches that are all one colour, that of
  * their part; `colours` are the parts' colours; `drawn` marks the pixels of
- * drawn lines.
+ * drawn lines; `slopes` are the straight slopes in `map`, the picture as it was
+ * read, whose middle is on the stitch `axis`, and `now` is that fitted to the grid.
  */
-export type Fit = { rgb: Uint8Array; part: Int16Array; plain: Uint8Array; colours: Array<[number, number, number]>; drawn: Uint8Array; sides: number };
+export type Fit = { rgb: Uint8Array; part: Int16Array; plain: Uint8Array; colours: Array<[number, number, number]>; drawn: Uint8Array; sides: number; slopes: Slope[]; map: Uint8Array; now: Uint8Array; labs: Array<[number, number, number]>; axis: number | null };
 
 export function fitPicture(picture: Uint8Array, W: number, H: number, gridW: number, gridH: number): Fit | null {
   const read = readColours(picture, W, H, COLOURS, true), rgb = picture.slice();
@@ -45,6 +47,7 @@ export function fitPicture(picture: Uint8Array, W: number, H: number, gridW: num
   const { colour, labs, rgbs } = read, sx = W / gridW, sy = H / gridH, N = W * H;
   const windows = drawSmallWindows(rgb, colour, W, H, sx, sy, labs, rgbs);
   const faint = inksOf(colour, W, H, sx, sy, labs, FAINT);
+  squareStacks(rgb, colour, W, H, sx, sy, labs, rgbs, faint);
   // The middle of a picture that is the same on both sides goes on the middle of a stitch.
   const at = middle(uprights(edgesOnly(colour, W, H, sx, labs, faint), W, H, sx), sx, labs);
   let shift = 0, cell: number | null = null;
@@ -79,7 +82,10 @@ export function fitPicture(picture: Uint8Array, W: number, H: number, gridW: num
       let most = 0, bd = Infinity, at = b;
       const mean = rgbToLab(seen[c * 3] + 1e-4, seen[c * 3 + 1], seen[c * 3 + 2]);
       for (let k = 0; k < n.length; k++) if (n[k] && akin(labs, k, b)) { most += n[k]; const d = Math.hypot(mean[0] - labs[k][0], mean[1] - labs[k][1], mean[2] - labs[k][2]); if (n[k] > 0.2 * all && d < bd) { bd = d; at = k; } }
-      if (most < MOST * all) continue;
+      // An edge goes with the only thing that shares the stitch with it, if that is about its colour (the top of a door frame, read in two shades).
+      let rest = 0;
+      for (let k = 0; k < n.length; k++) rest += n[k];
+      if (most < MOST * all && !(most > 0.25 * all && rest - most < 0.1 * all && bd < SHADES)) continue;
       b = at;
     } else if (n[b] < 0.7 * all) continue;
     // What does not lie on the stitches (a sloping wall) is left as it is, for shade.ts to follow.
@@ -105,7 +111,7 @@ export function fitPicture(picture: Uint8Array, W: number, H: number, gridW: num
     if (shaded < 0.1 * all) plain[c] = 1;
   }
   joinGlints(part, plain, gridW, gridH, labs, Array.from({ length: gridW * gridH }, (_, c) => rgbToLab(seen[c * 3] + 1e-4, seen[c * 3 + 1], seen[c * 3 + 2])));
-  return { rgb: out, part, plain, colours: rgbs, drawn: lines, sides: fit.sides };
+  return { rgb: out, part, plain, colours: rgbs, drawn: lines, sides: fit.sides, slopes: findSlopes(edgesOnly(map, W, H, sx, labs, faint), W, H, sx, sy, labs), map, now, labs, axis: cell };
 }
 
 /**
@@ -132,8 +138,21 @@ function joinGlints(part: Int16Array, plain: Uint8Array, w: number, h: number, l
           else if (!done[d]) { done[d] = 1; own.push(d); }
         }
       }
-      if (own.length !== size || !all) continue;
-      const mean = [0, 1, 2].map((q) => own.reduce((t, c) => t + seen[c][q], 0) / size), strip = x0 === x1 || y0 === y1;
+      if (own.length !== size) continue;
+      const strip = x0 === x1 || y0 === y1;
+      if (!all) { // part of a line that is as near what the rest of the line is (a shadow that shows at one end of a step)
+        if (size < 2 || !strip) continue;
+        const on = y0 === y1 ? 1 : w, first = y0 * w + x0, last = y1 * w + x1;
+        const long = (c: number, step: number) => { const p = part[c]; let n = 0; for (; n <= size && c >= 0 && c < w * h && (part[c] === p || part[c] < 0) && (on === w || ((c / w) | 0) === y0); c += step) if (part[c] === p) n++; return p >= 0 && n > size; };
+        const beyond = (c: number, step: number) => (part[c] < 0 ? c + step : c); // over a stitch that is half of each
+        const ends = [(on === 1 ? x0 : y0) > 1 ? [beyond(first - on, -on), -on] : null, (on === 1 ? x1 < w - 2 : y1 < h - 2) ? [beyond(last + on, on), on] : null].filter((v): v is number[] => v !== null && long(v[0], v[1])).map((v) => v[0]);
+        const mean = [0, 1, 2].map((q) => own.reduce((t, c) => t + seen[c][q], 0) / size), to = ends.find((c) => far(mean, labs[part[c]]) < far(mean, labs[k]) + GRAIN / 2);
+        if (to !== undefined) { const p = part[to]; for (const c of own) { part[c] = p; plain[c] = 1; } }
+        continue;
+      }
+      // A piece of a longer strip, with a stitch that is half of each between them (a door frame beside its handle), is no glint.
+      if (own.some((c) => { const x = c % w; return [[x > 1, -1], [x < w - 2, 1], [c >= 2 * w, -w], [c < (h - 2) * w, w]].some(([ok, d]) => ok && part[c + (d as number)] < 0 && part[c + 2 * (d as number)] === k); })) continue;
+      const mean = [0, 1, 2].map((q) => own.reduce((t, c) => t + seen[c][q], 0) / size);
       const to = [...beside].filter(([p]) => (size <= GLINT && (akin(labs, p, k) || far(mean, labs[p]) < far(mean, labs[k]) + GRAIN)) || (strip && akin(labs, p, k))).sort((a, b) => b[1] - a[1])[0];
       if (to) for (const c of own) part[c] = to[0];
     }

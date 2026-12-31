@@ -977,6 +977,7 @@ export function redrawMotif(
   const share = new Float64Array(G * (K + 1));
   for (let i = 0; i < N; i++) if (!outside[i] && !looseM[i]) share[cellOf[i] * (K + 1) + fill[i]]++;
   for (let c = 0; c < G; c++) for (let k = 0; k <= K; k++) share[c * (K + 1) + k] /= area[c] || 1;
+  const seenHere = share.slice();
   // Both halves of a mirrored motif are read together.
   const mirrorCell = (c: number, isDown: boolean): number => {
     const x = c % gridW, y = (c / gridW) | 0;
@@ -1113,6 +1114,7 @@ export function redrawMotif(
     for (let i = 0; i < N; i++) if (sk[i] && outlinedPx[i] && !looseNear[i] && fromOutside[i] < band) sk[i] = 0;
     const strokes = strokesOf(sk, W, H, s, lineWidth).filter((t) => t.len >= Math.max(0.8 * s, 0.9 * lineWidth)).sort((a, b) => b.len - a.len);
     let drawn = 0, dropped = 0;
+    const inkCells = new Map<number, Float64Array>(), inkIn = (k: number) => { let v = inkCells.get(k); if (!v) inkCells.set(k, (v = cover((i) => line[i] === 1 && colour[i] === k))); return v; };
     for (const t of strokes) {
       const own = new Map<number, number>(), lies = new Float64Array(K + 1);
       let split = 0, sides = 0;
@@ -1196,6 +1198,8 @@ export function redrawMotif(
       if (path.length > 1 && (!fresh || crowd > 0.5 * fresh || (!bold && path.length > 4 && clots > 0.4 * path.length))) {
         dropped++;
         // An outline there is no room for leaves its stitches to what it went round, the smaller of the two.
+        // One with nothing but lines beside it is its own colour, where the picture has that.
+        if (!sides) { const own = inkIn(ink); for (const c of whole) if (drawnOver[c] < 0 && grid[c] !== GROUND && own[c] >= 0.15) grid[c] = ink; continue; }
         const [p, q] = [...lies.keys()].filter((k) => k && lies[k] >= 0.3 * sides).sort((a, b) => all[a % K] - all[b % K]);
         if (q !== undefined && dist(labAt(p), labAt(q)) >= PART_DE) for (const c of whole) if (drawnOver[c] < 0 && grid[c] === q) grid[c] = p;
         continue;
@@ -1390,6 +1394,29 @@ export function redrawMotif(
   };
   if (oddXc) alike(false, withEdge(false, oddXc));
   if (oddYc) alike(true, withEdge(true, oddYc));
+
+  // Nothing is ever added: a stitch in a colour the picture has nowhere near it
+  // (a chimney's, on the other side of the house) goes back to what is there.
+  {
+    const has = new Uint8Array(G * K), kin = labs.map((a) => labs.map((_, j) => j).filter((j) => dist(a, labs[j]) < 20));
+    for (let i = 0; i < N; i++) has[cellOf[i] * K + colour[i]] = 1;
+    for (let c = 0; c < G; c++) {
+      const k = grid[c], x = c % gridW, y = (c / gridW) | 0;
+      if (k <= 0 || k >= K) continue;
+      let near = false;
+      for (let fy = -2; fy <= 2 && !near; fy++) for (let fx = -2; fx <= 2; fx++) { const n = at(x + fx, y + fy); if (n >= 0 && kin[k].some((j) => has[n * K + j])) { near = true; break; } }
+      if (near) continue;
+      let b = inside[c] ? K : GROUND, bv = 0;
+      for (let q = 1; q <= K; q++) if (seenHere[c * (K + 1) + q] > bv) { bv = seenHere[c * (K + 1) + q]; b = q; }
+      if (placed[c]) { // a stitch of a line stays one, in the line's own colour
+        const inks = new Float64Array(K);
+        for (let fy = -1; fy <= 1; fy++) for (let fx = -1; fx <= 1; fx++) if (at(x + fx, y + fy) >= 0) for (let v = Math.ceil((y + fy) * sy); v < Math.min(H, (y + fy + 1) * sy); v++) for (let u = Math.ceil((x + fx) * sx); u < Math.min(W, (x + fx + 1) * sx); u++) if (line[v * W + u]) inks[colour[v * W + u]]++;
+        const ink = inks.indexOf(Math.max(...inks));
+        if (ink > 0 && inks[ink] > 0.2 * sx * sy) b = ink;
+      }
+      grid[c] = b;
+    }
+  }
 
   report.used = true;
   const colours = [...rgbs, rgbs[0]];

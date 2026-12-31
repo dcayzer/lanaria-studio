@@ -103,9 +103,11 @@ export function inksOf(map: Uint8Array, W: number, H: number, sx: number, sy: nu
  * The map with every row's strips that are only edges given to what lies either
  * side of them. A strip that runs straight down is judged by its usual width,
  * once for all of its length: row by row, a line on the verge of being one (the
- * side of a wall) would be stitched here and left out there.
+ * side of a wall) would be stitched here and left out there. Nor is it stitched
+ * down one side of a house and left out down the other: with the picture's
+ * middle on stitch `mirror`, two that are twins are judged by the wider.
  */
-export function edgesOnly(map: Uint8Array, W: number, H: number, s: number, labs: Lab[], faint: number[]): Uint8Array {
+export function edgesOnly(map: Uint8Array, W: number, H: number, s: number, labs: Lab[], faint: number[], mirror: number | null = null): Uint8Array {
   const out = map.slice(), wide = 0.8 * s;
   const rows: Array<{ at: number[]; k: number[]; of: number[] }> = [], strips: Array<{ k: number; x: number; y: number; sum: number; n: number }> = [];
   let open: number[] = [];
@@ -122,6 +124,11 @@ export function edgesOnly(map: Uint8Array, W: number, H: number, s: number, labs
       return q;
     });
     rows.push({ at, k, of });
+  }
+  if (mirror !== null) for (const p of strips) for (const q of strips) {
+    if (p.k !== q.k || p.x / p.n >= q.x / q.n || Math.min(p.n, q.n) < 2 * s || Math.min(p.n, q.n) < 0.7 * Math.max(p.n, q.n) || Math.abs(p.y - q.y) > 2 * s || Math.abs(p.x / p.n + q.x / q.n - (2 * mirror + 1) * s) > 0.4 * s) continue;
+    const wide = Math.max(p.sum / p.n, q.sum / q.n);
+    p.sum = wide * p.n; q.sum = wide * q.n;
   }
   for (let y = 0; y < H; y++) {
     const { at, k, of } = rows[y];
@@ -235,9 +242,10 @@ const SQUEEZE = 6;
 
 /**
  * Where each side goes: whole numbers of stitches. `line` says whether a pixel
- * is part of a drawn line; `labs` are the colours; `mirror` is the stitch the motif's middle is on.
+ * is part of a drawn line; `labs` are the colours; `mirror` is the stitch the motif's middle is on;
+ * `posts` are the four sides of each thing that stands in the middle of another (withPosts).
  */
-export function place(sides: Side[], map: ArrayLike<number>, line: Uint8Array, W: number, s: number, labs: Lab[], mirror: number | null, bands: number[] = [], known: Box[] = []): Edge[] {
+export function place(sides: Side[], map: ArrayLike<number>, line: Uint8Array, W: number, s: number, labs: Lab[], mirror: number | null, bands: number[] = [], known: Box[] = [], posts: Side[][] = []): Edge[] {
   const light = labs.map((l) => l[0]), akin = (a: number, b: number) => a === b || apart(labs[a], labs[b]) < SHADES;
   // Sides in one line with each other (the panes of one column) move as one.
   // Those of windows drawn in whole stitches go only with each other: the door
@@ -290,6 +298,11 @@ export function place(sides: Side[], map: ArrayLike<number>, line: Uint8Array, W
       least: between ? 1 : w < STEP ? 0 : w < 1 && !akin(edges[i].left, edges[j].right) && Math.min(apart(labs[k], labs[edges[i].left]), apart(labs[k], labs[edges[j].right])) < SLIGHT ? 0.5 : 1, set: together });
     if (inkedAll) bands.push(w);
   }
+  // What sits in the middle of something wider or narrower (the cap of a
+  // chimney, a door on its steps) stands out as far on one side as on the other.
+  const edgeOf = (u: Side) => edges.findIndex((e, i) => !firm.has(edges[i]) && Math.abs(e.x - u.x / s) < 0.25 && e.spans.some(([a, b]) => Math.min(b, u.b) - Math.max(a, u.a) > 0.5 * (u.b - u.a)));
+  const over = posts.filter((q) => q.length === 4).map((q) => q.map(edgeOf)).filter((q) => q.every((i) => i >= 0) && q[0] !== q[1] && q[2] !== q[3]);
+  for (const q of over) for (const g of gaps) if (g.line && g.w >= BOLD && ((g.i === q[0] && g.j === q[1]) || (g.i === q[2] && g.j === q[3]))) { g.line = false; g.n = 0; } // a post, and no line
   // A line is charted about its middle, whatever its width.
   const want = edges.map((e) => e.x), set = new Uint8Array(E);
   for (const g of gaps) if (g.line) {
@@ -307,7 +320,10 @@ export function place(sides: Side[], map: ArrayLike<number>, line: Uint8Array, W
     else if (n < 10) { same.push([p, q, ALIKE]); n++; }
   }
   const level: Array<[number, number]> = [];
-  for (let i = 0; i < E; i++) for (let j = i + 1; j < E && want[j] - want[i] < 0.4; j++) if (Math.abs(want[i] - want[j]) < 0.2 && shared(edges[i], edges[j])[1] < 0) level.push([i, j]);
+  for (let i = 0; i < E; i++) for (let j = i + 1; j < E && want[j] - want[i] < 0.4; j++) { const [a, b] = shared(edges[i], edges[j]); if (Math.abs(want[i] - want[j]) < 0.2 && (b < 0 || b - a < 0.2 * s)) level.push([i, j]); }
+  // One a little inside another that goes on where it ends (a plinth under a wall) is never outside it.
+  const inside: Array<[number, number]> = [];
+  for (let i = 0; i < E; i++) for (let j = i + 1; j < E && want[j] - want[i] < 0.8; j++) if (want[j] - want[i] > 0.05 && edges[i].spans.some(([a, b]) => edges[j].spans.some(([c, d]) => Math.max(a, c) - Math.min(b, d) < s && Math.min(b, d) - Math.max(a, c) < 0.2 * s))) inside.push([i, j]);
   const twin = new Int32Array(E).fill(-1);
   if (mirror !== null) for (let i = 0; i < E; i++) {
     let b = -1, bd = 0.4;
@@ -315,6 +331,8 @@ export function place(sides: Side[], map: ArrayLike<number>, line: Uint8Array, W
     twin[i] = b;
   }
   for (let i = 0; i < E; i++) if (twin[i] >= 0 && twin[twin[i]] !== i) twin[i] = -1;
+  // What stands in the middle is the same on both sides, whatever is beside it.
+  if (mirror !== null) for (const q of posts) if (q.length === 2) { const [i, j] = q.map(edgeOf); const clear = (a: number) => !edges.some((e, b) => b !== a && Math.abs(e.x - edges[a].x) < 0.6 && Math.abs(e.x - edges[a].x) > 0.1 && shared(e, edges[a])[1] >= 0); if (i >= 0 && j >= 0 && i !== j && twin[i] < 0 && twin[j] < 0 && clear(i) && clear(j)) { twin[i] = j; twin[j] = i; } }
   // A window is mirrored as a whole in another window (or in itself), or not at all.
   for (let again = true; again; ) {
     again = false;
@@ -334,7 +352,12 @@ export function place(sides: Side[], map: ArrayLike<number>, line: Uint8Array, W
     else { const v = w < 2.6 ? 3 : 0.5, floor = Math.floor(least), short = least === 0.5 ? SQUEEZE : 0; terms.push({ on: [i, j], cost: () => { const n = to[j] - to[i]; return (n < floor ? HARD * (floor - n) : n < 1 ? short : 0) + v * (n - w - (least ? ROOM : 0)) ** 2; } }); }
   }
   for (const [p, q, v] of same) { const g = gaps[p], h = gaps[q]; terms.push({ on: [g.i, g.j, h.i, h.j], cost: () => v * Math.min(4, Math.abs(to[g.j] - to[g.i] - to[h.j] + to[h.i])) }); }
+  for (const q of over) {
+    const [a, b, c, d] = q, out = (edges[c].x - edges[a].x + edges[b].x - edges[d].x) / 2 >= 0.5; // whether it stands out by a stitch
+    terms.push({ on: q, cost: () => 2 * ALIKE * (Math.min(3, Math.abs(to[c] - to[a] - to[b] + to[d])) + (out && (to[c] <= to[a] || to[d] >= to[b]) ? 1 : 0)) });
+  }
   for (const [i, j] of level) terms.push({ on: [i, j], cost: () => LEVEL * Math.min(2, Math.abs(to[i] - to[j])) });
+  for (const [i, j] of inside) terms.push({ on: [i, j], cost: () => 6 * LEVEL * Math.max(0, to[i] - to[j]) });
   for (const w of own) for (let q = 1; q < w.length; q++) { const i = w[q - 1], j = w[q], n = Math.round(edges[j].x - edges[i].x); terms.push({ on: [i, j], cost: () => HARD * Math.abs(to[j] - to[i] - n) }); }
   const touching: number[][] = edges.map(() => []);
   terms.forEach((t, k) => { for (const i of new Set(t.on)) touching[i].push(k); });
@@ -365,6 +388,7 @@ export function place(sides: Side[], map: ArrayLike<number>, line: Uint8Array, W
   };
   const groups: number[][] = edges.map((_, i) => [i]);
   for (const g of gaps) if (g.line) groups.push([g.i, g.j]);
+  for (const q of over) groups.push([q[0], q[2]], [q[1], q[3]], [...q], [q[1], q[2]], [q[0], q[3]]);
   for (const g of gaps) if (!g.line) { const m = new Set([g.i, g.j]); for (const h of gaps) if (h.line) { if (m.has(h.i)) m.add(h.j); else if (m.has(h.j)) m.add(h.i); } groups.push([...m]); }
   for (const w of own) for (let n = 1; n <= w.length; n++) groups.push(w.slice(0, n), w.slice(-n));
   const span = Math.min(E, 14);
@@ -429,7 +453,7 @@ export const turned = <T extends Uint8Array>(m: T, W: number, H: number): Uint8A
  */
 export function fitStraights(map: Uint8Array, line: Uint8Array, W: number, H: number, sx: number, sy: number, labs: Lab[], mirrorX: number | null, mirrorY: number | null, faint: number[], known: Box[] = []): { map: Uint8Array; fit: (mask: Uint8Array) => Uint8Array; near: Uint8Array; sides: number } | null {
   const lT = turned(line, W, H);
-  const mX = edgesOnly(map, W, H, sx, labs, faint), mT = edgesOnly(turned(map, W, H), H, W, sy, labs, faint);
+  const mX = edgesOnly(map, W, H, sx, labs, faint, mirrorX), mT = edgesOnly(turned(map, W, H), H, W, sy, labs, faint);
   // Only what is built of straight lines: an upright side that ends in a corner
   // with a level one. The flat of an animal's back is left to be a curve.
   const clean = turned(edgesOnly(turned(mX, W, H), H, W, sy, labs, faint), H, W), rects = boxes(map, W, H, sx, sy, labs, known);
@@ -445,12 +469,15 @@ export function fitStraights(map: Uint8Array, line: Uint8Array, W: number, H: nu
     inner.x0 = (inner.x0 + o.x0) / 2; inner.x1 = (inner.x1 + o.x1) / 2; inner.y0 = (inner.y0 + o.y0) / 2; inner.y1 = (inner.y1 + o.y1) / 2;
     rects.splice(a, 1);
   }
-  const ups = withBoxes(uprights(mX, W, H, sx), boxSides(rects, clean, W, H), sx);
+  const posts: Side[][] = [];
+  const ups = withPosts(withBoxes(uprights(mX, W, H, sx), boxSides(rects, clean, W, H), sx), mX, W, H, sx, sy, labs, mirrorX, posts);
   const levels = withBoxes(uprights(mT, H, W, sy), boxSides(rects.map((b) => ({ x0: b.y0, y0: b.x0, x1: b.y1, y1: b.x1, k: b.k })), turned(clean, W, H), H, W), sy);
   const nearX = 0.6 * sx, nearY = 0.6 * sy;
   const corner = (x: number, y: number) => levels.some((v) => Math.abs(v.x - y) < nearY && x > v.a - nearX && x < v.b + nearX);
   const cornerT = (y: number, x: number) => ups.some((u) => Math.abs(u.x - x) < nearX && y > u.a - nearY && y < u.b + nearY);
   const built = (u: Side, meets: (x: number, y: number) => boolean, s: number) => { const n = +meets(u.x, u.a) + +meets(u.x, u.b + 1); return n === 2 || (n === 1 && u.b - u.a > 4 * s); };
+  // A very long level one is that whatever it ends at (the foot of a wall behind its steps), but for a hairline.
+  const foot = (u: Side) => u.b - u.a > 6 * sx && !levels.some((v) => v !== u && Math.abs(v.x - u.x) < 0.8 * sy && Math.min(u.b, v.b) - Math.max(u.a, v.a) > 0.5 * (u.b - u.a));
   // A line has two sides: where one is fitted, so is the other (the top of the
   // eaves runs out into the slope of the roof, and ends in no corner).
   const whole = (all: Side[], kept: Side[], lines: Uint8Array, width: number, s: number) => {
@@ -479,17 +506,27 @@ export function fitStraights(map: Uint8Array, line: Uint8Array, W: number, H: nu
     return all.filter((u) => out.has(u));
   };
   const bands: number[] = [];
-  const across = place(whole(ups, along(ups, ups.filter((u) => barsX.has(u) || built(u, corner, sy)), sx), line, W, sx), mX, line, W, sx, labs, mirrorX, bands, known);
-  const down = place(whole(levels, along(levels, levels.filter((v) => barsY.has(v) || built(v, cornerT, sx)), sy), lT, H, sy), mT, lT, H, sy, labs, mirrorY, bands, known.map((b) => ({ ...b, x0: b.y0, y0: b.x0, x1: b.y1, y1: b.x1 })));
-  if (across.length + down.length < FEW_SIDES) return null;
+  // One with a twin across the middle of the picture that is fitted is too.
+  const paired = (all: Side[], kept: Side[]) => mirrorX === null ? kept : all.filter((u) => kept.includes(u) || kept.some((v) => Math.abs(u.x + v.x - (2 * mirrorX + 1) * sx) < 0.35 * sx && Math.min(u.b, v.b) - Math.max(u.a, v.a) > 0.7 * Math.max(u.b - u.a, v.b - v.a) && apart(labs[u.left], labs[v.right]) < SHADES && apart(labs[u.right], labs[v.left]) < SHADES));
+  const sure = whole(ups, along(ups, ups.filter((u) => barsX.has(u) || built(u, corner, sy)), sx), line, W, sx), flat = whole(levels, along(levels, levels.filter((v) => barsY.has(v) || built(v, cornerT, sx)), sy), lT, H, sy);
+  const across = place(whole(ups, along(ups, paired(ups, ups.filter((u) => sure.includes(u) || posts.some((q) => q.includes(u)))), sx), line, W, sx), mX, line, W, sx, labs, mirrorX, bands, known, posts);
+  const down = place(whole(levels, along(levels, levels.filter((v) => flat.includes(v) || foot(v)), sy), lT, H, sy), mT, lT, H, sy, labs, mirrorY, bands, known.map((b) => ({ ...b, x0: b.y0, y0: b.x0, x1: b.y1, y1: b.x1 })));
+  // Whether it is built of straight lines goes by those that are sure to be.
+  const real = [...across.filter((e) => sure.some((u) => Math.abs(u.x / sx - e.x) < 0.25)), ...down.filter((e) => flat.some((u) => Math.abs(u.x / sy - e.x) < 0.25))];
+  if (real.length < FEW_SIDES) return null;
   let edging = 0, straight = 0;
   for (let i = 0; i < W * H; i++) { if ((i + 1) % W && mX[i] !== mX[i + 1]) edging++; if (i + W < W * H && mX[i] !== mX[i + W]) edging++; }
-  for (const e of [...across, ...down]) for (const [a, b] of e.spans) straight += b - a + 1;
+  for (const e of real) for (const [a, b] of e.spans) straight += b - a + 1;
   if (straight < BUILT * edging) return null;
   // Lines two stitches wide and more have room to be rounded by themselves; the
   // lines of small windows have not.
   bands.sort((a, b) => a - b);
   if (!known.length && bands.length && bands[bands.length >> 1] >= BOLD) return null;
+  // The bottom of a cap goes on past what stands under it, to its own corners.
+  for (const q of posts) if (q.length === 4 && !known.some((b) => Math.abs(b.x0 - q[0].x) < 3 && Math.abs(b.y0 - q[0].a) < 3)) for (const e of down) for (const v of e.spans) {
+    const x0 = Math.round(q[0].x), x1 = Math.round(q[1].x) - 1;
+    if ([q[0].a, q[0].b + 1].some((y) => Math.abs(e.x * sy - y) < 0.4 * sy) && Math.min(v[1], x1) - Math.max(v[0], x0) > 0.5 * (x1 - x0)) { v[0] = Math.min(v[0], x0); v[1] = Math.max(v[1], x1); }
+  }
   // Level sides end at upright ones, which have moved by the time these do.
   const moved = (v: number) => { let b = v, bd = 0.6 * sx; for (const e of across) { const d = Math.abs(e.x * sx - v); if (d < bd) { bd = d; b = e.to * sx; } } return b; };
   const then = down.map((e) => ({ ...e, spans: e.spans.map(([a, b]): [number, number] => [Math.round(moved(a)), Math.round(moved(b + 1)) - 1]) }));
@@ -515,6 +552,121 @@ function boxSides(rects: Box[], map: Uint8Array, W: number, H: number): Side[] {
 /** The sides of the rectangles, and of the rest whatever is not one of those already. */
 function withBoxes(sides: Side[], of: Side[], s: number): Side[] {
   return [...of, ...sides.filter((u) => !of.some((v) => Math.abs(u.x - v.x) < 0.25 * s && Math.min(u.b, v.b) - Math.max(u.a, v.a) > 0.6 * (u.b - u.a)))];
+}
+
+type Part = { x0: number; x1: number; a: number; b: number; n: number; s0: number; s1: number; strip: [number, number]; k: number };
+
+/** The upright parts of a map: a run of one colour, with or without a strip of shade along it (`strip` is how wide that is on each side), that is as wide for a stitch or so. */
+function partsOf(map: Uint8Array, W: number, H: number, sx: number, sy: number, labs: Lab[]): Part[] {
+  const akin = (a: number, b: number) => a === b || apart(labs[a], labs[b]) < SHADES, done: Part[] = [];
+  let open: Part[] = [];
+  for (let y = 0; y <= H; y++) {
+    const at: number[] = [];
+    if (y < H) { let k = -1; for (let x = 0; x < W; x++) { const v = map[y * W + x]; if (k < 0 || !akin(v, k)) { at.push(x); k = v; } } at.push(W); }
+    for (let i = 1; i + 2 < at.length; i++) for (const l of [0, 1]) for (const r of [0, 1]) {
+      if (i - l < 1 || i + 1 + r > at.length - 2 || (l && at[i] - at[i - 1] > 1.3 * sx) || (r && at[i + 2] - at[i + 1] > 1.3 * sx)) continue;
+      const x0 = at[i - l], x1 = at[i + 1 + r];
+      if (x1 - x0 < 1.5 * sx || x1 - x0 > 12 * sx) continue;
+      const p = open.find((q) => q.b >= y - 2 && Math.abs(q.s0 / q.n - x0) < 0.12 * sx + 1 && Math.abs(q.s1 / q.n - x1) < 0.12 * sx + 1);
+      if (!p) open.push({ x0, x1, a: y, b: y, n: 1, s0: x0, s1: x1, strip: [l ? at[i] - x0 : 0, r ? x1 - at[i + 1] : 0], k: map[y * W + ((at[i] + at[i + 1]) >> 1)] });
+      else if (p.b < y) { p.b = y; p.n++; p.s0 += x0; p.s1 += x1; }
+    }
+    open = open.filter((q) => { if (q.b >= y - 2) return true; if (q.n >= 0.7 * sy) done.push(q); return false; });
+  }
+  for (const q of done) { q.x0 = q.s0 / q.n; q.x1 = q.s1 / q.n; q.k = map[((q.a + q.b) >> 1) * W + Math.round((q.x0 + q.x1) / 2)]; }
+  return done;
+}
+
+/** Pairs of parts of which one stands in the middle over or under the other and is a little narrower, both against the same thing (a door in its frame is another matter): the wider first, each in one pair. */
+function stacks(done: Part[], map: Uint8Array, W: number, sx: number, sy: number, labs: Lab[]): Array<[Part, Part]> {
+  const akin = (a: number, b: number) => a === b || apart(labs[a], labs[b]) < SHADES;
+  const behind = (q: Part) => { const y = ((q.a + q.b) >> 1) * W, d = Math.max(3, Math.round(0.35 * sx)); return [map[y + Math.max(0, Math.round(q.x0) - d)], map[y + Math.min(W - 1, Math.round(q.x1) + d - 1)]]; };
+  const alone = (g: Part, h: Part) => { const p = behind(g), q = behind(h); return akin(p[0], q[0]) && akin(p[1], q[1]) && akin(p[0], p[1]); };
+  // One of them runs straight for a while. A slice of a tree and the next slice of it do not.
+  const straight = (g: Part, h: Part) => Math.max(g.b - g.a, h.b - h.a) > Math.max(1.5 * sy, 0.35 * (h.x1 - h.x0));
+  const found: Array<{ off: number; g: Part; h: Part }> = [];
+  for (const g of done) for (const h of done) {
+    const p = h.x0 - g.x0, q = g.x1 - h.x1, off = Math.abs(p - q);
+    if (g === h || Math.min(p, q) < 0.1 * sx || Math.max(p, q) > Math.max(1.2 * sx, 0.15 * (h.x1 - h.x0)) || off >= 0.35 * sx || Math.max(g.a, h.a) - Math.min(g.b, h.b) > Math.max(1.2 * sy, 0.25 * (h.x1 - h.x0)) || Math.min(g.b, h.b) - Math.max(g.a, h.a) > 0.3 * sy || !straight(g, h) || !alone(g, h)) continue;
+    found.push({ off, g, h });
+  }
+  // Of the ways to read one pair, the one with the shade down its side: that is part of it.
+  const wide = ({ g, h }: { g: Part; h: Part }) => +!!g.strip[0] + +!!g.strip[1] + +!!h.strip[0] + +!!h.strip[1];
+  const out: Array<[Part, Part]> = [], had = (q: Part) => out.some((o) => o.some((r) => Math.min(q.x1, r.x1) - Math.max(q.x0, r.x0) > 0.7 * (r.x1 - r.x0) && Math.min(q.b, r.b) - Math.max(q.a, r.a) > 0.5 * (Math.min(q.b - q.a, r.b - r.a))));
+  for (const { g, h } of found.sort((a, b) => wide(b) - wide(a) || a.off - b.off)) if (!had(h) && !had(g)) out.push([g, h]);
+  return out;
+}
+
+/** A cap that stands out by less than this on each side, in stitches, does not. */
+const FLUSH = 0.35;
+
+/**
+ * Draws each chimney square: the bevel of its cap, and the shade down one side
+ * of it, are part of it where they are less than a stitch. `rgb` and `map` are
+ * changed where they stand.
+ */
+export function squareStacks(rgb: Uint8Array, map: Uint8Array, W: number, H: number, sx: number, sy: number, labs: Lab[], rgbs: Array<[number, number, number]>, faint: number[]) {
+  const seen = edgesOnly(map, W, H, sx, labs, faint), akin = (a: number, b: number) => a === b || apart(labs[a], labs[b]) < SHADES;
+  const put = (j: number, k: number) => { map[j] = k; for (let c = 0; c < 3; c++) rgb[j * 3 + c] = rgbs[k][c]; };
+  for (const [g, h] of stacks(partsOf(seen, W, H, sx, sy, labs), seen, W, sx, sy, labs)) {
+    if (!akin(g.k, h.k)) continue;
+    // A cap that stands out by less than a stitch can show is as wide as the rest.
+    const stood = Math.max(h.x0 - g.x0, g.x1 - h.x1), flush = h.x0 - g.x0 + g.x1 - h.x1 < 2 * FLUSH * sx;
+    if (flush) { g.x0 = h.x0; g.x1 = h.x1; }
+    const from = (q: Part, way: number) => way > 0 ? Math.round(q.x0) : Math.round(q.x1) - 1;
+    // How wide the shade down a side is.
+    const shade = (q: Part, way: number, y: number) => { let n = from(q, way); const end = Math.round((q.x0 + q.x1) / 2); while (n !== end && !akin(map[y * W + n], map[y * W + end])) n += way; return way * (n - from(q, way)); };
+    for (const way of [1, -1]) {
+      let cap = [g.a, g.b];
+      const keep = [g, h].every((q) => shade(q, way, (q.a + q.b) >> 1) >= 0.75 * sx);
+      for (const q of [g, h]) {
+        const mid = Math.round((q.x0 + q.x1) / 2), own = (y: number) => y >= 0 && y < H && akin(map[y * W + mid], q.k), at = from(q, way), far = at - way * Math.round(0.6 * sx + (flush && q === g ? stood : 0));
+        const side = map[((q.a + q.b) >> 1) * W + at + way * Math.round(0.3 * sx)], most = shade(q, way, (q.a + q.b) >> 1) + 0.3 * sx;
+        let a = q.a, b = q.b;
+        const other = q === g ? h : g, free = (y: number) => y < other.a || y > other.b; // the rows of the one are not the other's
+        while (q.a - a < 0.8 * sy && free(a - 1) && own(a - 1)) a--;
+        while (b - q.b < 0.8 * sy && free(b + 1) && own(b + 1)) b++;
+        // What is between the two is as wide as the narrower.
+        if (q === g) cap = [a, b]; else if (h.a > g.a) a = Math.min(a, cap[1] + 1); else b = Math.max(b, cap[0] - 1);
+        for (let y = a; y <= b; y++) {
+          const back = far >= 0 && far < W ? map[y * W + far] : q.k;
+          // The outer half of a soft edge is what is behind, as the inner half is the chimney.
+          if (!akin(back, q.k)) for (let x = at - way; x !== far && !akin(map[y * W + x], back); x -= way) put(y * W + x, back);
+          // Where more is in front of it, that is the roof.
+          const deep = shade(q, way, y);
+          for (let x = at, n = deep > most ? 0 : deep; n > 0; n--, x += way) if (!keep) put(y * W + x, map[y * W + mid]); else if (akin(map[y * W + x], back)) put(y * W + x, side);
+        }
+      }
+    }
+  }
+}
+
+/**
+ * The sides, with those of whatever stands in the middle over or under
+ * something a little wider or narrower (a chimney and its cap). Such sides are
+ * short, or run almost smoothly on into the next, and would be missed; or one
+ * of them would, and the cap stand out on one side only. The four sides of each
+ * pair go into `posts`, and the two of what is in the middle of the picture (a
+ * doorstep), if that is on stitch `mirror`. It only says where sides that are
+ * in the picture go: what stands on one side of a house is never looked for on
+ * the other.
+ */
+function withPosts(sides: Side[], map: Uint8Array, W: number, H: number, sx: number, sy: number, labs: Lab[], mirror: number | null, posts: Side[][]): Side[] {
+  const out = [...sides], done = partsOf(map, W, H, sx, sy, labs);
+  const side = (x: number, q: Part) => {
+    const at = Math.round(x), y = (q.a + q.b) >> 1;
+    let own = out.find((u) => Math.abs(u.x - x) < 0.25 * sx && Math.min(u.b, q.b) - Math.max(u.a, q.a) > 0.5 * (q.b - q.a));
+    if (!own) { own = { x, a: q.a, b: q.b, left: map[y * W + Math.max(0, at - 3)], right: map[y * W + Math.min(W - 1, at + 2)] }; out.push(own); }
+    return own;
+  };
+  for (const [g, h] of stacks(done, map, W, sx, sy, labs)) {
+    const q = [side(g.x0, g), side(g.x1, g), side(h.x0, h), side(h.x1, h)];
+    // What is between them, the shadow of the one on the other, goes with the narrower.
+    for (const u of [q[2], q[3]]) if (h.a > g.a) u.a = Math.min(u.a, g.b + 1); else u.b = Math.max(u.b, g.a - 1);
+    posts.push(q);
+  }
+  if (mirror !== null) for (const q of done) if (Math.abs((q.x0 + q.x1) / 2 / sx - mirror - 0.5) < 0.15 && !q.strip[0] && !q.strip[1]) posts.push([side(q.x0, q), side(q.x1, q)]);
+  return out;
 }
 
 /** Slivers a pixel or two wide left where one column was moved and its neighbour was not. */

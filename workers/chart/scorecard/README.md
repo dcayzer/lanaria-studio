@@ -23,7 +23,8 @@ It runs by itself on GitHub for any branch that touches the engine
 `node run.mjs --only=shaded` runs the shaded set alone; `--main` runs the old
 route for comparison.
 
-In `shaded/`, `app-*` were made in the app (`app-house-garden` is one of the houses
+In `shaded/`, `app-*` were made in the app (`app-house-blue` was put together again from a
+screenshot; `app-house-garden` is one of the houses
 set small among test icons, where its glazing bars are three pixels wide); the Greenaway, Crane, Caldecott and
 Potter pictures are out of copyright (scans from Project Gutenberg), two of them
 bent, shaded and blurred to stand in for a page photographed by hand, scored
