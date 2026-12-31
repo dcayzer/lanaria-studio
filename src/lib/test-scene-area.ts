@@ -1,5 +1,5 @@
 // bun run src/lib/test-scene-area.ts
-import { areaAspect, coverSource, cuffBand, cuffCentre, generationSize, sceneArea, sceneMaskSvg, sceneOutlinePx, STOCKING_CUFF } from "./scene-area";
+import { areaAspect, coverSource, cuffBand, cuffCentre, generationSize, placedSource, placeFor, SCENE_MAX_ZOOM, sceneArea, sceneMaskSvg, sceneOutlinePx, STOCKING_CUFF } from "./scene-area";
 import { shapeMask } from "./canvas-shape-mask";
 import { outlineMarginFraction } from "./canvasShapeOutline";
 
@@ -113,6 +113,28 @@ for (const [w, h, mesh] of [[6.9, 14, 14], [8, 18, 13], [5.3, 11, 18]] as const)
   ok(Math.min(...ys) < 0 && Math.max(...ys) <= Number(vb[2]) + 0.5, "the outline runs up past the cuff and down to the toe");
   ok(sceneMaskSvg("rectangle", 8, 8, 14, full) === null, "a rectangle shows its whole area");
   ok(sceneMaskSvg("circle", 8, 8, 14, sceneArea("circle", 8, 8, 14, full)) !== null, "a round canvas is cut to its circle");
+}
+
+// The stitcher's placement: the part and size of the scene in its shape.
+{
+  const cover = coverSource(800, 1600, 0.5);
+  const none = placedSource(800, 1600, 0.5, null);
+  ok(JSON.stringify(none) === JSON.stringify(cover), "with no placement the scene fills the shape as made");
+  const same = placedSource(800, 1600, 0.5, { zoom: 1, cx: 0.5, cy: 0.5 });
+  ok(near(same.sw, 800) && near(same.sh, 1600) && near(same.sx, 0) && near(same.sy, 0), "size 100% in the middle shows the whole picture");
+  const z2 = placedSource(800, 1600, 0.5, { zoom: 2, cx: 0.25, cy: 0.75 });
+  ok(near(z2.sw, 400) && near(z2.sh, 800) && near(z2.sx, 0) && near(z2.sy, 800), "200% shows a quarter, centred where asked");
+  ok(near(z2.sw / z2.sh, 0.5), "the part shown keeps the shape's proportions");
+  const edge = placedSource(800, 1600, 0.5, { zoom: 2, cx: 1, cy: 0 });
+  ok(near(edge.sx, 400) && near(edge.sy, 0), "the part shown never runs off the picture, so the shape stays covered");
+  const tiny = placedSource(800, 1600, 0.5, { zoom: 0.4, cx: 0.5, cy: 0.5 });
+  ok(near(tiny.sw, 800), "it cannot be made smaller than the shape");
+  const big = placedSource(800, 1600, 0.5, { zoom: 9, cx: 0.5, cy: 0.5 });
+  ok(near(big.sw, 800 / SCENE_MAX_ZOOM), `nor larger than ${SCENE_MAX_ZOOM * 100}%`);
+  const p = placeFor(800, 1600, 0.5, 2, 0.95, 0.5);
+  ok(near(p.cx, 0.75) && near(p.cy, 0.5) && p.zoom === 2, "a drag past the edge stops at the edge");
+  const wide = placedSource(1000, 1000, 0.5, { zoom: 1, cx: 0.1, cy: 0.5 });
+  ok(near(wide.sx, 0) && near(wide.sw, 500), "a picture wider than its shape can be slid sideways at 100%");
 }
 
 // Aspect in inches.

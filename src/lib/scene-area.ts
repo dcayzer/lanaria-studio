@@ -179,3 +179,39 @@ export function sceneMaskSvg(
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${pxW} ${pxH}" preserveAspectRatio="none"><path d="${d}" fill="#000"${stroke}/></svg>`;
   return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
 }
+
+/**
+ * Where the stitcher has placed the scene in its shape (Delaney, 31 Dec 2026:
+ * let the user choose the part and size of the scene). `zoom` 1 fills the
+ * shape's area exactly, as the picture was made for it; up to SCENE_MAX_ZOOM
+ * enlarges it. `cx`, `cy` are the middle of the part shown, as fractions of
+ * the picture. Smaller than 1 would leave bare canvas inside the shape.
+ */
+export type ScenePlace = { zoom: number; cx: number; cy: number };
+export const SCENE_MAX_ZOOM = 3;
+
+/** The part of the picture shown in an area of the given shape (width over
+ *  height), for a placement; the whole cover-fit when there is none. Always
+ *  inside the picture, so the area is always covered. */
+export function placedSource(
+  imgW: number, imgH: number, aspect: number, place: ScenePlace | null | undefined,
+): { sx: number; sy: number; sw: number; sh: number } {
+  const cover = coverSource(imgW, imgH, aspect);
+  if (!place) return cover;
+  const zoom = Math.min(SCENE_MAX_ZOOM, Math.max(1, place.zoom || 1));
+  const sw = cover.sw / zoom, sh = cover.sh / zoom;
+  const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+  const sx = clamp(place.cx * imgW - sw / 2, 0, imgW - sw);
+  const sy = clamp(place.cy * imgH - sh / 2, 0, imgH - sh);
+  return { sx, sy, sw, sh };
+}
+
+/** The placement for a given part of the picture, kept within it: what a drag
+ *  or a change of size becomes. */
+export function placeFor(
+  imgW: number, imgH: number, aspect: number, zoom: number, cx: number, cy: number,
+): ScenePlace {
+  const z = Math.min(SCENE_MAX_ZOOM, Math.max(1, zoom));
+  const s = placedSource(imgW, imgH, aspect, { zoom: z, cx, cy });
+  return { zoom: z, cx: (s.sx + s.sw / 2) / imgW, cy: (s.sy + s.sh / 2) / imgH };
+}

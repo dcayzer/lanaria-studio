@@ -4,7 +4,7 @@ import { findHandBorder } from "@/data/hand-charted-borders";
 import { borderFitAdvice, type CanvasOption } from "@/lib/border-fit";
 import { useProgressSync, type ProgressRemote } from "@/lib/progress-sync";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { ImageCropFrame, type ImageCropFrameHandle, type NormRect } from "@/components/ImageCropFrame";
 import { ellipseScale, fillRect, scanSubject, type SubjectScan } from "@/lib/subject-fit";
 import { checkCanvasFit, MIN_LETTERING_STITCHES, type CanvasAdvice, type FitWarning } from "@/lib/detail-fit";
@@ -31,7 +31,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Loader2, RotateCcw, Crop } from "lucide-react";
+import { Loader2, RotateCcw, Crop, Move } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { StitchChart, buildBlankChart, type ChartData, type ChartPaletteEntry, type PlacedMotifView } from "@/components/StitchChart";
 import {
@@ -136,7 +136,8 @@ import { gridToSnapshot, snapshotToGrid } from "@/lib/progress-bridge";
 import { listStash, type StashRow } from "@/lib/thread-stash-store";
 import { freshLinks, referenceForSave, storeImage, withFreshThumbnails } from "@/lib/stored-images";
 import { ART_STYLES, SCENE_LOOK, SHADED_ART_STYLES, isArtStyle, type ArtStyleId } from "@/lib/art-styles";
-import { areaAspect, coverSource, cuffCentre, generationSize, sceneArea, sceneComposition, sceneMaskSvg, sceneOutlinePx } from "@/lib/scene-area";
+import { areaAspect, cuffCentre, generationSize, placedSource, sceneArea, sceneComposition, sceneOutlinePx, type ScenePlace } from "@/lib/scene-area";
+import { SceneInArea, ScenePositioner } from "@/components/ScenePositioner";
 import { sceneGuide } from "@/lib/scene-guide";
 
 import {
@@ -697,7 +698,9 @@ function Index() {
   // null means "fit on first render" (the crop frame seeds it).
   const [imageRect, setImageRect] = useState<NormRect | null>(null);
   // The crop frame's own placement while a scene is being cropped.
-  const [sceneCropRect, setSceneCropRect] = useState<NormRect | null>(null);
+  // Where the stitcher has placed a scene in its shape (scene-area.ts);
+  // null fills the shape as the picture was made.
+  const [scenePlace, setScenePlace] = useState<ScenePlace | null>(null);
 
   // Reset dialog
   const [showResetDialog, setShowResetDialog] = useState(false);
@@ -853,6 +856,8 @@ function Index() {
     /** A scene: the picture covers this area (scene-area.ts), trimmed to fit,
      *  and nothing else decides where it goes. */
     sceneArea?: NormRect | null;
+    /** Where the stitcher placed the scene in that area; null fills it as made. */
+    scenePlace?: ScenePlace | null;
     text: string;
     textFontCss: string;
     textColor: string | null;
@@ -958,7 +963,7 @@ function Index() {
         const tune = parseTuning(opts.imageFilter);
         const src = tune ? tunedCopy(img, tune) : img;
         const sw0 = img.naturalWidth, sh0 = img.naturalHeight;
-        const { sx, sy, sw, sh } = coverSource(sw0, sh0, (a.w * W) / Math.max(1, a.h * H));
+        const { sx, sy, sw, sh } = placedSource(sw0, sh0, (a.w * W) / Math.max(1, a.h * H), opts.scenePlace);
         const outline = sceneOutlinePx(opts.canvasShape ?? canvasShape, canvasDims.width, canvasDims.height, meshCount, { x: 0, y: 0, w: 1, h: 1 }, W, H);
         if (outline) {
           const layer = document.createElement("canvas");
@@ -1186,6 +1191,7 @@ function Index() {
       setIsPortrait(false);
       setOrderAcknowledged(false);
       setImageRect(null); // re-fit for new image
+      setScenePlace(null);
       setCropOpen(false); // fresh image -- start collapsed behind the Crop button again
       if (designEpochRef.current !== uploadEpoch) return;
       setUncroppedImageUrl(signedUrl);
@@ -1302,6 +1308,7 @@ function Index() {
     setImageArtStyle(null);
     setGeneratedImageUrl(null);
     setImageRect(null);
+    setScenePlace(null);
     setIsGenerating(false);
     setGenerateError(null);
     setUploadError(null);
@@ -1490,6 +1497,7 @@ function Index() {
       if (d.brickSlotPrompts !== undefined) setBrickSlotPrompts(d.brickSlotPrompts as Record<string, string>);
       if (d.generatedImageUrl !== undefined) setGeneratedImageUrl(d.generatedImageUrl);
       if (d.imageRect !== undefined) setImageRect(d.imageRect);
+      setScenePlace(d.scenePlace ?? null);
       if (d.isPortrait !== undefined) setIsPortrait(d.isPortrait);
       if (d.orderAcknowledged !== undefined) setOrderAcknowledged(d.orderAcknowledged);
       if (d.maxColours !== undefined) { setMaxColours(d.maxColours); setMaxColoursTouched(d.maxColoursTouched ?? true); setMaxColoursAuto(d.maxColoursAuto ?? true); }
@@ -1526,7 +1534,7 @@ function Index() {
           borderStyle, borderColors,
           canvasShape, meshCount, finishedWidth, finishedHeight,
           imageMode, userText, styleId, artStyle, imageArtStyle, patternLayout, brickPatternMode, brickSlots, brickSlotPrompts,
-          generatedImageUrl, imageRect,
+          generatedImageUrl, imageRect, scenePlace,
           isPortrait, orderAcknowledged,
           maxColours, maxColoursTouched, maxColoursAuto, shading,
           brightness, saturation, contrast,
@@ -1554,7 +1562,7 @@ function Index() {
     borderStyle, borderColors,
     canvasShape, meshCount, finishedWidth, finishedHeight,
     imageMode, userText, styleId, artStyle, imageArtStyle, patternLayout, brickPatternMode, brickSlots, brickSlotPrompts,
-    generatedImageUrl, imageRect,
+    generatedImageUrl, imageRect, scenePlace,
     isPortrait, orderAcknowledged,
     maxColours, maxColoursTouched, maxColoursAuto, shading,
     brightness, saturation, contrast,
@@ -1695,6 +1703,7 @@ function Index() {
       setIsPortrait(false);
       setOrderAcknowledged(false);
       setImageRect(null); // re-fit for new image
+      setScenePlace(null);
       setCropOpen(false); // fresh image -- start collapsed behind the Crop button again
       setUncroppedImageUrl(data.imageUrl);
       if (designEpochRef.current !== epoch) return;
@@ -1772,12 +1781,6 @@ function Index() {
   const sceneRect = isScenePicture
     ? sceneArea(canvasShape, canvasDims.width, canvasDims.height, meshCount, freeArea(borderStyle, borderColors[borderStyle] ?? [], canvasShape))
     : null;
-  const sceneAspect = sceneRect ? areaAspect(sceneRect, canvasDims.width, canvasDims.height) : canvasAspect;
-  // The previews cut the scene to the outline too, as the chart does.
-  const sceneMask = sceneRect ? sceneMaskSvg(canvasShape, canvasDims.width, canvasDims.height, meshCount, sceneRect) : null;
-  const sceneMaskStyle: CSSProperties = sceneMask
-    ? { maskImage: sceneMask, WebkitMaskImage: sceneMask, maskSize: "100% 100%", WebkitMaskSize: "100% 100%", maskRepeat: "no-repeat", WebkitMaskRepeat: "no-repeat" }
-    : {};
   async function pictureFill(): Promise<{ rect: NormRect; backdrop: string | null } | null> {
     if (!isAppPicture || !generatedImageUrl) return null;
     try {
@@ -1815,6 +1818,7 @@ function Index() {
       imageFilter: tuningFilter,
       shapeSafeRect: sceneRect ? null : shapeFitSafeRect(canvasShape),
       sceneArea: sceneRect,
+      scenePlace: sceneRect ? scenePlace : null,
 
       text: textValue,
       textFontCss: textFont.css,
@@ -1896,6 +1900,7 @@ function Index() {
     generatedImageUrl,
     imageMode,
     imageRect,
+    scenePlace,
     textValue,
     textFontId,
     textColor,
@@ -2053,7 +2058,7 @@ function Index() {
       borderStyle, borderColors,
       canvasShape, meshCount, finishedWidth, finishedHeight,
       imageMode, userText, styleId, artStyle, imageArtStyle, patternLayout, brickPatternMode, brickSlots, brickSlotPrompts,
-      generatedImageUrl, imageRect,
+      generatedImageUrl, imageRect, scenePlace,
       isPortrait, orderAcknowledged,
       maxColours, maxColoursTouched, maxColoursAuto, shading,
       brightness, saturation, contrast,
@@ -2108,6 +2113,7 @@ function Index() {
     if (d.brickSlotPrompts !== undefined) setBrickSlotPrompts(d.brickSlotPrompts as Record<string, string>);
     if (d.generatedImageUrl !== undefined) setGeneratedImageUrl(d.generatedImageUrl as string | null);
     if (d.imageRect !== undefined) setImageRect(d.imageRect as NormRect | null);
+    setScenePlace((d.scenePlace as ScenePlace | null | undefined) ?? null);
     if (d.isPortrait !== undefined) setIsPortrait(d.isPortrait as boolean);
     if (d.orderAcknowledged !== undefined) setOrderAcknowledged(d.orderAcknowledged as boolean);
     if (d.maxColours !== undefined) { setMaxColours(d.maxColours as number); setMaxColoursTouched((d.maxColoursTouched as boolean) ?? true); setMaxColoursAuto((d.maxColoursAuto as boolean) ?? true); }
@@ -3958,6 +3964,8 @@ function Index() {
     (generatedImageUrl ?? "").split("?")[0], imageRect, isPortrait, imageArtStyle, patternLayout, brickPatternMode,
     Object.fromEntries(Object.entries(brickSlots).map(([k, v]) => [k, (v?.url ?? "").split("?")[0]])),
     maxColours, shading, brightness, saturation, contrast,
+    // Only once a scene has been placed, so charts saved before stay current.
+    ...(scenePlace && sceneRect ? [scenePlace] : []),
   ]);
   const fromSavedDesign = !!chartData && savedChartKey !== null;
   const savedDesignUnchanged = fromSavedDesign && savedChartKey === chartInputsKey;
@@ -5412,25 +5420,13 @@ function Index() {
                                     ignored the crop entirely and showed a centred cover-fit of
                                     the whole image, which is why the two disagreed. */}
                                 {sceneRect ? (
-                                  // A scene covers its whole area, as on the chart.
-                                  <div
-                                    className="absolute overflow-hidden"
-                                    style={{
-                                      left: `${sceneRect.x * 100}%`,
-                                      top: `${sceneRect.y * 100}%`,
-                                      width: `${sceneRect.w * 100}%`,
-                                      height: `${sceneRect.h * 100}%`,
-                                      ...sceneMaskStyle,
-                                    }}
-                                  >
-                                    <img
-                                      src={generatedImageUrl}
-                                      alt="Current crop"
-                                      draggable={false}
-                                      className="h-full w-full max-w-none object-cover"
-                                      style={{ filter: tuningFilter || "none" }}
-                                    />
-                                  </div>
+                                  // A scene fills its area, cut to the outline and placed as the
+                                  // stitcher chose, as on the chart.
+                                  <SceneInArea
+                                    imageUrl={generatedImageUrl} alt="Current crop" filter={tuningFilter || "none"}
+                                    shape={canvasShape} widthIn={canvasDims.width} heightIn={canvasDims.height} mesh={meshCount}
+                                    area={sceneRect} place={scenePlace}
+                                  />
                                 ) : shownRect ? (
                                   <img
                                     src={generatedImageUrl}
@@ -5456,22 +5452,38 @@ function Index() {
                               </div>
                               <div className="flex justify-center">
                                 <Button type="button" variant="outline" onClick={() => setCropOpen(true)}>
-                                  <Crop className="mr-2 h-4 w-4" />
-                                  Crop image
+                                  {sceneRect ? <Move className="mr-2 h-4 w-4" /> : <Crop className="mr-2 h-4 w-4" />}
+                                  {sceneRect ? "Position scene" : "Crop image"}
                                 </Button>
                               </div>
                             </div>
                           )}
 
-                          {generatedImageUrl && cropOpen && imageMode !== "none" && (
+                          {/* A scene is moved and enlarged in its shape, as it will be
+                              stitched; nothing is cut from the picture, so it can be
+                              moved again at any time. */}
+                          {generatedImageUrl && cropOpen && imageMode !== "none" && sceneRect && (
+                            <div className="space-y-2">
+                              <ScenePositioner
+                                imageUrl={generatedImageUrl} alt="Scene position" filter={tuningFilter || "none"}
+                                shape={canvasShape} widthIn={canvasDims.width} heightIn={canvasDims.height} mesh={meshCount}
+                                area={sceneRect} place={scenePlace} onPlaceChange={setScenePlace}
+                              />
+                              <div className="flex justify-center">
+                                <Button type="button" onClick={() => setCropOpen(false)}>Done</Button>
+                              </div>
+                            </div>
+                          )}
+
+                          {generatedImageUrl && cropOpen && imageMode !== "none" && !sceneRect && (
                             <div className="space-y-2">
                               <ImageCropFrame
                                 ref={cropFrameRef}
                                 imageUrl={uncroppedImageUrl ?? generatedImageUrl}
-                                aspect={sceneRect ? sceneAspect : canvasAspect}
+                                aspect={canvasAspect}
                                 filter={tuningFilter || "none"}
-                                rect={sceneRect ? sceneCropRect : imageRect}
-                                onRectChange={sceneRect ? setSceneCropRect : setImageRect}
+                                rect={imageRect}
+                                onRectChange={setImageRect}
                                 finishedWidthInches={canvasDims.width}
                                 finishedHeightInches={canvasDims.height}
                               />
@@ -5488,10 +5500,7 @@ function Index() {
                                         if (blob) setGeneratedImageUrl(URL.createObjectURL(blob));
                                       }, "image/png");
                                     }
-                                    // A scene is cut to its area's shape and then covers
-                                    // that area; it keeps no placement of its own.
-                                    if (sceneRect) { setImageRect(null); setSceneCropRect(null); }
-                                    else setImageRect(cropFrameRef.current?.getResetRect() ?? null);
+                                    setImageRect(cropFrameRef.current?.getResetRect() ?? null);
                                     setCropOpen(false);
                                   }}
                                 >
@@ -5564,25 +5573,13 @@ function Index() {
                                 style={{ aspectRatio: `${canvasAspect}`, background: shownBackdrop }}
                               >
                                 {sceneRect ? (
-                                  // A scene covers its whole area, as on the chart.
-                                  <div
-                                    className="absolute overflow-hidden"
-                                    style={{
-                                      left: `${sceneRect.x * 100}%`,
-                                      top: `${sceneRect.y * 100}%`,
-                                      width: `${sceneRect.w * 100}%`,
-                                      height: `${sceneRect.h * 100}%`,
-                                      ...sceneMaskStyle,
-                                    }}
-                                  >
-                                    <img
-                                      src={generatedImageUrl}
-                                      alt="Tuning preview"
-                                      draggable={false}
-                                      className="h-full w-full max-w-none object-cover"
-                                      style={{ filter: tuningFilter || "none" }}
-                                    />
-                                  </div>
+                                  // A scene fills its area, cut to the outline and placed as the
+                                  // stitcher chose, as on the chart.
+                                  <SceneInArea
+                                    imageUrl={generatedImageUrl} alt="Tuning preview" filter={tuningFilter || "none"}
+                                    shape={canvasShape} widthIn={canvasDims.width} heightIn={canvasDims.height} mesh={meshCount}
+                                    area={sceneRect} place={scenePlace}
+                                  />
                                 ) : shownRect ? (
                                   <img
                                     src={generatedImageUrl}
