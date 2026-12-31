@@ -86,3 +86,13 @@
 
 
 
+
+/* iPhone Safari zooms the whole page in when a box with text under 16px is
+   tapped, and leaves it zoomed. On touch screens every typing box is 16px. */
+@media (pointer: coarse) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  textarea,
+  select {
+    font-size: 16px !important;
+  }
+}

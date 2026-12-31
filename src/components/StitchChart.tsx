@@ -564,7 +564,9 @@ export function StitchChart({
   useEffect(() => {
     const measure = () => {
       const bar = isWide ? 0 : (bottomBarRef.current?.getBoundingClientRect().height ?? 0);
-      const h = window.innerHeight - bar - (isWide ? 120 : 12);
+      // On a phone, leave a strip of page showing under the chart: with a tool
+      // open a finger on the chart uses the tool, so this is where to swipe.
+      const h = window.innerHeight - bar - (isWide ? 120 : 110);
       setChartWindowHeight(Math.max(isWide ? 420 : 240, Math.round(h)));
     };
     measure();
@@ -641,7 +643,8 @@ export function StitchChart({
   // screen, clear of the tool bar.
   useEffect(() => {
     if (isWide || mode === "none") return;
-    const el = chartWindowRef.current;
+    // The chart's own column, so the undo and zoom row above it stays on screen.
+    const el = chartWindowRef.current?.parentElement;
     if (!el) return;
     const r = el.getBoundingClientRect();
     if (Math.abs(r.top) > 4) el.scrollIntoView({ block: "start", behavior: "smooth" });
@@ -989,10 +992,9 @@ export function StitchChart({
   } | null>(null);
   // One-finger pan (no tool selected, touch) and its release momentum.
   const panRef = useRef<{
+    /** Where the finger was last, on the screen. */
     x: number;
     y: number;
-    left: number;
-    top: number;
     vx: number;
     vy: number;
     t: number;
@@ -1009,6 +1011,16 @@ export function StitchChart({
     if (inertiaRaf.current) cancelAnimationFrame(inertiaRaf.current);
     inertiaRaf.current = 0;
   };
+  /** Move the chart under one finger. On a phone, whatever the chart can't
+   *  take (it is already at its top or bottom, or all in view) moves the page
+   *  instead, so a swipe over the chart is never stuck. */
+  const panChart = (sc: HTMLElement, dx: number, dy: number) => {
+    const target = sc.scrollTop + dy;
+    const spill = target - Math.max(0, Math.min(sc.scrollHeight - sc.clientHeight, target));
+    sc.scrollLeft += dx;
+    sc.scrollTop = target;
+    if (!isWide && !stitching && spill) window.scrollBy(0, spill);
+  };
   const startInertia = (vx: number, vy: number) => {
     stopInertia();
     let last = performance.now();
@@ -1017,8 +1029,7 @@ export function StitchChart({
       if (!sc) return;
       const dt = now - last;
       last = now;
-      sc.scrollLeft += vx * dt;
-      sc.scrollTop += vy * dt;
+      panChart(sc, vx * dt, vy * dt);
       const decay = Math.pow(0.995, dt);
       vx *= decay;
       vy *= decay;
@@ -2688,13 +2699,9 @@ export function StitchChart({
       // mouse/pen, where there's no scroll-vs-measure conflict.
       if (e.pointerType === "touch") {
         // One finger moves the chart (with a little momentum on release).
-        const wp = windowPoint(e);
-        const sc = scrollRef.current!;
         panRef.current = {
-          x: wp.x,
-          y: wp.y,
-          left: sc.scrollLeft,
-          top: sc.scrollTop,
+          x: e.clientX,
+          y: e.clientY,
           vx: 0,
           vy: 0,
           t: performance.now(),
@@ -3036,18 +3043,17 @@ export function StitchChart({
       return;
     }
     if (panRef.current) {
-      const wp = windowPoint(e);
-      const sc = scrollRef.current!;
       const pr = panRef.current;
       const now = performance.now();
-      const nl = pr.left - (wp.x - pr.x),
-        nt = pr.top - (wp.y - pr.y);
+      const dx = pr.x - e.clientX,
+        dy = pr.y - e.clientY;
       const dt = Math.max(1, now - pr.t);
-      pr.vx = 0.8 * ((nl - sc.scrollLeft) / dt) + 0.2 * pr.vx;
-      pr.vy = 0.8 * ((nt - sc.scrollTop) / dt) + 0.2 * pr.vy;
+      pr.vx = 0.8 * (dx / dt) + 0.2 * pr.vx;
+      pr.vy = 0.8 * (dy / dt) + 0.2 * pr.vy;
+      pr.x = e.clientX;
+      pr.y = e.clientY;
       pr.t = now;
-      sc.scrollLeft = nl;
-      sc.scrollTop = nt;
+      panChart(scrollRef.current!, dx, dy);
       return;
     }
 
@@ -6824,7 +6830,7 @@ export function StitchChart({
         <p className="text-xs text-muted-foreground">
           {mouse
             ? `No tool selected. Scroll to move the chart, ${modKey} + scroll or pinch to zoom, and drag to measure an area.`
-            : "No tool selected. One finger moves the chart and two fingers zoom."}
+            : "No tool selected. One finger moves the chart, carrying on to move the page at its edge, and two fingers zoom."}
         </p>
       )}
 
@@ -6857,6 +6863,15 @@ export function StitchChart({
           size, and the canvas on top draws whatever is in view. */}
           {/* Always within reach while working: undo, redo, zoom, fit. */}
           <div className="mb-1 flex justify-end gap-1 rounded-md bg-background p-1">
+            {!isWide && !stitching && (
+              <button
+                type="button"
+                onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
+                className="mr-auto flex items-center gap-1 rounded px-2 text-xs font-medium"
+              >
+                <ChevronUp size={14} aria-hidden="true" /> Top of page
+              </button>
+            )}
             {canEdit && (
               <>
                 <button
