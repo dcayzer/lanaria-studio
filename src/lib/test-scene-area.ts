@@ -1,0 +1,72 @@
+// bun run src/lib/test-scene-area.ts
+import { areaAspect, coverSource, cuffBand, cuffCentre, generationSize, sceneArea, STOCKING_CUFF } from "./scene-area";
+import { outlineMarginFraction } from "./canvasShapeOutline";
+
+let failed = 0;
+const ok = (cond: boolean, msg: string) => { if (!cond) { failed++; console.log("FAIL", msg); } else console.log("ok  ", msg); };
+const near = (a: number, b: number, e = 1e-6) => Math.abs(a - b) <= e;
+
+const full = { x: 0, y: 0, w: 1, h: 1 };
+
+// Rectangle: the area inside the border, unchanged.
+{
+  const free = { x: 0.1, y: 0.1, w: 0.8, h: 0.8 };
+  const a = sceneArea("rectangle", 8, 8, 14, free);
+  ok(a === free, "a rectangle's scene fills the area inside its border");
+  ok(cuffBand("rectangle", 8, 8, 14) === null, "only a stocking has a cuff");
+}
+
+// Circle: the box round the outline.
+{
+  const { mfx, mfy } = outlineMarginFraction("circle", 8, 8);
+  const a = sceneArea("circle", 8, 8, 14, full);
+  ok(near(a.x, mfx) && near(a.y, mfy) && near(a.w, 1 - 2 * mfx) && near(a.h, 1 - 2 * mfy), "a round canvas's scene fills the box round its outline");
+}
+
+// Stocking: the scene starts below the cuff, both on a row boundary, and the
+// two meet with no gap.
+for (const [w, h, mesh] of [[6.9, 14, 14], [8, 18, 13], [5.3, 11, 18]] as const) {
+  const cuff = cuffBand("stocking", w, h, mesh)!;
+  const a = sceneArea("stocking", w, h, mesh, full);
+  const gridH = Math.round(h * mesh);
+  const { mfy } = outlineMarginFraction("stocking", w, h);
+  ok(near(cuff.y + cuff.h, a.y), `cuff and scene meet (${w}x${h} @${mesh})`);
+  ok(near((a.y * gridH) % 1, 0) || near((a.y * gridH) % 1, 1), `scene starts on a whole row (${w}x${h} @${mesh})`);
+  const share = cuff.h / (1 - 2 * mfy);
+  ok(Math.abs(share - STOCKING_CUFF) < 1.5 / (gridH * (1 - 2 * mfy)), `cuff is about ${STOCKING_CUFF} of the stocking (${share.toFixed(3)})`);
+  ok(near(a.y + a.h, 1 - mfy), "scene runs to the sole");
+}
+
+// Cover: the middle of the picture, in the area's proportions.
+{
+  const s = coverSource(1024, 1536, 0.5);
+  ok(near(s.sw / s.sh, 0.5) && near(s.sx, 128) && near(s.sy, 0), "a wider picture loses equal strips at both sides");
+  const t = coverSource(1024, 1024, 2);
+  ok(near(t.sw / t.sh, 2) && near(t.sy, 256), "a taller picture loses equal strips top and bottom");
+}
+
+// Picture size: the area's proportions, sides in 16s, within 1:3 to 3:1.
+{
+  for (const a of [0.3, 0.45, 1, 1.6, 4]) {
+    const { width, height } = generationSize(a);
+    const want = Math.min(3, Math.max(1 / 3, a));
+    ok(width % 16 === 0 && height % 16 === 0, `size ${width}x${height} in 16s`);
+    ok(Math.abs(width / height - want) < 0.03, `size ${width}x${height} is about ${want.toFixed(2)}`);
+    ok(width * height >= 655360 && width * height <= 8294400, `size ${width}x${height} within the model's pixel limits`);
+  }
+}
+
+// The cuff's middle sits inside the band, across the leg (to the right of the
+// box's middle: the leg is on the right, the foot points left).
+{
+  const c = cuffCentre(6.9, 14, 14)!;
+  const band = cuffBand("stocking", 6.9, 14, 14)!;
+  ok(c.y > band.y && c.y < band.y + band.h, "the cuff's middle is inside the band");
+  ok(c.x > 0.5 && c.x < band.x + band.w, `the cuff's middle is across the leg (${c.x.toFixed(3)})`);
+}
+
+// Aspect in inches.
+ok(near(areaAspect({ x: 0, y: 0, w: 0.5, h: 1 }, 10, 5), 1), "aspect is measured in inches");
+
+if (failed) { console.log(`${failed} failed`); process.exit(1); }
+console.log("all passed");

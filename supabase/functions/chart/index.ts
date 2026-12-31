@@ -20,6 +20,7 @@ import { foldRareShades } from "./rare-shades.ts";
 import { tidyLoneStitches } from "./lone-stitches.ts";
 import { enforceMinimumPatch, foldMinorShades, holdColourCount } from "./min-patch.ts";
 import { redrawChart, shadeChart, strayShare } from "./redraw-chart.ts";
+import { calmGrounds } from "./calm-grounds.ts";
 import { easeSmallOutlines } from "./small-outlines.ts";
 import { rescueSmallFeatures } from "./small-features.ts";
 import { thinChartedLines } from "./thin-lines.ts";
@@ -586,6 +587,9 @@ Deno.serve(async (req) => {
         console.log("redraw:", JSON.stringify(report));
         if (chart && !(upload && strayShare(chart) > UPLOAD_STRAYS)) return send(chart);
       }
+      // A scene's sky, water and fields are charted as calm areas, not as
+      // stripes following the picture's fades (calm-grounds.ts).
+      if (mode === "scene") console.log("calm grounds:", JSON.stringify(calmGrounds(rgb, img.width, img.height, gridW, gridH, validShading)));
       const { chart, report } = shadeChart(rgb, img.width, img.height, gridW, gridH, palette, SYMBOLS, most, await eyePointsPromise);
       console.log("shade:", JSON.stringify(report));
       return send(chart);

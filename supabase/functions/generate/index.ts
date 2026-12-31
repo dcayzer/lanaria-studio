@@ -78,7 +78,7 @@ function userWords(prompt: string): { words: string; appended: string } {
 
 // Style and subject checks read the user's original words; "rewritten" only
 // changes how the objects are described to the image model.
-function buildPrompt(subject: string, rewritten?: string, artStyle?: unknown): string {
+function buildPrompt(subject: string, rewritten?: string, artStyle?: unknown, composition?: unknown): string {
   let text = subject.trim().replace(/["\u201C\u201D]/g, "");
   const original = userWords(text).words;
   // A style chosen in the picker wins over words in the description, so
@@ -100,6 +100,8 @@ function buildPrompt(subject: string, rewritten?: string, artStyle?: unknown): s
   const extras: string[] = [];
   if (text.includes(", single subject") && !PARTIAL.test(original)) extras.push(WHOLE);
   if (period) extras.push(period);
+  // How a scene is laid out for the canvas shape it fills (scene-area.ts).
+  if (typeof composition === "string" && composition.trim()) extras.push(composition.trim().slice(0, 600));
   if (muted) extras.push("Muted, faded palette.");
   if (/\b(house|cottage|manor|townhouse|building)\b/i.test(text)) extras.push(HOUSE);
   if (/\b(margarita|salt(ed)?[- ]rim(med)?)\b/i.test(original)) extras.push(DRINK);
@@ -167,10 +169,30 @@ async function callModel(
   }
 }
 
+/** The standard size nearest a picture's proportions: square, portrait or landscape. */
+export function standardSize(width: number, height: number): { width: number; height: number } {
+  const a = width / height;
+  return a < 0.8 ? { width: 1024, height: 1536 } : a > 1.25 ? { width: 1536, height: 1024 } : { width: 1024, height: 1024 };
+}
+
+/** The size asked for, kept within what the models take (sides in 16s,
+ *  1:3 to 3:1, 655,360 to 8,294,400 pixels); square when nothing is asked. */
+export function requestedSize(width: unknown, height: unknown): { width: number; height: number } {
+  const w = Number(width), h = Number(height);
+  if (!(w > 0) || !(h > 0)) return { width: 1024, height: 1024 };
+  const a = Math.min(3, Math.max(1 / 3, w / h));
+  const px = Math.min(8294400, Math.max(655360, w * h));
+  const r16 = (v: number) => Math.round(v / 16) * 16;
+  let hh = r16(Math.sqrt(px / a)), ww = r16(hh * a);
+  while (ww * hh < 655360) { hh += 16; ww = r16(hh * a); }
+  return { width: ww, height: hh };
+}
+
 async function callOpenAI(
   key: string,
   model: string,
   prompt: string,
+  size = "1024x1024",
 ): Promise<{ b64?: string; status?: number; detail?: string }> {
   try {
     const res = await fetch("https://api.openai.com/v1/images/generations", {
@@ -179,7 +201,7 @@ async function callOpenAI(
       body: JSON.stringify({
         model,
         prompt,
-        size: "1024x1024",
+        size,
         quality: Deno.env.get("OPENAI_IMAGE_QUALITY") || "medium",
         n: 1,
       }),
@@ -201,7 +223,11 @@ Deno.serve(async (req) => {
   // Held until an image is delivered; returned to the user if anything fails.
   let held: number | undefined;
   try {
-    const { positivePrompt, width = 1024, height = 1024, artStyle } = await req.json();
+    const { positivePrompt, width: askedW, height: askedH, artStyle, composition } = await req.json();
+    // The picture's shape: a scene is asked for in its canvas area's own
+    // proportions, so it fills the shape with little trimmed off.
+    const { width, height } = requestedSize(askedW, askedH);
+    const standard = standardSize(width, height);
 
     if (!positivePrompt || typeof positivePrompt !== "string") {
       return reply({ error: "positivePrompt is required" }, 400);
@@ -224,12 +250,19 @@ Deno.serve(async (req) => {
     const placed = placeObjects(words);
     const rewritten = withoutLetters(placed ?? words) ?? placed;
     if (rewritten) console.log("rewritten:", words, "=>", rewritten);
-    const prompt = buildPrompt(positivePrompt, rewritten, artStyle);
+    const prompt = buildPrompt(positivePrompt, rewritten, artStyle, composition);
     // OpenAI's image model (the one behind ChatGPT Images) is used whenever an
     // OPENAI_API_KEY secret is set; Cloudflare stays as the fallback.
     if (openaiKey) {
       const oaModel = Deno.env.get("OPENAI_IMAGE_MODEL") || "gpt-image-2.5-flare";
-      const oa = await callOpenAI(openaiKey, oaModel, prompt);
+      // Flare and Sunburst take any size within their limits; other models
+      // only the standard three, so a refused size is asked again at the
+      // nearest of those.
+      let oa = await callOpenAI(openaiKey, oaModel, prompt, `${width}x${height}`);
+      if (!oa.b64 && oa.status === 400 && (width !== standard.width || height !== standard.height)) {
+        console.error("custom size refused, using", standard, oa.detail);
+        oa = await callOpenAI(openaiKey, oaModel, prompt, `${standard.width}x${standard.height}`);
+      }
       if (oa.b64) {
         console.log("generated with", oaModel);
         held = undefined;
@@ -248,8 +281,8 @@ Deno.serve(async (req) => {
     let result = await callModel(`${run}${PRIMARY_MODEL}`, () => {
       const form = new FormData();
       form.append("prompt", prompt);
-      form.append("width", "1024");
-      form.append("height", "1024");
+      form.append("width", String(standard.width));
+      form.append("height", String(standard.height));
       return { method: "POST", headers: auth, body: form };
     });
     let model = PRIMARY_MODEL;

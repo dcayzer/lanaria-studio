@@ -1,0 +1,125 @@
+// Where a scene picture goes on the canvas, and what size of picture to ask for.
+//
+// A single motif is fitted inside a shape's safe area so nothing of it is cut
+// off. A scene is different: like a hand-painted canvas it fills the whole
+// shape, right into the toe and heel of a stocking, and the outline trims it
+// (Delaney, 31 Dec 2026). On a stocking it stops at a plain cuff band kept for
+// a name.
+//
+// All rects are fractions of the whole canvas (x, y, w, h in 0..1).
+
+import type { CanvasShape } from "./canvasShapes";
+import { outlineMarginFraction, shapeOutline } from "./canvasShapeOutline";
+
+export type NormRect = { x: number; y: number; w: number; h: number };
+
+/** Share of a stocking's height, from the top of its outline, kept as a plain
+ *  cuff band for a name. Hand-painted stockings give the cuff about an
+ *  eighth to a seventh of their height. */
+export const STOCKING_CUFF = 0.14;
+
+/** The box round the shape's outline (the whole canvas for a rectangle). */
+function outlineBox(shape: CanvasShape, wIn: number, hIn: number): NormRect {
+  const { mfx, mfy } = outlineMarginFraction(shape, wIn, hIn);
+  return { x: mfx, y: mfy, w: 1 - 2 * mfx, h: 1 - 2 * mfy };
+}
+
+/** Rows of the stitch grid the cuff takes, and the row the scene starts on. */
+function cuffRows(wIn: number, hIn: number, mesh: number): { top: number; bottom: number; gridH: number } {
+  const box = outlineBox("stocking", wIn, hIn);
+  const gridH = Math.max(1, Math.round(hIn * mesh));
+  const top = Math.round(box.y * gridH);
+  const rows = Math.max(1, Math.round(STOCKING_CUFF * box.h * gridH));
+  return { top, bottom: top + rows, gridH };
+}
+
+/** The stocking's plain cuff band, whole stitches deep; null for other shapes. */
+export function cuffBand(shape: CanvasShape, wIn: number, hIn: number, mesh: number): NormRect | null {
+  if (shape !== "stocking" || !(wIn > 0) || !(hIn > 0) || !(mesh > 0)) return null;
+  const box = outlineBox(shape, wIn, hIn);
+  const { top, bottom, gridH } = cuffRows(wIn, hIn, mesh);
+  return { x: box.x, y: top / gridH, w: box.w, h: (bottom - top) / gridH };
+}
+
+/**
+ * The part of the canvas a scene covers. `free` is the area inside any border
+ * (rectangles); shaped canvases use the box round their outline, and a
+ * stocking leaves its cuff band plain. The cuff's edge falls between two rows
+ * of stitches so the band ends in a clean straight line.
+ */
+export function sceneArea(shape: CanvasShape, wIn: number, hIn: number, mesh: number, free: NormRect): NormRect {
+  if (shape === "rectangle" || shape === "brick") return free;
+  const box = outlineBox(shape, wIn, hIn);
+  if (shape !== "stocking" || !(mesh > 0)) return box;
+  const { bottom, gridH } = cuffRows(wIn, hIn, mesh);
+  const y = bottom / gridH;
+  return { x: box.x, y, w: box.w, h: box.y + box.h - y };
+}
+
+/** Width over height of a canvas area, in inches. */
+export function areaAspect(area: NormRect, wIn: number, hIn: number): number {
+  return (area.w * wIn) / Math.max(1e-6, area.h * hIn);
+}
+
+/** The part of a picture shown when it covers an area of the given shape:
+ *  the middle, with the overflow trimmed off equally on both sides. */
+export function coverSource(imgW: number, imgH: number, aspect: number): { sx: number; sy: number; sw: number; sh: number } {
+  if (!(imgW > 0) || !(imgH > 0) || !(aspect > 0)) return { sx: 0, sy: 0, sw: imgW, sh: imgH };
+  if (imgW / imgH > aspect) {
+    const sw = imgH * aspect;
+    return { sx: (imgW - sw) / 2, sy: 0, sw, sh: imgH };
+  }
+  const sh = imgW / aspect;
+  return { sx: 0, sy: (imgH - sh) / 2, sw: imgW, sh };
+}
+
+/**
+ * The picture size to ask for so a scene needs little trimming: the area's own
+ * proportions (held between 1:3 and 3:1), about 1.3 million pixels, each side
+ * a multiple of 16. The generator falls back to the nearest standard size
+ * where a model takes only those.
+ */
+export function generationSize(aspect: number): { width: number; height: number } {
+  const a = Math.min(3, Math.max(1 / 3, aspect > 0 ? aspect : 1));
+  const pixels = 1280 * 1024;
+  const r16 = (v: number) => Math.max(256, Math.round(v / 16) * 16);
+  const height = r16(Math.sqrt(pixels / a));
+  const width = r16(height * a);
+  return { width, height };
+}
+
+/** How the scene should be laid out for the shape it fills, in words for the
+ *  image model. */
+export function sceneComposition(shape: CanvasShape, aspect: number): string {
+  const orient = aspect < 0.85 ? "tall upright" : aspect > 1.18 ? "wide" : "square";
+  const fill = `The scene is composed for a ${orient} picture and fills it completely, right to every edge.`;
+  if (shape === "stocking") {
+    // The leg of the outline runs down the right; the foot points left along
+    // the bottom. The top left beside the leg and the bottom right corner are
+    // cut away.
+    return `${fill} The left-hand side of the upper part and the bottom-right corner will be trimmed away, so keep the main subjects in the middle and right of the upper part and spread across the lower part, with the ground or sky carrying on everywhere.`;
+  }
+  if (shape === "circle" || shape === "oval") {
+    return `${fill} The corners will be trimmed into a round shape, so keep the main subjects towards the middle, with the ground or sky carrying on into the corners.`;
+  }
+  return fill;
+}
+
+/** The middle of the stocking's cuff band (where a name goes), as a fraction
+ *  of the canvas: halfway down the band and halfway across the outline there. */
+export function cuffCentre(wIn: number, hIn: number, mesh: number): { x: number; y: number } | null {
+  const band = cuffBand("stocking", wIn, hIn, mesh);
+  const pts = shapeOutline("stocking");
+  if (!band || !pts) return null;
+  const box = outlineBox("stocking", wIn, hIn);
+  const yMid = band.y + band.h / 2;
+  const fy = (yMid - box.y) / box.h;
+  const xs: number[] = [];
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const [x1, y1] = pts[j], [x2, y2] = pts[i];
+    if ((y1 > fy) !== (y2 > fy)) xs.push(x1 + ((fy - y1) * (x2 - x1)) / (y2 - y1));
+  }
+  if (xs.length < 2) return { x: box.x + box.w / 2, y: yMid };
+  const fx = (Math.min(...xs) + Math.max(...xs)) / 2;
+  return { x: box.x + fx * box.w, y: yMid };
+}

@@ -135,7 +135,8 @@ import { serializeProgress, deserializeProgress, reconcileProgress } from "@/lib
 import { gridToSnapshot, snapshotToGrid } from "@/lib/progress-bridge";
 import { listStash, type StashRow } from "@/lib/thread-stash-store";
 import { freshLinks, referenceForSave, storeImage, withFreshThumbnails } from "@/lib/stored-images";
-import { ART_STYLES, SHADED_ART_STYLES, isArtStyle, type ArtStyleId } from "@/lib/art-styles";
+import { ART_STYLES, SCENE_LOOK, SHADED_ART_STYLES, isArtStyle, type ArtStyleId } from "@/lib/art-styles";
+import { areaAspect, coverSource, cuffCentre, generationSize, sceneArea, sceneComposition } from "@/lib/scene-area";
 
 import {
   Select,
@@ -220,9 +221,11 @@ const STYLE_PRESETS = [
   {
     id: "scene",
     label: "Scene",
-    placeholder: "e.g. a Cotswold village in rolling hills, a walled garden in bloom, a lion crest with laurel",
-    positive:
-      "flat painterly style, bold colour, strong silhouette, clean simple edges, simplified into clear bands and shapes, limited harmonious palette, designed for needlepoint charting",
+    placeholder: "e.g. a fox and a hedgehog in a snowy wood, a Cotswold village in rolling hills, a walled garden in bloom",
+    // The look is the scene style's own (generate/art-styles.ts); this only
+    // marks where the customer's words end. "Simplified into clear bands"
+    // charted skies as stripes (Delaney, 31 Dec 2026).
+    positive: "flat painterly style",
     negative:
       "photographic realism, fine detail, atmospheric gradients, busy cluttered composition, text, lettering, words, watermark",
   },
@@ -692,6 +695,8 @@ function Index() {
   // Normalised (0..1) rect of the image within the canvas frame.
   // null means "fit on first render" (the crop frame seeds it).
   const [imageRect, setImageRect] = useState<NormRect | null>(null);
+  // The crop frame's own placement while a scene is being cropped.
+  const [sceneCropRect, setSceneCropRect] = useState<NormRect | null>(null);
 
   // Reset dialog
   const [showResetDialog, setShowResetDialog] = useState(false);
@@ -844,6 +849,9 @@ function Index() {
     imageFilter?: string;
     /** If set, detect the subject's real extent and fit it into this safe zone. Pass shapeFitSafeRect(canvasShape). */
     shapeSafeRect?: ShapeSafeRect | null;
+    /** A scene: the picture covers this area (scene-area.ts), trimmed to fit,
+     *  and nothing else decides where it goes. */
+    sceneArea?: NormRect | null;
     text: string;
     textFontCss: string;
     textColor: string | null;
@@ -935,6 +943,21 @@ function Index() {
         drawBrickComposition(ctx, W, H, mode, images, repeatsBy, contentModesBy, centerBBox, "#FFFFFF");
       } catch (e) {
         console.warn("Could not draw brick composition", e);
+      }
+    } else
+    // A scene covers its whole area, like paint on a hand-painted canvas; the
+    // shape's outline trims it later, and a stocking's cuff stays plain.
+    if (opts.baseImageUrl && opts.sceneArea) {
+      try {
+        const img = await loadImage(opts.baseImageUrl, true);
+        const a = opts.sceneArea;
+        const tune = parseTuning(opts.imageFilter);
+        const src = tune ? tunedCopy(img, tune) : img;
+        const sw0 = img.naturalWidth, sh0 = img.naturalHeight;
+        const { sx, sy, sw, sh } = coverSource(sw0, sh0, (a.w * W) / Math.max(1, a.h * H));
+        ctx.drawImage(src, sx, sy, sw, sh, a.x * W, a.y * H, a.w * W, a.h * H);
+      } catch (e) {
+        console.warn("Could not draw scene", e);
       }
     } else
     // 1. Base image — drawn at the EXACT normalised rect, no re-fit.
@@ -1607,16 +1630,34 @@ function Index() {
       const preset = artStyle === "pattern" ? STYLE_PRESETS[0] : selectedStyle;
       const positivePrompt = `${words}, ${preset.positive}`;
       const negativePrompt = preset.negative;
+      // A scene has one look of its own and is asked for in the proportions
+      // of the area it fills, laid out for the canvas shape (scene-area.ts).
+      const genStyle: ArtStyleId = artStyle === "pattern" ? "pattern" : styleId === "scene" && canvasShape !== "brick" ? "scene" : artStyle;
+      let size = { width: 1024, height: 1024 };
+      let composition: string | undefined;
+      if (genStyle === "scene") {
+        const area = sceneArea(canvasShape, canvasDims.width, canvasDims.height, meshCount, freeArea(borderStyle, borderColors[borderStyle] ?? [], canvasShape));
+        const aspect = areaAspect(area, canvasDims.width, canvasDims.height);
+        size = generationSize(aspect);
+        composition = sceneComposition(canvasShape, aspect);
+      }
       const data = await callEdgeFunction<{ imageUrl: string; remaining?: number | null }>("generate", {
         positivePrompt,
         negativePrompt,
-        width: 1024,
-        height: 1024,
-        artStyle,
+        width: size.width,
+        height: size.height,
+        artStyle: genStyle,
+        composition,
       });
       if (!data?.imageUrl) throw new Error("No image returned");
       setImagesLeft(data.remaining ?? null);
-      setImageArtStyle(artStyle);
+      setImageArtStyle(genStyle);
+      // On a stocking the name goes in the plain cuff above the scene, unless
+      // the lettering has already been moved.
+      if (genStyle === "scene" && canvasShape === "stocking" && textPos.x === 0.5 && textPos.y === 0.86) {
+        const c = cuffCentre(canvasDims.width, canvasDims.height, meshCount);
+        if (c) setTextPos(c);
+      }
       setIsPortrait(false);
       setOrderAcknowledged(false);
       setImageRect(null); // re-fit for new image
@@ -1692,6 +1733,12 @@ function Index() {
   // it: the generator leaves wide margins, and on a small canvas they cost the
   // motif the stitches its detail needs (subject-fit.ts).
   const isAppPicture = imageMode === "generate" && (imageArtStyle === "classic" || imageArtStyle === "heritage") && canvasShape !== "brick" && !!generatedImageUrl;
+  // A scene fills the whole shape instead (scene-area.ts).
+  const isScenePicture = imageMode === "generate" && imageArtStyle === "scene" && canvasShape !== "brick" && !!generatedImageUrl;
+  const sceneRect = isScenePicture
+    ? sceneArea(canvasShape, canvasDims.width, canvasDims.height, meshCount, freeArea(borderStyle, borderColors[borderStyle] ?? [], canvasShape))
+    : null;
+  const sceneAspect = sceneRect ? areaAspect(sceneRect, canvasDims.width, canvasDims.height) : canvasAspect;
   async function pictureFill(): Promise<{ rect: NormRect; backdrop: string | null } | null> {
     if (!isAppPicture || !generatedImageUrl) return null;
     try {
@@ -1719,15 +1766,16 @@ function Index() {
   // crop frame applies the filter live. For the unified pipeline we hand the
   // raw image + filter to composeDesignCanvas so preview and chart match.
   async function buildComposite(size = 1024, imageOnly = false): Promise<HTMLCanvasElement> {
-    const fill = imageRect ? null : await pictureFill();
+    const fill = imageRect || sceneRect ? null : await pictureFill();
     return composeDesignCanvas({
       baseImageUrl: imageMode === "none" ? null : generatedImageUrl,
       size,
       aspect: canvasAspect,
-      imageRect: imageRect ?? fill?.rect ?? null,
-      imageRectIsFill: !imageRect && !!fill,
+      imageRect: sceneRect ? null : imageRect ?? fill?.rect ?? null,
+      imageRectIsFill: !sceneRect && !imageRect && !!fill,
       imageFilter: tuningFilter,
-      shapeSafeRect: shapeFitSafeRect(canvasShape),
+      shapeSafeRect: sceneRect ? null : shapeFitSafeRect(canvasShape),
+      sceneArea: sceneRect,
 
       text: textValue,
       textFontCss: textFont.css,
@@ -3577,11 +3625,12 @@ function Index() {
         // is charted as a shaded picture (chart/shade.ts). Geometric designs
         // and doorstops keep the engine's main route.
         upload: imageMode === "upload",
-        redraw: isAppPicture || (imageMode === "upload" && !geometricUpload && canvasShape !== "brick"),
+        redraw: isAppPicture || isScenePicture || (imageMode === "upload" && !geometricUpload && canvasShape !== "brick"),
       };
       // A Heritage picture keeps all its shades and has its lone stitches
       // tidied (chart/lone-stitches.ts).
-      if (inputType === "photo" && imageMode !== "upload" && imageArtStyle === "heritage") chartPayload.artStyle = "heritage";
+      // A scene is charted the same way: its painted shading is kept.
+      if (inputType === "photo" && imageMode !== "upload" && (imageArtStyle === "heritage" || imageArtStyle === "scene")) chartPayload.artStyle = "heritage";
       if (maxColoursTouched) chartPayload.maxColours = Math.min(MAX_COLOURS, Math.max(2, Number(maxColours) || 2));
       // Pattern: chart the motif alone, small and square, then repeat it
       // across the whole canvas in the chosen layout (repeat-pattern.ts).
@@ -5087,7 +5136,12 @@ function Index() {
                                 </Select>
                               </div>
                               )}
-                              {ART_STYLES.length > 1 && (
+                              {styleId === "scene" && artStyle !== "pattern" && canvasShape !== "brick" && (
+                                <p className="rounded-md border border-border bg-secondary/40 px-3 py-2 text-[12px] leading-snug text-muted-foreground">
+                                  {SCENE_LOOK}{canvasShape === "stocking" ? " The top of the stocking is left as a plain cuff for a name." : ""}
+                                </p>
+                              )}
+                              {ART_STYLES.length > 1 && !(styleId === "scene" && artStyle !== "pattern" && canvasShape !== "brick") && (
                               <div className="space-y-2">
                                 <Label>Art style</Label>
                                 <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Art style">
@@ -5306,7 +5360,26 @@ function Index() {
                                     this preview and the crop frame always agree. object-cover
                                     ignored the crop entirely and showed a centred cover-fit of
                                     the whole image, which is why the two disagreed. */}
-                                {shownRect ? (
+                                {sceneRect ? (
+                                  // A scene covers its whole area, as on the chart.
+                                  <div
+                                    className="absolute overflow-hidden"
+                                    style={{
+                                      left: `${sceneRect.x * 100}%`,
+                                      top: `${sceneRect.y * 100}%`,
+                                      width: `${sceneRect.w * 100}%`,
+                                      height: `${sceneRect.h * 100}%`,
+                                    }}
+                                  >
+                                    <img
+                                      src={generatedImageUrl}
+                                      alt="Current crop"
+                                      draggable={false}
+                                      className="h-full w-full max-w-none object-cover"
+                                      style={{ filter: tuningFilter || "none" }}
+                                    />
+                                  </div>
+                                ) : shownRect ? (
                                   <img
                                     src={generatedImageUrl}
                                     alt="Current crop"
@@ -5343,10 +5416,10 @@ function Index() {
                               <ImageCropFrame
                                 ref={cropFrameRef}
                                 imageUrl={uncroppedImageUrl ?? generatedImageUrl}
-                                aspect={canvasAspect}
+                                aspect={sceneRect ? sceneAspect : canvasAspect}
                                 filter={tuningFilter || "none"}
-                                rect={imageRect}
-                                onRectChange={setImageRect}
+                                rect={sceneRect ? sceneCropRect : imageRect}
+                                onRectChange={sceneRect ? setSceneCropRect : setImageRect}
                                 finishedWidthInches={canvasDims.width}
                                 finishedHeightInches={canvasDims.height}
                               />
@@ -5363,7 +5436,10 @@ function Index() {
                                         if (blob) setGeneratedImageUrl(URL.createObjectURL(blob));
                                       }, "image/png");
                                     }
-                                    setImageRect(cropFrameRef.current?.getResetRect() ?? null);
+                                    // A scene is cut to its area's shape and then covers
+                                    // that area; it keeps no placement of its own.
+                                    if (sceneRect) { setImageRect(null); setSceneCropRect(null); }
+                                    else setImageRect(cropFrameRef.current?.getResetRect() ?? null);
                                     setCropOpen(false);
                                   }}
                                 >
@@ -5435,7 +5511,26 @@ function Index() {
                                 className="relative overflow-hidden rounded-md border border-border bg-secondary/40"
                                 style={{ aspectRatio: `${canvasAspect}`, background: shownBackdrop }}
                               >
-                                {shownRect ? (
+                                {sceneRect ? (
+                                  // A scene covers its whole area, as on the chart.
+                                  <div
+                                    className="absolute overflow-hidden"
+                                    style={{
+                                      left: `${sceneRect.x * 100}%`,
+                                      top: `${sceneRect.y * 100}%`,
+                                      width: `${sceneRect.w * 100}%`,
+                                      height: `${sceneRect.h * 100}%`,
+                                    }}
+                                  >
+                                    <img
+                                      src={generatedImageUrl}
+                                      alt="Tuning preview"
+                                      draggable={false}
+                                      className="h-full w-full max-w-none object-cover"
+                                      style={{ filter: tuningFilter || "none" }}
+                                    />
+                                  </div>
+                                ) : shownRect ? (
                                   <img
                                     src={generatedImageUrl}
                                     alt="Tuning preview"

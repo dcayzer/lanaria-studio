@@ -16349,6 +16349,225 @@ function runs(out, grid, entryOf) {
   }
 }
 
+// ../../supabase/functions/chart/calm-grounds.ts
+var STEP2 = 3.2;
+var GRAIN3 = 3.5;
+var MIN_SHARE2 = 0.03;
+var MIN_SPAN = 10;
+var FLAT = 6;
+var WIDE = 24;
+var NEAR = 9;
+var REACH = 2;
+function calmGrounds(rgb4, W, H, gridW, gridH, shading) {
+  const report = { areas: 0, stitches: 0, tones: [], ranges: [] };
+  if (shading === "heavy" || gridW < MIN_SPAN || gridH < MIN_SPAN) return report;
+  const N = gridW * gridH;
+  const x0 = (gx) => Math.floor(gx * W / gridW), y0 = (gy) => Math.floor(gy * H / gridH);
+  const pl = new Float32Array(W * H * 3);
+  for (let i = 0; i < W * H; i++) {
+    const [L, A, B] = rgbToLab(rgb4[i * 3], rgb4[i * 3 + 1], rgb4[i * 3 + 2]);
+    pl[i * 3] = L;
+    pl[i * 3 + 1] = A;
+    pl[i * 3 + 2] = B;
+  }
+  const mean = new Float32Array(N * 3), spread = new Float32Array(N), white = new Uint8Array(N);
+  for (let gy = 0; gy < gridH; gy++) for (let gx = 0; gx < gridW; gx++) {
+    const c = gy * gridW + gx;
+    let n = 0, s0 = 0, s1 = 0, s2 = 0, q = 0, wh = 0;
+    for (let y = y0(gy); y < Math.max(y0(gy) + 1, y0(gy + 1)); y++) for (let x = x0(gx); x < Math.max(x0(gx) + 1, x0(gx + 1)); x++) {
+      const i = (y * W + x) * 3;
+      s0 += pl[i];
+      s1 += pl[i + 1];
+      s2 += pl[i + 2];
+      n++;
+      if (rgb4[i] > 247 && rgb4[i + 1] > 247 && rgb4[i + 2] > 247) wh++;
+    }
+    mean[c * 3] = s0 / n;
+    mean[c * 3 + 1] = s1 / n;
+    mean[c * 3 + 2] = s2 / n;
+    for (let y = y0(gy); y < Math.max(y0(gy) + 1, y0(gy + 1)); y++) for (let x = x0(gx); x < Math.max(x0(gx) + 1, x0(gx + 1)); x++) {
+      const i = (y * W + x) * 3;
+      q += (pl[i] - mean[c * 3]) ** 2 + (pl[i + 1] - mean[c * 3 + 1]) ** 2 + (pl[i + 2] - mean[c * 3 + 2]) ** 2;
+    }
+    spread[c] = Math.sqrt(q / n);
+    white[c] = wh > n * 0.9 ? 1 : 0;
+  }
+  const gap = (a, b) => Math.hypot(mean[a * 3] - mean[b * 3], mean[a * 3 + 1] - mean[b * 3 + 1], mean[a * 3 + 2] - mean[b * 3 + 2]);
+  const design = N - white.reduce((s, v) => s + v, 0);
+  const calm = new Uint8Array(N);
+  for (let gy = 0; gy < gridH; gy++) for (let gx = 0; gx < gridW; gx++) {
+    const c = gy * gridW + gx;
+    if (white[c] || spread[c] > GRAIN3) continue;
+    let ok = true;
+    for (const [u, v] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const x = gx + u, y = gy + v;
+      if (x < 0 || y < 0 || x >= gridW || y >= gridH) continue;
+      const d = y * gridW + x;
+      if (!white[d] && gap(c, d) > STEP2) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) calm[c] = 1;
+  }
+  const area = new Int32Array(N).fill(-1);
+  const seen = new Uint8Array(N);
+  const tone = new Float32Array(N * 3);
+  let next = 0;
+  for (let s = 0; s < N; s++) {
+    if (!calm[s] || seen[s]) continue;
+    const cells = [s];
+    area[s] = next;
+    seen[s] = 1;
+    let minX = gridW, maxX = 0, minY = gridH, maxY = 0;
+    for (let k = 0; k < cells.length; k++) {
+      const c = cells[k], gx = c % gridW, gy = c / gridW | 0;
+      minX = Math.min(minX, gx);
+      maxX = Math.max(maxX, gx);
+      minY = Math.min(minY, gy);
+      maxY = Math.max(maxY, gy);
+      for (const [u, v] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const x = gx + u, y = gy + v;
+        if (x < 0 || y < 0 || x >= gridW || y >= gridH) continue;
+        const d = y * gridW + x;
+        if (calm[d] && !seen[d] && gap(c, d) <= STEP2) {
+          area[d] = next;
+          seen[d] = 1;
+          cells.push(d);
+        }
+      }
+    }
+    const big = cells.length >= MIN_SHARE2 * design && maxX - minX + 1 >= MIN_SPAN && maxY - minY + 1 >= MIN_SPAN;
+    if (!big) {
+      for (const c of cells) area[c] = -2;
+      next++;
+      continue;
+    }
+    const col = cells.map((c) => [mean[c * 3], mean[c * 3 + 1], mean[c * 3 + 2]]);
+    const m = [0, 0, 0];
+    for (const v of col) for (let k = 0; k < 3; k++) m[k] += v[k] / col.length;
+    let dir = [1, 0, 0];
+    for (let it = 0; it < 6; it++) {
+      const nd = [0, 0, 0];
+      for (const v of col) {
+        const p = (v[0] - m[0]) * dir[0] + (v[1] - m[1]) * dir[1] + (v[2] - m[2]) * dir[2];
+        for (let k = 0; k < 3; k++) nd[k] += p * (v[k] - m[k]);
+      }
+      const len = Math.hypot(nd[0], nd[1], nd[2]) || 1;
+      dir = [nd[0] / len, nd[1] / len, nd[2] / len];
+    }
+    const proj = col.map((v) => (v[0] - m[0]) * dir[0] + (v[1] - m[1]) * dir[1] + (v[2] - m[2]) * dir[2]);
+    const sorted = [...proj].sort((a, b) => a - b);
+    const q = (f) => sorted[Math.min(sorted.length - 1, Math.max(0, Math.round(f * (sorted.length - 1))))];
+    const range = q(0.9) - q(0.1);
+    if (range < FLAT) {
+      for (const c of cells) area[c] = -2;
+      next++;
+      continue;
+    }
+    const two = range > WIDE && shading === "medium";
+    const mid = q(0.5);
+    const avg = (pick) => {
+      const t = [0, 0, 0];
+      let n = 0;
+      col.forEach((v, i) => {
+        if (pick(proj[i])) {
+          for (let k = 0; k < 3; k++) t[k] += v[k];
+          n++;
+        }
+      });
+      return n ? [t[0] / n, t[1] / n, t[2] / n] : m;
+    };
+    const lo = two ? avg((p) => p >= q(0.1) && p < mid) : avg((p) => p >= q(0.25) && p <= q(0.75));
+    const hi = two ? avg((p) => p >= mid && p <= q(0.9)) : lo;
+    const side = /* @__PURE__ */ new Map();
+    if (two) {
+      cells.forEach((c, i) => side.set(c, proj[i] >= mid ? 1 : 0));
+      for (let pass = 0; pass < 3; pass++) {
+        const flip = [];
+        for (const c of cells) {
+          const gx = c % gridW, gy = c / gridW | 0;
+          let same = 0, all = 0;
+          for (let v = -1; v <= 1; v++) for (let u = -1; u <= 1; u++) {
+            if (!u && !v) continue;
+            const d = (gy + v) * gridW + gx + u;
+            if (gx + u < 0 || gy + v < 0 || gx + u >= gridW || gy + v >= gridH || area[d] !== next) continue;
+            all++;
+            if (side.get(d) === side.get(c)) same++;
+          }
+          if (all >= 4 && same * 2 < all) flip.push(c);
+        }
+        for (const c of flip) side.set(c, 1 - side.get(c));
+      }
+    }
+    for (const c of cells) {
+      const t = side.get(c) === 1 ? hi : lo;
+      tone[c * 3] = t[0];
+      tone[c * 3 + 1] = t[1];
+      tone[c * 3 + 2] = t[2];
+    }
+    report.areas++;
+    report.stitches += cells.length;
+    report.tones.push(two ? 2 : 1);
+    report.ranges.push(Math.round(range));
+    next++;
+  }
+  if (!report.areas) return report;
+  const from = new Int32Array(N).fill(-1);
+  let front = [];
+  for (let c = 0; c < N; c++) if (area[c] >= 0) {
+    from[c] = c;
+    front.push(c);
+  }
+  for (let step = 0; step < REACH; step++) {
+    const nf = [];
+    for (const c of front) {
+      const gx = c % gridW, gy = c / gridW | 0;
+      for (const [u, v] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const x = gx + u, y = gy + v;
+        if (x < 0 || y < 0 || x >= gridW || y >= gridH) continue;
+        const d = y * gridW + x;
+        if (from[d] < 0 && !white[d] && area[d] !== -2) {
+          from[d] = from[c];
+          nf.push(d);
+        }
+      }
+    }
+    front = nf;
+  }
+  const toRgb = labToRgb;
+  for (let gy = 0; gy < gridH; gy++) for (let gx = 0; gx < gridW; gx++) {
+    const c = gy * gridW + gx, f = from[c];
+    if (f < 0) continue;
+    const own = [mean[f * 3], mean[f * 3 + 1], mean[f * 3 + 2]];
+    const t = [tone[f * 3], tone[f * 3 + 1], tone[f * 3 + 2]];
+    const [r, g, b] = toRgb(t);
+    const whole = area[c] >= 0;
+    for (let y = y0(gy); y < Math.max(y0(gy) + 1, y0(gy + 1)); y++) for (let x = x0(gx); x < Math.max(x0(gx) + 1, x0(gx + 1)); x++) {
+      const i = y * W + x;
+      if (!whole && Math.hypot(pl[i * 3] - own[0], pl[i * 3 + 1] - own[1], pl[i * 3 + 2] - own[2]) > NEAR) continue;
+      rgb4[i * 3] = r;
+      rgb4[i * 3 + 1] = g;
+      rgb4[i * 3 + 2] = b;
+    }
+  }
+  return report;
+}
+function labToRgb([L, A, B]) {
+  const fy = (L + 16) / 116, fx = fy + A / 500, fz = fy - B / 200;
+  const inv = (t) => t ** 3 > 8856e-6 ? t ** 3 : (t - 16 / 116) / 7.787;
+  const X = inv(fx) * 0.95047, Y = inv(fy), Z = inv(fz) * 1.08883;
+  const lin = [
+    3.2404542 * X - 1.5371385 * Y - 0.4985314 * Z,
+    -0.969266 * X + 1.8760108 * Y + 0.041556 * Z,
+    0.0556434 * X - 0.2040259 * Y + 1.0572252 * Z
+  ];
+  return lin.map((v) => {
+    const c = v <= 31308e-7 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055;
+    return Math.max(0, Math.min(255, Math.round(c * 255)));
+  });
+}
+
 // ../../supabase/functions/chart/small-outlines.ts
 var LINE_STEP = 25;
 var THIN = 0.6;
@@ -17263,7 +17482,7 @@ var dE3 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 var PALE_GROUND = 200;
 var LINE_DROP = 22;
 var PALE_STITCH = 22;
-var MIN_SHARE2 = 0.1;
+var MIN_SHARE3 = 0.1;
 var MAX_SHARE = 0.8;
 var MIN_RUN = 5;
 var REUSE = 12;
@@ -17309,7 +17528,7 @@ function traceSoftLines(src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy, pal
   const cand = new Uint8Array(N);
   for (let y = 1; y < gridH - 1; y++) for (let x = 1; x < gridW - 1; x++) {
     const i = y * gridW + x;
-    if (locked?.has(i) || !pale(grid[i]) || share[i] < MIN_SHARE2 || share[i] > MAX_SHARE) continue;
+    if (locked?.has(i) || !pale(grid[i]) || share[i] < MIN_SHARE3 || share[i] > MAX_SHARE) continue;
     let besideColour = false;
     for (const j of [i - 1, i + 1, i - gridW, i + gridW]) if (!pale(grid[j])) {
       besideColour = true;
@@ -17378,7 +17597,7 @@ function traceSoftLines(src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy, pal
   const opposite = [[-1, 0, 1, 0], [0, -1, 0, 1], [-1, -1, 1, 1], [1, -1, -1, 1], [-1, 0, 1, 1], [-1, 0, 1, -1], [0, -1, 1, 1], [0, -1, -1, 1]];
   for (let y = 1; y < gridH - 1; y++) for (let x = 1; x < gridW - 1; x++) {
     const i = y * gridW + x;
-    if (drawn[i] || locked?.has(i) || !pale(snap[i]) || share[i] < MIN_SHARE2 / 3) continue;
+    if (drawn[i] || locked?.has(i) || !pale(snap[i]) || share[i] < MIN_SHARE3 / 3) continue;
     for (const [ax, ay, bx, by] of opposite) {
       const a = (y + ay) * gridW + x + ax, b = (y + by) * gridW + x + bx;
       if (drawn[a] && drawn[b] && snap[a] === snap[b]) {
@@ -17408,9 +17627,9 @@ function lab9(r, g, b) {
   return [116 * y - 16, 500 * (x - y), 200 * (y - z)];
 }
 var dE4 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
-var REACH = 0.6;
+var REACH2 = 0.6;
 var CONTRAST2 = 28;
-var MIN_SHARE3 = 0.16;
+var MIN_SHARE4 = 0.16;
 var MIN_RUN2 = 5;
 var DARKER = 18;
 var SAME_INK2 = 25;
@@ -17425,7 +17644,7 @@ function traceDrawnLines(src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy, pa
   const L = new Float32Array(P);
   for (let i = 0; i < P; i++) L[i] = lum2(src[i * 3], src[i * 3 + 1], src[i * 3 + 2]);
   const sx = srcW / rw, sy = srcH / rh;
-  const R = Math.max(3, Math.round(Math.min(sx, sy) * REACH));
+  const R = Math.max(3, Math.round(Math.min(sx, sy) * REACH2));
   const stroke = new Uint8Array(P);
   for (let y = 0; y < srcH; y++) for (let x = 0; x < srcW; x++) {
     const i = y * srcW + x, v = L[i] + CONTRAST2;
@@ -17465,7 +17684,7 @@ function traceDrawnLines(src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy, pa
   }
   const cand = new Uint8Array(N);
   for (let i = 0; i < N; i++) {
-    if (share[i] < MIN_SHARE3 || locked?.has(i)) continue;
+    if (share[i] < MIN_SHARE4 || locked?.has(i)) continue;
     const p = paletteRgb[grid[i]];
     if (!p || lum2(...p) < lineLum[i] + DARKER) continue;
     cand[i] = 1;
@@ -17568,7 +17787,7 @@ function traceDrawnLines(src, srcW, srcH, grid, gridW, gridH, rw, rh, ox, oy, pa
     const opposite = [[-1, 0, 1, 0], [0, -1, 0, 1], [-1, -1, 1, 1], [1, -1, -1, 1], [-1, 0, 1, 1], [-1, 0, 1, -1], [0, -1, 1, 1], [0, -1, -1, 1]];
     for (let y = 1; y < gridH - 1; y++) for (let x = 1; x < gridW - 1; x++) {
       const i = y * gridW + x;
-      if (lineThreads.has(snap[i]) || locked?.has(i) || share[i] < MIN_SHARE3 / 3) continue;
+      if (lineThreads.has(snap[i]) || locked?.has(i) || share[i] < MIN_SHARE4 / 3) continue;
       for (const [ax, ay, bx, by] of opposite) {
         const a = (y + ay) * gridW + x + ax, b = (y + by) * gridW + x + bx;
         if (snap[a] === snap[b] && lineThreads.has(snap[a])) {
@@ -25916,6 +26135,7 @@ Deno.serve(async (req) => {
         console.log("redraw:", JSON.stringify(report2));
         if (chart2 && !(upload && strayShare(chart2) > UPLOAD_STRAYS)) return send(chart2);
       }
+      if (mode === "scene") console.log("calm grounds:", JSON.stringify(calmGrounds(rgb4, img.width, img.height, gridW, gridH, validShading)));
       const { chart, report } = shadeChart(rgb4, img.width, img.height, gridW, gridH, palette, SYMBOLS, most, await eyePointsPromise);
       console.log("shade:", JSON.stringify(report));
       return send(chart);

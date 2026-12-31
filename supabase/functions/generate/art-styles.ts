@@ -35,6 +35,18 @@ export const ART_STYLES: Record<string, string> = {
   // model draw pixel art; the app sizes the motif to its detail.
   pattern:
     "Drawn as one small, simple motif in a modern flat vector graphic style, like a clean sticker or icon design: bold simplified shapes, smooth even outlines of one weight, flat solid colour fills with no shading, no gradients, no texture and no highlights, three or four distinct colours, sturdy shapes with no hairline strokes or fine detail, nearly symmetrical where the subject allows, shown once only and centred with generous empty space all round. Smooth curves, not pixel art. Plain white background.",
+  // Scenes (Delaney, 31 Dec 2026): the look of a traditional hand-painted
+  // canvas, leaning heritage rather than graphic, after the stockings she
+  // likes (a woodland fox and hedgehog in snow, deer under a snowy pine, a
+  // decorated tree with holly, a hunting scene). The scene fills the whole
+  // picture, as it fills the whole canvas shape. Large areas are one calm
+  // colour: graded bands across a sky chart as stripes ("bad WordArt from
+  // 2003"). Shading is kept for the subjects, in painted patches that follow
+  // their form, as a painted canvas does it. Nothing names needlepoint,
+  // stitches or a canvas, which makes the model draw stitch texture or pixel
+  // art, and nothing names an object to draw it for, which it would draw.
+  scene:
+    "A complete scene that fills the whole picture right to every edge, with no border, frame, margin, vignette or white space, and nothing floating on a plain background. Painted as a traditional storybook scene in opaque matte gouache: lifelike animals, trees and buildings drawn with care and character, in rich natural heritage colours and soft even light. Each large area (the sky, water, a field of snow or grass) is one calm colour, never a gradient and never a series of graded bands or stripes; any shadow on it is a soft painted shape, such as the shadow under a snowdrift. The subjects have crisp clean edges and are shaded in a few tones laid as distinct painted shapes that follow their form (the folds of a cloud, clumps of pine needles, an animal's fur, the side of a hill), not in stripes. Small details such as stars, snowflakes, berries or flowers may be scattered through the scene. Charming, elegant and timeless. No washes, streaks, sheen, texture or speckle.",
   realistic:
     "Realistic painterly rendering: lifelike proportions, natural colours and convincing light and form, painted with a limited palette so each area reads as a few clear tones.",
 };
@@ -42,7 +54,7 @@ export const ART_STYLES: Record<string, string> = {
 export function artStyleText(id: unknown): string | null {
   if (typeof id !== "string" || !(id in ART_STYLES)) return null;
   // Graphic and Heritage carry their own outline and shading wording.
-  const suffix = id === "classic" || id === "pattern" ? "Distinct colour areas, no fabric or stitch texture." : id === "heritage" ? "No fabric or stitch texture." : CHARTABLE;
+  const suffix = id === "classic" || id === "pattern" ? "Distinct colour areas, no fabric or stitch texture." : id === "heritage" || id === "scene" ? "No fabric or stitch texture." : CHARTABLE;
   return `${ART_STYLES[id]} ${suffix}`;
 }
 
@@ -51,4 +63,5 @@ export const ART_STYLE_LEAD: Record<string, string> = {
   classic: "Flat vector graphic illustration of",
   heritage: "Traditional storybook gouache illustration of",
   pattern: "Flat vector graphic illustration of a single small motif of",
+  scene: "Traditional storybook gouache painting of",
 };
