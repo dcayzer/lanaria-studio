@@ -24,6 +24,9 @@
 // Pure functions on pixels and grids: no thread brand, no network.
 
 import { mendWindows } from "./small-windows.ts";
+import { across as shifted, straights, type Straights } from "./fit-picture.ts";
+import { straightShare } from "./silhouette.ts";
+import { laySlopes } from "./slopes.ts";
 import { fitStraights } from "./straight.ts";
 
 export type RedrawReport = {
@@ -40,6 +43,7 @@ export type RedrawReport = {
   parts?: number;
   /** Windows drawn again because they had come out uneven. */
   windows?: number;
+  slopes?: number;
   /** Straight sides fitted to the grid. */
   sides?: number;
 };
@@ -85,6 +89,12 @@ const PART_DE = 18;          // a small part must stand out this much
 const DOT_DE = 32;           // a dot under a sixth of a stitch must stand out this much
 const MIRROR_SHAPE = 0.045;  // share of its shape a mirrored motif may have on one side only
 const MIRROR_ODD_DOWN = 0.12; // ...top to bottom, where few things that look alike are
+const SET = 0.7;             // share of a stitch that must be one colour for a straight line to settle it
+const BESIDE = 0.08;         // share of a stitch that must be line for an outline to be drawn in it, beyond what it goes round
+const HOUSE = 0.75;          // share of its outline that runs in straight sides if a motif with a roof is a house
+const ROOF = 0.12;           // a slope this much of the picture's width is one (those of a castle's turrets are less)
+const WALLS = 17;            // with fewer straight sides than this (the sails of a boat) it is no house
+const OUTLINED = 0.6;        // share of a house's edge that is line if it is drawn in outline
 const MIRROR_LONE = 0.15;    // share of its lines that may have no twin
 const MIRROR_ODD = 0.42;     // share of the motif that may differ from its mirror image
 
@@ -148,7 +158,7 @@ function nearest(set: (i: number) => boolean, W: number, H: number): { d2: Float
   return { d2, idx };
 }
 
-const within = (m: Uint8Array, W: number, H: number, r: number): Uint8Array => {
+export const within = (m: Uint8Array, W: number, H: number, r: number): Uint8Array => {
   const { d2 } = nearest((i) => m[i] === 1, W, H), out = new Uint8Array(m.length), r2 = r * r;
   for (let i = 0; i < m.length; i++) out[i] = d2[i] <= r2 ? 1 : 0;
   return out;
@@ -660,7 +670,9 @@ function squareUp(pts: Array<[number, number]>, ring: boolean, s: number): Array
 // ------------------------------------------------------------------ redrawing
 
 /** The picture once its straight lines have been fitted: already in place, so it is not moved again. */
-type Fitted = Picture & { line: Uint8Array; darkLine: Uint8Array; sides: number; cellX: number | null; cellY: number | null };
+type Fitted = Picture & { line: Uint8Array; darkLine: Uint8Array; sides: number; cellX: number | null; cellY: number | null; house: House | null };
+/** What is known of a house once its straight lines are fitted: those, and the picture before they were, with white inside it told from the ground. */
+type House = { straight: Straights; before: Uint8Array };
 
 export function redrawMotif(
   rgbIn: Uint8Array, W: number, H: number, gridW: number, gridH: number, maxColours = MAX_REDRAW_COLOURS, fitted?: Fitted,
@@ -677,12 +689,13 @@ export function redrawMotif(
   const labAt = (k: number) => labs[k === K ? 0 : k];
 
   // A soft halo round the motif, barely off the ground's colour, is ground.
-  for (let k = 1; k < K; k++) {
+  const house = fitted?.house ?? null, halo = new Uint8Array(fitted ? 0 : N);
+  if (!house) for (let k = 1; k < K; k++) {
     if (dist(labs[k], labs[0]) >= 14) continue;
     const m = new Uint8Array(N);
     for (let i = 0; i < N; i++) m[i] = colour[i] === k ? 1 : 0;
     const body = opened(m, W, H, 0.3 * s);
-    for (let i = 0; i < N; i++) if (m[i] && !body[i]) colour[i] = 0;
+    for (let i = 0; i < N; i++) if (m[i] && !body[i]) { colour[i] = 0; if (!fitted) halo[i] = 1; }
   }
 
   // --- 1. Lines: the thin parts of a colour, darker than what they lie on, or
@@ -958,15 +971,38 @@ export function redrawMotif(
       if (v > best) { best = v; dx = tx; dy = ty; }
     }
   }
+  // A house is fitted as the shaded engine fits one (fit-picture.ts), so that
+  // its sills, its chimney and the slopes of its roof come out even too.
+  function houseOf(): House | null {
+    // The halo is only that where it is on the ground: the pale frame of a window is a frame.
+    const whole = colour.slice(), v = new Int8Array(N), { d2: fromGround } = nearest((i) => outside[i] === 1 && asRead![i] === 0, W, H);
+    for (let i = 0; i < N; i++) v[i] = halo[i] ? 1 : -1;
+    for (const b of blobs(v, W, H, true)) { let on = 0; for (const i of b.px) if (fromGround[i] <= (0.35 * s) ** 2) on++; if (on < 0.5 * b.px.length) for (const i of b.px) whole[i] = asRead![i]; }
+    let edge = 0, drawn = 0;
+    for (let i = W; i < N - W; i++) if (!outside[i] && (outside[i - 1] || outside[i + 1] || outside[i - W] || outside[i + W])) { edge++; drawn += line[i]; }
+    const st = straights(new Uint8Array(N * 3), move(whole, dx, dy, 0).slice(), W, H, gridW, gridH, labs, rgbs, () => labs.map(() => 0), move(line, dx, dy, 0), ax ? ax.cell : null, drawn > OUTLINED * edge);
+    if (!st || st.sides < WALLS || !st.slopes.some(({ sides: [v] }) => Math.abs(v.b) * (v.y1 - v.y0) >= ROOF * W)) return null;
+    // White inside the motif is not ground; what a chimney drawn square left bare is.
+    const bare = shifted(move(outside, dx, dy, 1), W, H, st.shift), was = shifted(move(whole, dx, dy, 0), W, H, st.shift), before = st.map.map((k, i) => (k ? k : bare[i] ? 0 : K)), next: number[] = [];
+    for (let i = 0; i < N; i++) if (!before[i]) next.push(i);
+    for (let i = next.pop(); i !== undefined; i = next.pop()) for (const j of [i - 1, i + 1, i - W, i + W]) if (j >= 0 && j < N && before[j] === K && was[j]) { before[j] = 0; next.push(j); }
+    return { straight: st, before };
+  }
   // Last of all, every window is looked at, and any that is uneven is drawn again.
-  const mended = (r: { drawn: Redrawn | null; report: RedrawReport }) => {
-    if (asRead && r.drawn) { const n = mendWindows(r.drawn.grid, gridW, gridH, asRead, W, H, labs, K, [dx, dy], ax ? ax.cell : null); if (n) r.report.windows = n; }
+  const mended = (r: { drawn: Redrawn | null; report: RedrawReport }, fit: Straights | null = null) => {
+    if (asRead && r.drawn) { const n = mendWindows(r.drawn.grid, gridW, gridH, asRead, W, H, labs, K, [dx + (fit ? fit.shift : 0), dy], fit ? fit.cell : ax ? ax.cell : null, fit ? fit.windows : []); if (n) r.report.windows = n; }
     return r;
   };
   if (!fitted) {
-    const there = move(colour, dx, dy, 0);
-    const fit = fitStraights(there, move(line, dx, dy, 0), W, H, sx, sy, labs.map((l) => l[0]), ax ? ax.cell : null, ay ? ay.cell : null);
-    if (fit) return mended(redrawMotif(rgbIn, W, H, gridW, gridH, maxColours, { colour: fit.map, line: fit.fit(move(line, dx, dy, 0)), darkLine: fit.fit(move(darkLine, dx, dy, 0)), labs, rgbs, sides: fit.sides, cellX: ax ? ax.cell : null, cellY: ay ? ay.cell : null }));
+    const there = move(colour, dx, dy, 0), lines = move(line, dx, dy, 0), cellX = ax ? ax.cell : null, cellY = ay ? ay.cell : null;
+    const again = (f: Omit<Fitted, "labs" | "rgbs" | "cellX" | "cellY">) => redrawMotif(rgbIn, W, H, gridW, gridH, maxColours, { ...f, labs, rgbs, cellX, cellY });
+    const built = straightShare(outside, W, H) >= HOUSE ? houseOf() : null;
+    if (built) {
+      const st = built.straight, by = (m: Uint8Array) => st.fit(shifted(move(m, dx, dy, 0), W, H, st.shift).map((v, i) => (st.redone![i] ? 0 : v)));
+      return mended(again({ colour: st.now.slice(), line: by(line), darkLine: by(darkLine), sides: st.sides, house: built }), st);
+    }
+    const fit = fitStraights(there, lines, W, H, sx, sy, labs.map((l) => l[0]), cellX, cellY);
+    if (fit) return mended(again({ colour: fit.map, line: fit.fit(lines), darkLine: fit.fit(move(darkLine, dx, dy, 0)), sides: fit.sides, house: null }));
   }
   colour = move(colour, dx, dy, 0); line = move(line, dx, dy, 0); outside = move(outside, dx, dy, 1); fill = move(fill, dx, dy, 0);
   const looseM = move(loose, dx, dy, 0);
@@ -1044,6 +1080,26 @@ export function redrawMotif(
     for (const run of runs) for (const c of run) { inside[c] = 0; grid[c] = GROUND; }
   }
 
+  // What is built of straight lines is on the stitches already, its lines with
+  // it: each stitch there is what the most of it is, and is not drawn again.
+  const LOOSE = -2, set = new Int16Array(G).fill(LOOSE), ruled = new Uint8Array(G), lineIn = cover((i) => line[i] === 1);
+  if (house) {
+    const n = new Uint32Array(K + 1), ends: Array<[number, number]> = [];
+    for (let c = 0; c < G; c++) {
+      const cx = c % gridW, cy = (c / gridW) | 0;
+      if (!house.straight.near[Math.floor((cy + 0.5) * sy) * W + Math.floor((cx + 0.5) * sx)]) continue;
+      n.fill(0);
+      for (let y = Math.ceil(cy * sy); y < (cy + 1) * sy; y++) for (let x = Math.ceil(cx * sx); x < (cx + 1) * sx; x++) { const i = y * W + x; n[outside[i] ? 0 : colour[i] || K]++; }
+      const k = n.indexOf(Math.max(...n));
+      // A line too thin to have the stitch is one the straight lines had no room for; it is drawn below.
+      if (n[k] < SET * area[c] || (lineIn[c] > 0.12 && lineIn[c] < 0.5)) { if (lineIn[c] >= 0.5 && n[k] >= 0.5 * area[c]) ends.push([c, k]); continue; }
+      if (lineIn[c] >= SET) ruled[c] = 1;
+      set[c] = k === 0 ? GROUND : k; inside[c] = k === 0 ? 0 : 1; grid[c] = set[c];
+    }
+    // The end of a line, which it does not quite fill, is the line too.
+    for (const [c, k] of ends) if ([1, -1, gridW, -gridW].some((d) => ruled[c + d] && set[c + d] === k && ruled[c + 2 * d] && set[c + 2 * d] === k)) { set[c] = k; inside[c] = 1; grid[c] = k; }
+  }
+
   const drawnOver = new Int16Array(G).fill(-1), placed = new Uint8Array(G), rim = new Uint8Array(G);
   const sk = centreLines(line, W, H), lineWidth = widthAlong(line, W, H, sk);
   report.lineWidth = Math.round((lineWidth / s) * 100) / 100;
@@ -1055,6 +1111,7 @@ export function redrawMotif(
   const nearLine = nearest((i) => line[i] === 1 && !looseM[i], W, H);
   const outlinedPx = new Uint8Array(N);
   let outlinedShapes = 0;
+  const beyond = new Map<number, number>();
   {
     const v = new Int8Array(N).fill(-1);
     for (let i = 0; i < N; i++) if (!outside[i] && !looseM[i]) v[i] = 1;
@@ -1093,17 +1150,32 @@ export function redrawMotif(
       const openRim = new Set<number>();
       for (const g of blobs(bare, gridW, gridH, true)) if (g.px.length > 3) for (const c of g.px) openRim.add(c);
       if (lineWidth < THIN_OUTLINE * s && ring.length > HEAVY_OUTLINE * mine.length && stands >= 0.8 * edgeN) continue;
+      // A thin part inside it (the front of a chimney's cap) is no ink of its outline.
+      const rimInk = new Float64Array(K + 1);
+      let rimAll = 0, usual = -1;
+      for (const i of b.px) if (line[i] && fromOutside[i] < (0.2 * s) ** 2) { rimInk[colour[i]]++; rimAll++; }
+      const most = rimInk.indexOf(Math.max(...rimInk));
+      for (const i of b.px) if (line[i] && colour[i] === most) { usual = i; break; }
+      if (usual < 0) rimAll = 0;
       outlinedShapes++;
       for (const i of b.px) outlinedPx[i] = 1;
       for (const c of ring) {
         if (openRim.has(c)) continue;
         const px = Math.round(((c / gridW | 0) + 0.5) * sy) * W + Math.round((c % gridW + 0.5) * sx);
-        const from = nearLine.idx[Math.min(N - 1, px)];
+        const near = nearLine.idx[Math.min(N - 1, px)], from = !house || rimInk[colour[near]] >= 0.1 * rimAll ? near : usual;
+        // Round something that has its stitches already (a doorstep one stitch
+        // high) it goes where it is, on the outside.
+        if (set[c] !== LOOSE && set[c] !== GROUND && !ruled[c]) {
+          const x = c % gridW, y = (c / gridW) | 0, out = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([ddx, ddy]) => at(x + ddx, y + ddy)).filter((n) => n >= 0 && !inside[n] && lineIn[n] >= BESIDE);
+          for (const n of out) beyond.set(n, colour[from]);
+          if (out.length) continue;
+        }
         drawnOver[c] = colour[from]; rim[c] = 1; placed[c] = 1;
       }
     }
   }
   report.outlined = outlinedShapes;
+  for (const [c, ink] of beyond) { drawnOver[c] = ink; rim[c] = 1; placed[c] = 1; inside[c] = 1; set[c] = LOOSE; }
 
   const looseCell = cover((i) => looseM[i] === 1);
   // --- 5. Every other line, longest first, one stitch wide. A line that would
@@ -1151,12 +1223,12 @@ export function redrawMotif(
       // has line all the way there.
       for (const end of [0, 1]) {
         const tip = end ? path[path.length - 1] : path[0], x = tip % gridW, y = (tip / gridW) | 0;
-        if (t.closed || drawnOver[tip] >= 0 || NB8.some(([fx, fy]) => { const n = at(x + fx, y + fy); return n >= 0 && drawnOver[n] >= 0; })) continue;
+        if (t.closed || drawnOver[tip] >= 0 || NB8.some(([fx, fy]) => { const n = at(x + fx, y + fy); return n >= 0 && (drawnOver[n] >= 0 || ruled[n]); })) continue;
         const [px, py] = t.pts[end ? t.pts.length - 1 : 0];
         let best: Array<[number, number]> | null = null, bd = Infinity;
         for (let fy = -3; fy <= 3; fy++) for (let fx = -3; fx <= 3; fx++) {
           const n = at(x + fx, y + fy), far = Math.max(Math.abs(fx), Math.abs(fy));
-          if (n < 0 || far < 2 || !rim[n] || drawnOver[n] < 0) continue;
+          if (n < 0 || far < 2 || ((!rim[n] || drawnOver[n] < 0) && !ruled[n])) continue;
           const qx = (x + fx + 0.5) * sx, qy = (y + fy + 0.5) * sy, l = Math.hypot(qx - px, qy - py);
           if (l >= bd || l > 4.3 * s) continue; // three stitches, on the slope
           let inLine = 0; const steps = Math.max(2, Math.ceil(l));
@@ -1204,7 +1276,12 @@ export function redrawMotif(
         if (q !== undefined && dist(labAt(p), labAt(q)) >= PART_DE) for (const c of whole) if (drawnOver[c] < 0 && grid[c] === q) grid[c] = p;
         continue;
       }
-      for (const c of path) for (const n of bold ? [c, at(c % gridW + 1, (c / gridW) | 0), at(c % gridW, ((c / gridW) | 0) + 1), at(c % gridW + 1, ((c / gridW) | 0) + 1)] : [c]) if (n >= 0 && (inside[n] || looseCell[n] > 0.04)) { drawnOver[n] = ink; placed[n] = 1; }
+      // One that is not on the stitches with the straight lines is drawn over what is.
+      const laid = path.filter((c) => ruled[c] || (set[c] !== LOOSE && [1, -1, gridW, -gridW].some((d) => ruled[c + d]))).length;
+      if (laid < 0.5 * path.length) for (const c of path) if (!ruled[c]) set[c] = LOOSE;
+      // Nor does its end run on beside a straight line, where there is no line in the picture.
+      const spare = (c: number, k: number) => Math.min(k, path.length - 1 - k) < 2 && lineIn[c] < (laid < 0.5 * path.length ? 0.02 : 0.25) && [1, -1, gridW, -gridW].some((d) => ruled[c + d]);
+      for (const [k, c] of path.entries()) if (!spare(c, k)) for (const n of bold ? [c, at(c % gridW + 1, (c / gridW) | 0), at(c % gridW, ((c / gridW) | 0) + 1), at(c % gridW + 1, ((c / gridW) | 0) + 1)] : [c]) if (n >= 0 && (inside[n] || looseCell[n] > 0.04)) { drawnOver[n] = ink; placed[n] = 1; }
       drawn++;
     }
     report.strokes = drawn; report.strokesDropped = dropped;
@@ -1212,6 +1289,7 @@ export function redrawMotif(
 
   // --- 6. Small parts that stand out keep their stitches.
   let parts = 0;
+  const dots = new Set<number>();
   {
     const v = new Int16Array(N);
     for (let i = 0; i < N; i++) v[i] = outside[i] || line[i] ? -1 : colour[i] || K;
@@ -1234,6 +1312,8 @@ export function redrawMotif(
       if (a < 0.16 && (e.long > 2.2 * e.short || edgeOut > 0.1 * n)) continue;
       const cv = new Map<number, number>();
       for (const i of b.px) cv.set(cellOf[i], (cv.get(cellOf[i]) ?? 0) + 1 / area[cellOf[i]]);
+      // On the stitches already, with the straight lines.
+      if (a >= 0.7) { let on = 0; for (const [c, w] of cv) if (set[c] !== LOOSE) on += w; if (on > 0.6 * a) continue; }
       const even = (upDown: boolean, across: boolean) => { let same = 0; for (const i of b.px) { const x = i % W, y = (i / W) | 0; if (own.has((upDown ? b.y0 + b.y1 - y : y) * W + (across ? b.x0 + b.x1 - x : x))) same++; } return same > 0.8 * b.px.length; };
       const on = [...t].sort((p, q) => q[1] - p[1])[0];
       small.push({ b, k, a, cv, cx: e.cx, cy: e.cy, dot: a < 0.7, atEdge: edgeOut > 0.1 * n, clear: touching < 0.25 * n && on[1] > 0.6 * n, on: on[0] || K, long: e.long * 0.88, short: e.short * 0.88, angle: e.angle, evenX: even(false, true), evenY: even(true, false), turns: even(true, true) });
@@ -1317,7 +1397,7 @@ export function redrawMotif(
           return !ring.some(([ddx, ddy]) => { const n = at(x + ddx, y + ddy); return n >= 0 && now(n) === p.k; });
         })).slice(0, p.a >= 0.35 ? 2 : 1).find((c) => c !== undefined);
         if (spot === undefined) continue;
-        drawnOver[spot] = p.k; placed[spot] = 1; parts++;
+        drawnOver[spot] = p.k; placed[spot] = 1; dots.add(spot); parts++;
         continue;
       }
       const mine = new Set(have);
@@ -1338,7 +1418,14 @@ export function redrawMotif(
   }
   report.parts = parts;
 
-  for (let c = 0; c < G; c++) if (drawnOver[c] >= 0) grid[c] = drawnOver[c] === 0 ? K : drawnOver[c];
+  for (let c = 0; c < G; c++) if (set[c] !== LOOSE && !dots.has(c)) { grid[c] = set[c]; placed[c] = 1; } else if (drawnOver[c] >= 0) grid[c] = drawnOver[c] === 0 ? K : drawnOver[c];
+
+  // A square corner of what is built of straight lines has its stitch, if there is line in it.
+  if (house) for (let c = 0; c < G; c++) {
+    if (inside[c] || lineIn[c] < BESIDE) continue;
+    const x = c % gridW, y = (c / gridW) | 0, ink = (X: number, Y: number) => { const n = at(X, Y); return n >= 0 && placed[n] && grid[n] !== GROUND && (ruled[n] || rim[n]) ? grid[n] : -2; };
+    for (const u of [1, -1]) for (const v of [1, -1]) { const k = ink(x + u, y); if (k !== -2 && ink(x + 2 * u, y) === k && ink(x, y + v) === k && ink(x, y + 2 * v) === k && [u, v * gridW].every((d) => [c + d, c + 2 * d].some((n) => ruled[n] || beyond.has(n)))) { grid[c] = k; placed[c] = 1; inside[c] = 1; } }
+  }
 
   const groundShare = cover((i) => outside[i] === 1);
   // --- Stray stitches: a scrap of one or two that nothing above asked for
@@ -1394,6 +1481,22 @@ export function redrawMotif(
   };
   if (oddXc) alike(false, withEdge(false, oddXc));
   if (oddYc) alike(true, withEdge(true, oddYc));
+
+  // The slopes of a roof are whole lines too (slopes.ts). White inside the
+  // motif is a colour of its own there, a shade off the ground's.
+  if (house) {
+    const st = house.straight, bare: [number, number, number] = [labs[0][0] + 0.01, labs[0][1], labs[0][2]], far: [number, number, number] = [-1e4, 0, 0];
+    const now = colour.map((k, i) => (outside[i] ? 0 : k || K)), slopes = st.slopes.map((v) => ({ ...v, bands: v.bands.map((b) => (b.k ? b : { ...b, k: K })) }));
+    // Straight lines stay where they are, with the short sides that end at a corner of one (a
+    // chimney's cap); a stitch or two on its own is only where a slope passes a side.
+    const straight = set.map((k, c) => (k > 0 && lineIn[c] >= 0.5 && grid[c] === k ? k : -1)), run = (c: number, d: number) => { const own = [c]; for (const w of [d, -d]) for (let i = c + w; straight[i] === straight[c] && own.length < 9; i += w) own.push(i); return own; };
+    const long = straight.map((k, c) => (k < 0 ? 0 : +(run(c, 1).length > 2) + 2 * +(run(c, gridW).length > 2)));
+    const firm = straight.map((k, c) => (k < 0 ? 0 : +(long[c] > 0 || run(c, 1).some((i) => long[i] & 2) || run(c, gridW).some((i) => long[i] & 1))));
+    report.slopes = laySlopes(grid, gridW, gridH, house.before, W, H, [bare, ...labs.slice(1), labs[0]], slopes, [far, ...labs.slice(1), labs[0]], GROUND, bare, st.cell, now, line, firm);
+    // A stitch or three of white that is open to the ground (the nook under a chimney's cap) is ground.
+    const v = grid.map((k) => (k === K ? 1 : -1));
+    for (const b of blobs(v, gridW, gridH, false)) if (b.px.length <= 3 && b.px.some((c) => { const x = c % gridW, y = (c / gridW) | 0; return [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([ddx, ddy]) => { const n = at(x + ddx, y + ddy); return n < 0 || grid[n] === GROUND; }); })) for (const c of b.px) grid[c] = GROUND;
+  }
 
   // Nothing is ever added: a stitch in a colour the picture has nowhere near it
   // (a chimney's, on the other side of the house) goes back to what is there.

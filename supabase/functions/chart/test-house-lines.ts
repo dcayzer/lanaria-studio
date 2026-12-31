@@ -101,24 +101,24 @@ for (const [name, chart, sizes] of ENGINES) {
   });
 }
 
-Deno.test("a window without a sill gets none from its neighbour", () => {
-  for (const n of SIZES) {
-    const c = shaded(house({ sills: [0] }), n), y0 = 772 / SIDE, y1 = 0.83;
+for (const [name, chart, sizes] of ENGINES) Deno.test(`a window without a sill gets none from its neighbour (${name})`, () => {
+  for (const n of sizes) {
+    const c = chart(house({ sills: [0] }), n), y0 = 772 / SIDE, y1 = 0.83;
     assertEquals(count(c, SHADOW, 0.6, 0.83, y0, y1, 40), 0, `none under the right window at ${n}`);
   }
 });
 
-Deno.test("trim on one slope only is charted on that slope only", () => {
-  for (const n of SIZES) for (const side of [-1, 1]) {
-    const c = shaded(house({ trims: [side], stacks: [] }), n), bare: [number, number] = side < 0 ? [0.55, 1] : [0, 0.45];
+for (const [name, chart, sizes] of ENGINES) Deno.test(`trim on one slope only is charted on that slope only (${name})`, () => {
+  for (const n of sizes) for (const side of [-1, 1]) {
+    const c = chart(house({ trims: [side], stacks: [] }), n), bare: [number, number] = side < 0 ? [0.55, 1] : [0, 0.45];
     assertEquals(count(c, TRIM, ...bare, 0, 0.45, 40), 0, `no trim on the other slope at ${n}`);
     assertEquals(count(c, SHADOW, ...bare, 0, 0.45, 40), 0, `nor its shadow at ${n}`);
   }
 });
 
-Deno.test("the two slopes of a roof, its sills and its chimney's cap are even", () => {
-  for (const n of SIZES) {
-    const c = shaded(house(), n), rows = (colour: Rgb, y: number, x0 = 0, x1 = n) => { const out: number[] = []; for (let x = x0; x < x1; x++) { const v = c.at(x, y); if (v && far(v, colour) < 45) out.push(x); } return out; };
+for (const [name, chart, sizes] of ENGINES) Deno.test(`the two slopes of a roof, its sills and its chimney's cap are even (${name})`, () => {
+  for (const n of sizes) {
+    const c = chart(house(), n), rows = (colour: Rgb, y: number, x0 = 0, x1 = n) => { const out: number[] = []; for (let x = x0; x < x1; x++) { const v = c.at(x, y); if (v && far(v, colour) < 45) out.push(x); } return out; };
     // The roof's edge starts as far in on the right as on the left, in every row down to the wall.
     const first = (y: number) => { for (let x = 0; x < n; x++) if (c.at(x, y)) return x; return -1; }, last = (y: number) => { for (let x = n - 1; x >= 0; x--) { const v = c.at(x, y); if (v && far(v, BRICK) > 45) return x; } return -1; };
     const sums = new Set<number>(), steps: number[] = [];
@@ -141,5 +141,62 @@ Deno.test("the two slopes of a roof, its sills and its chimney's cap are even", 
     for (let y = 0; y < (270 * n) / SIDE; y++) { const r = rows(BRICK, y); if (r.length) brick.push(r); }
     const wide = brick.reduce((a, b) => (b.length > a.length ? b : a)), stack = brick[Math.min(brick.length - 1, Math.ceil((60 * n) / SIDE))];
     assertEquals(stack[0] - wide[0], wide[wide.length - 1] - stack[stack.length - 1], `the cap at ${n}`);
+  }
+});
+
+// --- The same in flat artwork with a line round everything, which only Graphic draws.
+const INK: Rgb = [26, 28, 34], CREAM: Rgb = [236, 214, 160], TILE: Rgb = [96, 128, 92], PANE: Rgb = [150, 200, 220], SILL: Rgb = [250, 248, 240];
+
+/** An outlined house; `rise` is how far its roof goes up for each across, and `stack` where its chimney is, if it has one. */
+function lined({ rise = 0.95, stack = 676, sills = true, pen = 12 }: { rise?: number; stack?: number | null; sills?: boolean; pen?: number } = {}): Uint8Array {
+  const px = new Uint8Array(SIDE * SIDE * 3).fill(255), h = pen / 2, eaves = 500, half = 400, top = eaves - half * rise;
+  const put = (x: number, y: number, c: Rgb) => { if (x >= 0 && y >= 0 && x < SIDE && y < SIDE) px.set(c, (y * SIDE + x) * 3); };
+  const box = (x0: number, y0: number, x1: number, y1: number, c: Rgb) => { for (let y = Math.round(y0 - h); y < y1 + h; y++) for (let x = Math.round(x0 - h); x < x1 + h; x++) put(x, y, x < x0 + h || x >= x1 - h || y < y0 + h || y >= y1 - h ? INK : c); };
+  if (stack !== null) { box(stack - 40, 160, stack + 40, eaves - 20, BRICK); box(stack - 54, 150, stack + 54, 190, BRICK); }
+  box(170, eaves, 854, 880, CREAM);
+  const l = Math.hypot(1, rise);
+  for (let y = 0; y < eaves + h; y++) for (let x = 0; x < SIDE; x++) { // how far in from the slope, square to it
+    const d = (y - top - Math.abs(x - 512) * rise) / l;
+    if (d < -h) continue;
+    put(x, y, d < h || (d > 60 - h && d < 60 + h) || y > eaves - h ? INK : d < 60 ? TILE : CREAM);
+  }
+  box(440, 610, 584, 880, DOOR); box(410, 880, 614, 912, BASE);
+  for (const x of [226, 650]) {
+    box(x, 600, x + 148, 770, INK);
+    for (let a = 0; a < 2; a++) for (let b = 0; b < 2; b++) for (let y = 600 + h + b * 85; y < 600 + (b + 1) * 85 - h; y++) for (let u = x + h + a * 74; u < x + (a + 1) * 74 - h; u++) put(u, y, PANE);
+    if (sills) box(x - 14, 770, x + 162, 796, SILL);
+  }
+  return px;
+}
+
+Deno.test("an outlined house keeps its outline whole, its roof even and one chimney where it is", () => {
+  for (const n of FEWER) for (const [rise, stack] of [[0.95, 676], [0.95, 348], [0.72, 322], [0.72, null], [0.95, null]] as Array<[number, number | null]>) {
+    const px = lined({ rise, stack }), c = flat(px, n), what = `at ${n}, rise ${rise}, chimney ${stack}`, ink = (x: number, y: number) => { const v = c.at(x, y); return !!v && far(v, INK) < 45; };
+    allThere(px, c, "outlined house");
+    if (stack === null) assertEquals(count(c, BRICK), 0, `no chimney ${what}`);
+    else { assertEquals(count(c, BRICK, ...(stack > 512 ? [0, 0.5] : [0.5, 1]) as [number, number]), 0, `no second chimney ${what}`); assert(count(c, BRICK) >= 2, `its chimney is there ${what}`); }
+    // Whatever is next to the ground is line: nowhere does the outline have a gap in it.
+    for (let y = 1; y < n - 1; y++) for (let x = 1; x < n - 1; x++) if (c.at(x, y) && !ink(x, y)) for (const [u, v] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) assert(c.at(x + u, y + v), `no gap in the outline at ${x}, ${y} ${what}`);
+    // The side with no chimney on it: the roof goes down in steps that are as alike as whole stitches can be.
+    const way = stack === null || stack > 512 ? 1 : -1, tops: number[] = [];
+    for (let q = 0; q < Math.floor((370 * n) / SIDE); q++) { const x = Math.floor(n / 2) - way * (q + 1); for (let y = 0; y < n; y++) if (c.at(x, y)) { tops.push(y); break; } }
+    for (let q = 1; q < tops.length; q++) assert(tops[q] - tops[q - 1] >= 0 && tops[q] - tops[q - 1] <= 1 + +(rise > 0.9), `an even step at ${q} ${what}: ${tops}`);
+    for (let q = 3; q < tops.length; q++) assert(tops[q] - tops[q - 3] >= Math.floor(3 * rise) - 1 && tops[q] - tops[q - 3] <= Math.ceil(3 * rise) + 1, `even steps at ${q} ${what}: ${tops}`);
+  }
+});
+
+Deno.test("the sills of an outlined house are even, and only where they are in the picture", () => {
+  for (const n of FEWER) {
+    const c = flat(lined(), n), half = n / 2, white = (x: number, y: number) => { const v = c.at(x, y); return !!v && far(v, SILL) < 14; };
+    for (const [x0, x1] of [[0, Math.floor(half)], [Math.ceil(half), n]]) for (let y = Math.floor((740 * n) / SIDE); y < (850 * n) / SIDE; y++) {
+      const r: number[] = [], glass: number[] = [];
+      for (let x = x0; x < x1; x++) if (white(x, y)) r.push(x);
+      if (!r.length) continue;
+      for (let v = Math.floor((600 * n) / SIDE); v < y; v++) for (let x = x0; x < x1; x++) { const k = c.at(x, v); if (k && far(k, PANE) < 40) glass.push(x); }
+      assertEquals(r[r.length - 1] - r[0] + 1, r.length, `unbroken at ${n}`);
+      assertEquals(r[0] + r[r.length - 1], Math.min(...glass) + Math.max(...glass), `in the middle of its window at ${n}`);
+    }
+    const bare = flat(lined({ sills: false }), n);
+    assertEquals(count(bare, SILL, 0, 1, 0, 1, 14), 0, `no sill where there is none at ${n}`);
   }
 });

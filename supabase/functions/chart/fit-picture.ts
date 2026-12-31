@@ -7,8 +7,8 @@
 // by about a stitch at most, until its straight lines lie on the stitches
 // (straight-shaded.ts), and is charted as before. A picture with no straight lines to
 // speak of (an animal, a flower) is left exactly as it is.
-import { edgesOnly, fitStraights, inksOf, onlyEdge, SHADES, squareStacks, uprights, type Side } from "./straight-shaded.ts";
-import { readColours } from "./redraw.ts";
+import { edgesOnly, fitStraights, inksOf, onlyEdge, SHADES, squareStacks, uprights, type Box, type Side } from "./straight-shaded.ts";
+import { readColours, within } from "./redraw.ts";
 import { drawSmallWindows } from "./small-windows.ts";
 import { findSlopes, type Slope } from "./slopes.ts";
 import { rgbToLab } from "./colour-match.ts";
@@ -41,29 +41,55 @@ const MIRRORED = 0.7;
  */
 export type Fit = { rgb: Uint8Array; part: Int16Array; plain: Uint8Array; colours: Array<[number, number, number]>; drawn: Uint8Array; sides: number; slopes: Slope[]; map: Uint8Array; now: Uint8Array; labs: Array<[number, number, number]>; axis: number | null };
 
+/** The straight lines of a picture that was read in flat colours, on the stitches. `now` is `map` fitted; `shift` is how far across `map` was moved; `redone` marks what was drawn again, whose old lines are gone. */
+export type Straights = { map: Uint8Array; now: Uint8Array; near: Uint8Array; fit: (mask: Uint8Array) => Uint8Array; sides: number; slopes: Slope[]; faint: number[]; cell: number | null; shift: number; redone: Uint8Array | null; windows: Box[] };
+
+/**
+ * Fits them, for both engines: the shaded one below, and the flat one
+ * (redraw.ts), which draws the curves itself. `colour`, and `rgb` with it, has
+ * its small windows and its chimneys drawn even first. `mid` is the stitch the
+ * picture's middle is on, where that is known already, and `line` the drawn
+ * lines of flat artwork. One that is `outlined` has its windows drawn in lines
+ * too.
+ */
+export function straights(rgb: Uint8Array, colour: Uint8Array, W: number, H: number, gridW: number, gridH: number, labs: Array<[number, number, number]>, rgbs: Array<[number, number, number]>, faint: (map: Uint8Array) => number[], line: Uint8Array | null = null, mid: number | null = null, outlined = false): Straights | null {
+  const was = line && colour.slice();
+  const sx = W / gridW, sy = H / gridH, windows = drawSmallWindows(rgb, colour, W, H, sx, sy, labs, rgbs, !!line, outlined), dim = faint(colour);
+  // Whatever was round a window that was drawn again went with it.
+  const redone = was && windows.length ? was.map((k, i) => +(k !== colour[i])) : null;
+  if (redone) for (const b of windows) for (let y = Math.max(0, b.y0); y < Math.min(H, b.y1); y++) redone.fill(1, y * W + Math.max(0, b.x0), y * W + Math.min(W, b.x1));
+  const clear = redone && within(redone, W, H, 0.6 * sx);
+  squareStacks(rgb, colour, W, H, sx, sy, labs, rgbs, line ? inksOf(colour, W, H, sx, sy, labs, FAINT) : dim, line);
+  // The middle of a picture that is the same on both sides goes on the middle of a stitch.
+  const at = mid === null ? middle(uprights(edgesOnly(colour, W, H, sx, labs, dim), W, H, sx), sx, labs) : null;
+  let shift = 0, cell = mid;
+  if (at !== null) { cell = Math.round(at / sx - 0.5); shift = Math.round((cell + 0.5) * sx - at); }
+  const map = across(colour, W, H, shift), known = windows.map((b) => ({ ...b, x0: b.x0 + shift, x1: b.x1 + shift }));
+  // What was drawn again has no lines but those it was drawn with.
+  const redrawn = was && was.map((k, i) => +(k !== colour[i] || !!clear?.[i])), kept = line && redrawn && line.map((v, i) => (redrawn[i] ? 0 : v));
+  const f = fitStraights(map, kept ? across(kept, W, H, shift) : strips(map, W, H, sx, labs, dim, false), W, H, sx, sy, labs, cell, null, dim, known, !!line);
+  return f && { map, now: f.map, near: f.near, fit: f.fit, sides: f.sides, slopes: findSlopes(edgesOnly(map, W, H, sx, labs, dim), W, H, sx, sy, labs, !!line), faint: dim, cell, shift, redone: redrawn && across(redrawn, W, H, shift), windows: known };
+}
+
+/** A picture moved across by whole pixels; what comes in from beyond its side is what is at that side. */
+export function across(m: Uint8Array, W: number, H: number, by: number): Uint8Array {
+  if (!by) return m;
+  const out = new Uint8Array(m.length);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) out[y * W + x] = m[y * W + Math.max(0, Math.min(W - 1, x - by))];
+  return out;
+}
+
 export function fitPicture(picture: Uint8Array, W: number, H: number, gridW: number, gridH: number): Fit | null {
   const read = readColours(picture, W, H, COLOURS, true), rgb = picture.slice();
   if (typeof read === "string") return null;
   const { colour, labs, rgbs } = read, sx = W / gridW, sy = H / gridH, N = W * H;
-  const windows = drawSmallWindows(rgb, colour, W, H, sx, sy, labs, rgbs);
-  const faint = inksOf(colour, W, H, sx, sy, labs, FAINT);
-  squareStacks(rgb, colour, W, H, sx, sy, labs, rgbs, faint);
-  // The middle of a picture that is the same on both sides goes on the middle of a stitch.
-  const at = middle(uprights(edgesOnly(colour, W, H, sx, labs, faint), W, H, sx), sx, labs);
-  let shift = 0, cell: number | null = null;
-  if (at !== null) { cell = Math.round(at / sx - 0.5); shift = Math.round((cell + 0.5) * sx - at); }
-  const move = (m: Uint8Array) => {
-    if (!shift) return m;
-    const out = new Uint8Array(N);
-    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) out[y * W + x] = m[y * W + Math.max(0, Math.min(W - 1, x - shift))];
-    return out;
-  };
-  const map = move(colour), fit = fitStraights(map, strips(map, W, H, sx, labs, faint, false), W, H, sx, sy, labs, cell, null, faint, windows.map((b) => ({ ...b, x0: b.x0 + shift, x1: b.x1 + shift })));
+  const fit = straights(rgb, colour, W, H, gridW, gridH, labs, rgbs, (m) => inksOf(m, W, H, sx, sy, labs, FAINT));
   if (!fit) return null;
-  const out = new Uint8Array(rgb.length), one = new Uint8Array(N), now = fit.map;
+  const { now, faint, map } = fit;
+  const out = new Uint8Array(rgb.length), one = new Uint8Array(N);
   for (let k = 0; k < 3; k++) {
     for (let i = 0; i < N; i++) one[i] = rgb[i * 3 + k];
-    const f = fit.fit(move(one));
+    const f = fit.fit(across(one, W, H, fit.shift));
     for (let i = 0; i < N; i++) out[i * 3 + k] = f[i];
   }
   // By the straight lines each stitch is all of what most of it is: hairlines
@@ -111,7 +137,7 @@ export function fitPicture(picture: Uint8Array, W: number, H: number, gridW: num
     if (shaded < 0.1 * all) plain[c] = 1;
   }
   joinGlints(part, plain, gridW, gridH, labs, Array.from({ length: gridW * gridH }, (_, c) => rgbToLab(seen[c * 3] + 1e-4, seen[c * 3 + 1], seen[c * 3 + 2])));
-  return { rgb: out, part, plain, colours: rgbs, drawn: lines, sides: fit.sides, slopes: findSlopes(edgesOnly(map, W, H, sx, labs, faint), W, H, sx, sy, labs), map, now, labs, axis: cell };
+  return { rgb: out, part, plain, colours: rgbs, drawn: lines, sides: fit.sides, slopes: fit.slopes, map, now, labs, axis: fit.cell };
 }
 
 /**

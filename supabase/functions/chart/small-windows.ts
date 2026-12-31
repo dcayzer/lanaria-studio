@@ -285,8 +285,29 @@ function rectangles(p: Plan, ink: { glass: number; bar: number; frame: number; o
  * picture and its map are changed where they stand; the rectangles of the new
  * windows are returned, for the fitting to keep whole.
  */
-export function drawSmallWindows(rgb: Uint8Array, map: Uint8Array, W: number, H: number, sx: number, sy: number, labs: Lab[], rgbs: Array<[number, number, number]>): Box[] {
-  const all = findWindows(map, W, H, labs), out: Box[] = [];
+export function drawSmallWindows(rgb: Uint8Array, map: Uint8Array, W: number, H: number, sx: number, sy: number, labs: Lab[], rgbs: Array<[number, number, number]>, flat = false, outlined = false): Box[] {
+  let all = findWindows(map, W, H, labs);
+  const out: Box[] = [];
+  if (flat && all.length) {
+    // In flat artwork whatever else is in a window (its shutters, a sill with a line round it) is meant.
+    const { outer, inks, sets, near } = plans(all, map, W, sx, sy, labs, false, 0, rgb);
+    const plain = all.map((w, i) => {
+      const o = outer[i], own = [...Object.values(inks[i]), w.wall].filter((v) => v >= 0);
+      let other = 0;
+      for (let y = Math.max(0, Math.round(o.y0)); y < Math.min(H, o.y1); y++) for (let x = Math.max(0, Math.round(o.x0)); x < Math.min(W, o.x1); x++) if (!own.some((v) => near(map[y * W + x], v))) other++;
+      if (other >= 0.25 * sx * sy) return false;
+      // Panes that stand apart, each in its own frame, are not one window while there is room for the wall between them.
+      let gap = 0;
+      if (!near(inks[i].bar, w.wall)) for (let y = Math.round(w.y0); y < w.y1; y++) for (let x = Math.round(w.x0); x < w.x1; x++) if (near(map[y * W + x], w.wall)) gap++;
+      const apart = gap > (W / 500) * ((w.across - 1) * (w.y1 - w.y0) + (w.down - 1) * (w.x1 - w.x0));
+      const pitch = Math.min(w.across > 1 ? (w.x1 - w.x0) / (w.across - 0.3) / sx : Infinity, w.down > 1 ? (w.y1 - w.y0) / (w.down - 0.3) / sy : Infinity);
+      if (apart ? pitch >= ROOMFOR : outlined) return false; // any other, drawn in lines, is fitted as it is
+      // Nor is it all of the window while a surround stands round it, clear of it.
+      const ringed = (from: number, to: number, at: (u: number, d: number) => number, reach: number) => { let n = 0; for (let u = Math.round(from); u < to; u++) for (let d = 1; d < reach; d++) { const j = at(u, d); if (j >= 0 && j < W * H && map[j] !== w.wall) { n++; break; } } return n > 0.8 * (to - from); };
+      return !(ringed(o.y0, o.y1, (y, d) => y * W + Math.round(o.x0) - d, 0.9 * sx) && ringed(o.y0, o.y1, (y, d) => y * W + Math.round(o.x1) - 1 + d, 0.9 * sx) && ringed(o.x0, o.x1, (x, d) => (Math.round(o.y0) - d) * W + x, 0.9 * sy));
+    });
+    all = all.filter((_, i) => sets[i].every((j) => plain[j]));
+  }
   if (!all.length) return out;
   const { same, outer, inks, plan: least, ledges, midX, midY, near } = plans(all, map, W, sx, sy, labs, false, 0, rgb);
   const paint = (x0: number, y0: number, x1: number, y1: number, k: number) => {
@@ -316,6 +337,8 @@ export function drawSmallWindows(rgb: Uint8Array, map: Uint8Array, W: number, H:
 /** A wall's own colour is within this much of the usual one, in red, green or blue. */
 const PLAIN = 12;
 
+/** From one pane to the next there are this many stitches where each has a frame of its own: a pane of two, two lines and the wall. */
+const ROOMFOR = 4.5;
 /** Panes this many stitches across and more are looked at twice before they are drawn again... */
 const ROOMY = 4;
 /** ...and these are left as they were charted. */
@@ -327,8 +350,9 @@ const LARGE = 12;
  * the picture as it was read; `grid` the chart, in the same colours, with
  * `inner` for the ground's colour inside the motif; `by` how far the motif was
  * moved, in pixels; `axis` the stitch its middle is on, if it is mirrored.
+ * Those with one of `done` over them were drawn in whole stitches already.
  */
-export function mendWindows(grid: Int16Array, gridW: number, gridH: number, map: Uint8Array, W: number, H: number, labs: Lab[], inner: number, by: [number, number], axis: number | null): number {
+export function mendWindows(grid: Int16Array, gridW: number, gridH: number, map: Uint8Array, W: number, H: number, labs: Lab[], inner: number, by: [number, number], axis: number | null, done: Box[] = []): number {
   const sx = W / gridW, sy = H / gridH, all = findWindows(map, W, H, labs).filter((w) => Math.max((w.x1 - w.x0) / sx / w.across, (w.y1 - w.y0) / sy / w.down) < LARGE);
   if (!all.length) return 0;
   const { same, outer, inks, sets, near } = plans(all, map, W, sx, sy, labs, true);
@@ -372,7 +396,7 @@ export function mendWindows(grid: Int16Array, gridW: number, gridH: number, map:
     }
     return panes <= w.across * w.down;
   });
-  const good = same.map((_, i) => even(i)), again = same.map((_, i) => i).filter((i) => !sets[i].every((j) => good[j]) && sets[i].every((j) => only[j]));
+  const good = same.map((w, i) => done.some((b) => (w.x0 + w.x1) / 2 + by[0] > b.x0 && (w.x0 + w.x1) / 2 + by[0] < b.x1 && (w.y0 + w.y1) / 2 + by[1] > b.y0 && (w.y0 + w.y1) / 2 + by[1] < b.y1) || even(i)), again = same.map((_, i) => i).filter((i) => !sets[i].every((j) => good[j]) && sets[i].every((j) => only[j]));
   if (!again.length) return 0;
   const within = (q: Rect, x: number, y: number) => x >= q.x0 && x < q.x1 && y >= q.y0 && y < q.y1, wall = (i: number, c: number) => grid[c] >= 0 && near(k(c), same[i].wall);
   for (const i of again) {

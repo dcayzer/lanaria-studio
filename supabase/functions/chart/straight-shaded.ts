@@ -161,7 +161,7 @@ const FULL = 0.9;
  * filled in. Read as a whole, a pane with rounded corners or a streak of glare
  * across it still has four sides, and they are found where they are.
  */
-export function boxes(map: Uint8Array, W: number, H: number, sx: number, sy: number, labs: Lab[], known: Box[] = []): Box[] {
+export function boxes(map: Uint8Array, W: number, H: number, sx: number, sy: number, labs: Lab[], known: Box[] = [], thin = false): Box[] {
   type Patch = { k: number; n: number; x0: number; y0: number; x1: number; y1: number };
   const out: Box[] = [...known], N = W * H, of = new Int32Array(N).fill(-1), todo = new Int32Array(N), all: Patch[] = [];
   // The patches of one colour, and which of them touch.
@@ -188,7 +188,7 @@ export function boxes(map: Uint8Array, W: number, H: number, sx: number, sy: num
   let turn = 0;
   const keep = (g: Patch, k: number) => {
     const w = g.x1 - g.x0 + 1, h = g.y1 - g.y0 + 1;
-    if (w < 0.6 * sx || h < 0.6 * sy || (w < 1.2 * sx && h < 1.2 * sy) || w > 0.9 * W || h > 0.9 * H || g.x0 === 0 || g.y0 === 0 || g.x1 === W - 1 || g.y1 === H - 1) return;
+    if (w < 0.6 * sx || h < (thin && w > 2 * sx ? 0.25 : 0.6) * sy || (w < 1.2 * sx && h < 1.2 * sy) || w > 0.9 * W || h > 0.9 * H || g.x0 === 0 || g.y0 === 0 || g.x1 === W - 1 || g.y1 === H - 1) return;
     // How far in each row and column it reaches, so that what it holds counts as part of it.
     const l: number[] = [], r: number[] = [], t: number[] = [], b: number[] = [];
     for (let y = g.y0; y <= g.y1; y++) { let a = g.x0, z = g.x1; while (a <= z && mine[of[y * W + a]] !== turn) a++; while (z > a && mine[of[y * W + z]] !== turn) z--; if (a <= z) { l.push(a); r.push(z); } }
@@ -218,7 +218,7 @@ export function boxes(map: Uint8Array, W: number, H: number, sx: number, sy: num
 }
 
 type Edge = { x: number; to: number; long: number; left: number; right: number; spans: Array<[number, number]> };
-type Gap = { i: number; j: number; w: number; line: boolean; n: number; k: number; tall: number; least: number; set: boolean };
+type Gap = { i: number; j: number; w: number; line: boolean; drawn: boolean; n: number; k: number; tall: number; least: number; set: boolean };
 
 /** With fewer straight sides than this there is nothing to keep in step (a house has forty, a mug ten). */
 const FEW_SIDES = 14;
@@ -245,7 +245,7 @@ const SQUEEZE = 6;
  * is part of a drawn line; `labs` are the colours; `mirror` is the stitch the motif's middle is on;
  * `posts` are the four sides of each thing that stands in the middle of another (withPosts).
  */
-export function place(sides: Side[], map: ArrayLike<number>, line: Uint8Array, W: number, s: number, labs: Lab[], mirror: number | null, bands: number[] = [], known: Box[] = [], posts: Side[][] = []): Edge[] {
+export function place(sides: Side[], map: ArrayLike<number>, line: Uint8Array, W: number, s: number, labs: Lab[], mirror: number | null, bands: number[] = [], known: Box[] = [], posts: Side[][] = [], even = false): Edge[] {
   const light = labs.map((l) => l[0]), akin = (a: number, b: number) => a === b || apart(labs[a], labs[b]) < SHADES;
   // Sides in one line with each other (the panes of one column) move as one.
   // Those of windows drawn in whole stitches go only with each other: the door
@@ -273,7 +273,9 @@ export function place(sides: Side[], map: ArrayLike<number>, line: Uint8Array, W
   const gaps: Gap[] = [];
   for (let i = 0; i < E; i++) for (let j = i + 1; j < E; j++) {
     const [lo, hi] = shared(edges[i], edges[j]);
-    if (hi - lo < 0.7 * s) continue;
+    // Two short ones side by side (the end of a sill) are neighbours too, but not two that only pass each other.
+    const short = Math.min(...[edges[i], edges[j]].map((e) => e.spans.reduce((t, [a, b]) => t + b - a, 0)));
+    if (hi - lo < (even && hi - lo > 0.6 * short ? 0.25 : 0.7) * s) continue;
     // Only neighbours: one colour, or shades of it, all the way from one to the other.
     if (edges.some((e, q) => q > i && q < j && e.x - edges[i].x > 0.1 && edges[j].x - e.x > 0.1 && e.spans.some(([a, b]) => a <= (lo + hi) / 2 && b >= (lo + hi) / 2))) continue;
     const x0 = Math.round(edges[i].x * s) + 1, x1 = Math.round(edges[j].x * s) - 2, w = edges[j].x - edges[i].x;
@@ -294,7 +296,7 @@ export function place(sides: Side[], map: ArrayLike<number>, line: Uint8Array, W
     // The wall between two windows is no line, but there is always some of it.
     const inkedAll = x1 >= x0 && !firm.has(edges[i]) && !firm.has(edges[j]) && ((inked > 0.6 * (x1 - x0 + 1) && w < 2.7) || (w < 4.5 && hi - lo > 2.5 * w * s && light[edges[i].left] - light[k] > 15 && light[edges[j].right] - light[k] > 15)
       || (w < BOLD && hi - lo > 1.5 * w * s && akin(edges[i].left, edges[j].right) && !akin(k, edges[i].left) && !akin(k, edges[j].right)));
-    gaps.push({ i, j, w, line: inkedAll, n: inkedAll ? (w < BOLD ? 1 : Math.max(1, Math.floor(w + 0.35))) : 0, k, tall: (hi - lo) / s,
+    gaps.push({ i, j, w, line: inkedAll, drawn: inkedAll && inked > 0.6 * (x1 - x0 + 1), n: inkedAll ? (w < BOLD ? 1 : Math.max(1, Math.floor(w + 0.35))) : 0, k, tall: (hi - lo) / s,
       least: between ? 1 : w < STEP ? 0 : w < 1 && !akin(edges[i].left, edges[j].right) && Math.min(apart(labs[k], labs[edges[i].left]), apart(labs[k], labs[edges[j].right])) < SLIGHT ? 0.5 : 1, set: together });
     if (inkedAll) bands.push(w);
   }
@@ -321,6 +323,10 @@ export function place(sides: Side[], map: ArrayLike<number>, line: Uint8Array, W
   }
   const level: Array<[number, number]> = [];
   for (let i = 0; i < E; i++) for (let j = i + 1; j < E && want[j] - want[i] < 0.4; j++) { const [a, b] = shared(edges[i], edges[j]); if (Math.abs(want[i] - want[j]) < 0.2 && (b < 0 || b - a < 0.2 * s)) level.push([i, j]); }
+  // A short one that goes on where a long one ends (a shadow at the foot of a wall) is on its line.
+  const goes: Array<[number, number]> = [];
+  if (even) for (let i = 0; i < E; i++) for (let j = 0; j < E; j++) if (Math.abs(edges[i].x - edges[j].x) < 0.2 && edges[i].long > 6 && edges[i].long > 3 * edges[j].long && (edges[i].left === edges[j].left || edges[i].right === edges[j].right) && shared(edges[i], edges[j])[1] < 0.2 * s
+    && edges[i].spans.some(([a, b]) => edges[j].spans.some(([c, d]) => Math.max(a, c) - Math.min(b, d) < 0.5 * s))) goes.push([i, j]);
   // One a little inside another that goes on where it ends (a plinth under a wall) is never outside it.
   const inside: Array<[number, number]> = [];
   for (let i = 0; i < E; i++) for (let j = i + 1; j < E && want[j] - want[i] < 0.8; j++) if (want[j] - want[i] > 0.05 && edges[i].spans.some(([a, b]) => edges[j].spans.some(([c, d]) => Math.max(a, c) - Math.min(b, d) < s && Math.min(b, d) - Math.max(a, c) < 0.2 * s))) inside.push([i, j]);
@@ -331,6 +337,12 @@ export function place(sides: Side[], map: ArrayLike<number>, line: Uint8Array, W
     twin[i] = b;
   }
   for (let i = 0; i < E; i++) if (twin[i] >= 0 && twin[twin[i]] !== i) twin[i] = -1;
+  // A line whose one side has a twin has the other side's too.
+  if (even) for (const g of gaps) if (g.drawn) for (const [a, b] of [[g.i, g.j], [g.j, g.i]]) {
+    if (twin[a] < 0 || twin[b] >= 0) continue;
+    const h = gaps.find((v) => v.drawn && (v.i === twin[a] || v.j === twin[a])), c = h ? (h.i === twin[a] ? h.j : h.i) : -1;
+    if (c >= 0 && c !== b && twin[c] < 0 && Math.abs(2 * mirror! + 1 - want[b] - want[c]) < 0.5) { twin[b] = c; twin[c] = b; }
+  }
   // What stands in the middle is the same on both sides, whatever is beside it.
   if (mirror !== null) for (const q of posts) if (q.length === 2) { const [i, j] = q.map(edgeOf); const clear = (a: number) => !edges.some((e, b) => b !== a && Math.abs(e.x - edges[a].x) < 0.6 && Math.abs(e.x - edges[a].x) > 0.1 && shared(e, edges[a])[1] >= 0); if (i >= 0 && j >= 0 && i !== j && twin[i] < 0 && twin[j] < 0 && clear(i) && clear(j)) { twin[i] = j; twin[j] = i; } }
   // A window is mirrored as a whole in another window (or in itself), or not at all.
@@ -357,6 +369,7 @@ export function place(sides: Side[], map: ArrayLike<number>, line: Uint8Array, W
     terms.push({ on: q, cost: () => 2 * ALIKE * (Math.min(3, Math.abs(to[c] - to[a] - to[b] + to[d])) + (out && (to[c] <= to[a] || to[d] >= to[b]) ? 1 : 0)) });
   }
   for (const [i, j] of level) terms.push({ on: [i, j], cost: () => LEVEL * Math.min(2, Math.abs(to[i] - to[j])) });
+  for (const [i, j] of goes) terms.push({ on: [i, j], cost: () => 3 * LEVEL * Math.min(2, Math.abs(to[i] - to[j])) });
   for (const [i, j] of inside) terms.push({ on: [i, j], cost: () => 6 * LEVEL * Math.max(0, to[i] - to[j]) });
   for (const w of own) for (let q = 1; q < w.length; q++) { const i = w[q - 1], j = w[q], n = Math.round(edges[j].x - edges[i].x); terms.push({ on: [i, j], cost: () => HARD * Math.abs(to[j] - to[i] - n) }); }
   const touching: number[][] = edges.map(() => []);
@@ -397,12 +410,22 @@ export function place(sides: Side[], map: ArrayLike<number>, line: Uint8Array, W
   for (let pass = 0; pass < 12; pass++) {
     let any = false;
     for (const g of groups) for (const by of [1, -1]) if (tryMove(g, by)) any = true;
+    // Where there is still no room for something (a pair of shutters), both ends of the house give way at once.
+    if (even && !any && terms.some((t) => t.cost() >= HARD)) for (let i = 1; i < E && !any; i++) for (let j = i; j < E && !any; j++) {
+      const all = new Map<number, number>();
+      for (let q = 0; q < i; q++) all.set(q, -1);
+      for (let q = j; q < E; q++) all.set(q, 1);
+      any = tryAll(all);
+    }
     for (const c of rows) for (const by of [1, -1]) for (let hold = 0; hold <= c.length; hold++) for (const reach of [0, 1, 2, 3, 5, 8]) if (grow(c, by, hold, reach)) any = true;
     if (!any) break;
   }
   edges.forEach((e, i) => { e.to = to[i]; });
   // The two sides of a line move together, for as long as either is straight.
-  for (const g of gaps) if (g.line) { const both = [...edges[g.i].spans, ...edges[g.j].spans]; edges[g.i].spans = both; edges[g.j].spans = both; }
+  if (even) { // no further than that: what is next to the line is not the line
+    const own = edges.map((e) => e.spans.slice());
+    for (const g of gaps) if (g.drawn) { edges[g.i].spans.push(...own[g.j]); edges[g.j].spans.push(...own[g.i]); }
+  } else for (const g of gaps) if (g.line) { const both = [...edges[g.i].spans, ...edges[g.j].spans]; edges[g.i].spans = both; edges[g.j].spans = both; }
   return edges;
 }
 
@@ -451,7 +474,7 @@ export const turned = <T extends Uint8Array>(m: T, W: number, H: number): Uint8A
  * do the same to a mask of it; or null if it has none to speak of. `faint`
  * is from inksOf, `known` rectangles already found.
  */
-export function fitStraights(map: Uint8Array, line: Uint8Array, W: number, H: number, sx: number, sy: number, labs: Lab[], mirrorX: number | null, mirrorY: number | null, faint: number[], known: Box[] = []): { map: Uint8Array; fit: (mask: Uint8Array) => Uint8Array; near: Uint8Array; sides: number } | null {
+export function fitStraights(map: Uint8Array, line: Uint8Array, W: number, H: number, sx: number, sy: number, labs: Lab[], mirrorX: number | null, mirrorY: number | null, faint: number[], known: Box[] = [], even = false): { map: Uint8Array; fit: (mask: Uint8Array) => Uint8Array; near: Uint8Array; sides: number } | null {
   const lT = turned(line, W, H);
   const mX = edgesOnly(map, W, H, sx, labs, faint, mirrorX), mT = edgesOnly(turned(map, W, H), H, W, sy, labs, faint);
   // Only what is built of straight lines: an upright side that ends in a corner
@@ -470,8 +493,43 @@ export function fitStraights(map: Uint8Array, line: Uint8Array, W: number, H: nu
     rects.splice(a, 1);
   }
   const posts: Side[][] = [];
-  const ups = withPosts(withBoxes(uprights(mX, W, H, sx), boxSides(rects, clean, W, H), sx), mX, W, H, sx, sy, labs, mirrorX, posts);
-  const levels = withBoxes(uprights(mT, H, W, sy), boxSides(rects.map((b) => ({ x0: b.y0, y0: b.x0, x1: b.y1, y1: b.x1, k: b.k })), turned(clean, W, H), H, W), sy);
+  const ups = withPosts(withBoxes(uprights(mX, W, H, sx), boxSides(rects, clean, W, H), sx, even ? labs : null), mX, W, H, sx, sy, labs, mirrorX, posts);
+  const levels = withBoxes(uprights(mT, H, W, sy), boxSides(rects.map((b) => ({ x0: b.y0, y0: b.x0, x1: b.y1, y1: b.x1, k: b.k })), turned(clean, W, H), H, W), sy, even ? labs : null);
+  // The side of a part, or the far side of the line drawn round it, which is
+  // short at the end of a sill or of a chimney's cap and may be missed there.
+  const beyond = (x: number, way: number, top: number, foot: number): Side => {
+    const row = Math.round((top + foot) / 2) * W, from = Math.round(x) + (way > 0 ? 1 : -2), k = map[row + from];
+    let n = from;
+    while (n > 0 && n < W - 1 && map[row + n] === k) n += way;
+    const out = Math.abs(n - from) < 1.3 * sx && line[row + from] ? (way > 0 ? n : n + 1) : x;
+    const at = (v: number) => {
+      let u = ups.find((o) => Math.abs(o.x - v) < 0.15 * sx && Math.min(o.b, foot) - Math.max(o.a, top) > 0.5 * (foot - top) && o.b - o.a < foot - top + 1.7 * sy);
+      if (!u) { u = { x: v, a: Math.round(top), b: Math.round(foot) - 1, left: map[row + Math.round(v) - 1], right: map[row + Math.round(v)] }; ups.push(u); }
+      return u;
+    };
+    at(x);
+    return at(out);
+  };
+  // A chimney and its cap go by the lines round them.
+  if (even) for (const q of posts) if (q.length === 4 && (mirrorX === null || Math.abs((q[0].x + q[1].x) / 2 / sx - mirrorX - 0.5) > 0.5)) for (const i of [0, 2]) {
+    const [l, r] = [q[i], q[i + 1]], row = ((Math.max(l.a, r.a) + Math.min(l.b, r.b)) >> 1) * W;
+    const top = Math.max(l.a, r.a), foot = Math.min(l.b, r.b) + 1;
+    // From the near side of the line, whichever of the two these are.
+    let x0 = Math.round(l.x), x1 = Math.round(r.x);
+    if (line[row + x0 + 1] && line[row + x1 - 2]) { while (x0 < l.x + 1.3 * sx && map[row + x0] === map[row + Math.round(l.x) + 1]) x0++; while (x1 > r.x - 1.3 * sx && map[row + x1 - 1] === map[row + Math.round(r.x) - 2]) x1--; }
+    if (x1 - x0 < 0.5 * sx || !line[row + x0 - 2] || !line[row + x1 + 1]) continue;
+    q[i] = beyond(x0, -1, top, foot); q[i + 1] = beyond(x1, 1, top, foot);
+  }
+  // A sill stands out as far on one side of its window as on the other.
+  if (even) for (const r of boxes(map, W, H, sx, sy, labs, [], true)) {
+    if (r.y1 - r.y0 > 2.5 * sy || r.x1 - r.x0 < 2 * (r.y1 - r.y0) || r.x1 - r.x0 > 12 * sx || known.some((b) => r.x0 < b.x1 && r.x1 > b.x0 && r.y0 < b.y1 && r.y1 > b.y0)) continue;
+    const over = (p: Side, q: Side) => q.x > p.x && Math.abs(p.x + q.x - r.x0 - r.x1) < 0.3 * sx && Math.abs(q.x - p.x - r.x1 + r.x0) < 3 * sx && apart(labs[p.left], labs[q.right]) < SHADES && [p, q].every((u) => Math.abs(u.b - r.y0) < 1.3 * sy && (u.a + u.b) / 2 < r.y0 - 0.5 * sy);
+    let best: [Side, Side] | null = null;
+    for (const p of ups) for (const q of ups) if (over(p, q) && (!best || q.x - p.x > best[1].x - best[0].x)) best = [p, q];
+    if (!best) continue;
+    const q = [beyond(r.x0, -1, r.y0, r.y1), beyond(r.x1, 1, r.y0, r.y1)];
+    posts.push(q[0].x < best[0].x ? [...q, ...best] : [...best, ...q]);
+  }
   const nearX = 0.6 * sx, nearY = 0.6 * sy;
   const corner = (x: number, y: number) => levels.some((v) => Math.abs(v.x - y) < nearY && x > v.a - nearX && x < v.b + nearX);
   const cornerT = (y: number, x: number) => ups.some((u) => Math.abs(u.x - x) < nearX && y > u.a - nearY && y < u.b + nearY);
@@ -509,8 +567,15 @@ export function fitStraights(map: Uint8Array, line: Uint8Array, W: number, H: nu
   // One with a twin across the middle of the picture that is fitted is too.
   const paired = (all: Side[], kept: Side[]) => mirrorX === null ? kept : all.filter((u) => kept.includes(u) || kept.some((v) => Math.abs(u.x + v.x - (2 * mirrorX + 1) * sx) < 0.35 * sx && Math.min(u.b, v.b) - Math.max(u.a, v.a) > 0.7 * Math.max(u.b - u.a, v.b - v.a) && apart(labs[u.left], labs[v.right]) < SHADES && apart(labs[u.right], labs[v.left]) < SHADES));
   const sure = whole(ups, along(ups, ups.filter((u) => barsX.has(u) || built(u, corner, sy)), sx), line, W, sx), flat = whole(levels, along(levels, levels.filter((v) => barsY.has(v) || built(v, cornerT, sx)), sy), lT, H, sy);
-  const across = place(whole(ups, along(ups, paired(ups, ups.filter((u) => sure.includes(u) || posts.some((q) => q.includes(u)))), sx), line, W, sx), mX, line, W, sx, labs, mirrorX, bands, known, posts);
-  const down = place(whole(levels, along(levels, levels.filter((v) => flat.includes(v) || foot(v)), sy), lT, H, sy), mT, lT, H, sy, labs, mirrorY, bands, known.map((b) => ({ ...b, x0: b.y0, y0: b.x0, x1: b.y1, y1: b.x1 })));
+  // In what is built of them, a drawn line that ends in one corner is straight too (the side of a chimney, down to the roof).
+  const drawn = (u: Side, meets: (x: number, y: number) => boolean, lines: Uint8Array, width: number, s: number) => {
+    if (!even || u.b - u.a < 1.2 * s || (!meets(u.x, u.a) && !meets(u.x, u.b + 1))) return false;
+    let n = 0;
+    for (let y = u.a; y <= u.b; y++) for (const x of [Math.round(u.x) - 3, Math.round(u.x) + 2]) if (x >= 0 && x < width && lines[y * width + x]) { n++; break; }
+    return n > 0.8 * (u.b - u.a + 1);
+  };
+  const across = place(whole(ups, along(ups, paired(ups, ups.filter((u) => sure.includes(u) || posts.some((q) => q.includes(u)) || drawn(u, corner, line, W, sx))), sx), line, W, sx), mX, line, W, sx, labs, mirrorX, bands, known, posts, even);
+  const down = place(whole(levels, along(levels, levels.filter((v) => flat.includes(v) || foot(v) || drawn(v, cornerT, lT, H, sy)), sy), lT, H, sy), mT, lT, H, sy, labs, mirrorY, bands, known.map((b) => ({ ...b, x0: b.y0, y0: b.x0, x1: b.y1, y1: b.x1 })), [], even);
   // Whether it is built of straight lines goes by those that are sure to be.
   const real = [...across.filter((e) => sure.some((u) => Math.abs(u.x / sx - e.x) < 0.25)), ...down.filter((e) => flat.some((u) => Math.abs(u.x / sy - e.x) < 0.25))];
   if (real.length < FEW_SIDES) return null;
@@ -526,6 +591,15 @@ export function fitStraights(map: Uint8Array, line: Uint8Array, W: number, H: nu
   for (const q of posts) if (q.length === 4 && !known.some((b) => Math.abs(b.x0 - q[0].x) < 3 && Math.abs(b.y0 - q[0].a) < 3)) for (const e of down) for (const v of e.spans) {
     const x0 = Math.round(q[0].x), x1 = Math.round(q[1].x) - 1;
     if ([q[0].a, q[0].b + 1].some((y) => Math.abs(e.x * sy - y) < 0.4 * sy) && Math.min(v[1], x1) - Math.max(v[0], x0) > 0.5 * (x1 - x0)) { v[0] = Math.min(v[0], x0); v[1] = Math.max(v[1], x1); }
+  }
+  // A drawn line is moved for all of its length: the eaves run on past the wall under them.
+  if (even) for (const e of down) for (const y of [Math.round(e.x * sy) - 3, Math.round(e.x * sy) + 2]) {
+    if (y < 0 || y >= H) continue;
+    for (const v of e.spans) {
+      const mid = (v[0] + v[1]) >> 1;
+      if (!line[y * W + mid] || !line[y * W + v[0]] || !line[y * W + v[1]]) continue;
+      for (const [i, way] of [[0, -1], [1, 1]]) for (let q = 0; q < 4 * sx && v[i] + way >= 0 && v[i] + way < W && line[y * W + v[i] + way]; q++) v[i] += way;
+    }
   }
   // Level sides end at upright ones, which have moved by the time these do.
   const moved = (v: number) => { let b = v, bd = 0.6 * sx; for (const e of across) { const d = Math.abs(e.x * sx - v); if (d < bd) { bd = d; b = e.to * sx; } } return b; };
@@ -550,8 +624,10 @@ function boxSides(rects: Box[], map: Uint8Array, W: number, H: number): Side[] {
 }
 
 /** The sides of the rectangles, and of the rest whatever is not one of those already. */
-function withBoxes(sides: Side[], of: Side[], s: number): Side[] {
-  return [...of, ...sides.filter((u) => !of.some((v) => Math.abs(u.x - v.x) < 0.25 * s && Math.min(u.b, v.b) - Math.max(u.a, v.a) > 0.6 * (u.b - u.a)))];
+function withBoxes(sides: Side[], of: Side[], s: number, labs: Lab[] | null = null): Side[] {
+  // In flat artwork the two sides of a thin line are told apart by what is beside them.
+  const other = (u: Side, v: Side) => !!labs && Math.abs(u.x - v.x) > 0.1 * s && (apart(labs[u.left], labs[v.left]) > SHADES || apart(labs[u.right], labs[v.right]) > SHADES);
+  return [...of, ...sides.filter((u) => !of.some((v) => Math.abs(u.x - v.x) < 0.25 * s && !other(u, v) && Math.min(u.b, v.b) - Math.max(u.a, v.a) > 0.6 * (u.b - u.a)))];
 }
 
 type Part = { x0: number; x1: number; a: number; b: number; n: number; s0: number; s1: number; strip: [number, number]; k: number };
@@ -605,7 +681,7 @@ const FLUSH = 0.35;
  * of it, are part of it where they are less than a stitch. `rgb` and `map` are
  * changed where they stand.
  */
-export function squareStacks(rgb: Uint8Array, map: Uint8Array, W: number, H: number, sx: number, sy: number, labs: Lab[], rgbs: Array<[number, number, number]>, faint: number[]) {
+export function squareStacks(rgb: Uint8Array, map: Uint8Array, W: number, H: number, sx: number, sy: number, labs: Lab[], rgbs: Array<[number, number, number]>, faint: number[], line: Uint8Array | null = null) {
   const seen = edgesOnly(map, W, H, sx, labs, faint), akin = (a: number, b: number) => a === b || apart(labs[a], labs[b]) < SHADES;
   const put = (j: number, k: number) => { map[j] = k; for (let c = 0; c < 3; c++) rgb[j * 3 + c] = rgbs[k][c]; };
   for (const [g, h] of stacks(partsOf(seen, W, H, sx, sy, labs), seen, W, sx, sy, labs)) {
@@ -616,6 +692,9 @@ export function squareStacks(rgb: Uint8Array, map: Uint8Array, W: number, H: num
     const from = (q: Part, way: number) => way > 0 ? Math.round(q.x0) : Math.round(q.x1) - 1;
     // How wide the shade down a side is.
     const shade = (q: Part, way: number, y: number) => { let n = from(q, way); const end = Math.round((q.x0 + q.x1) / 2); while (n !== end && !akin(map[y * W + n], map[y * W + end])) n += way; return way * (n - from(q, way)); };
+    // One with a line drawn down both its sides has no soft edge.
+    const inked = (way: number) => [g, h].some((q) => { let n = 0; for (let y = q.a; y <= q.b; y++) for (let d = -0.2 * sx; d < 0.8 * sx; d++) { const x = Math.round(from(q, way) - way * d); if (x >= 0 && x < W && line![y * W + x]) { n++; break; } } return n > 0.5 * (q.b - q.a + 1); });
+    if (line && inked(1) && inked(-1)) continue;
     for (const way of [1, -1]) {
       let cap = [g.a, g.b];
       const keep = [g, h].every((q) => shade(q, way, (q.a + q.b) >> 1) >= 0.75 * sx);
