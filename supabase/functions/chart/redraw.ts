@@ -23,6 +23,7 @@
 //
 // Pure functions on pixels and grids: no thread brand, no network.
 
+import { mendWindows } from "./small-windows.ts";
 import { fitStraights } from "./straight.ts";
 
 export type RedrawReport = {
@@ -37,6 +38,8 @@ export type RedrawReport = {
   strokes?: number;
   strokesDropped?: number;
   parts?: number;
+  /** Windows drawn again because they had come out uneven. */
+  windows?: number;
   /** Straight sides fitted to the grid. */
   sides?: number;
 };
@@ -669,7 +672,7 @@ export function redrawMotif(
   const read = fitted ?? readColours(rgbIn, W, H, Math.min(maxColours, MAX_REDRAW_COLOURS));
   if (typeof read === "string") return no(read);
   let colour = read.colour;
-  const { labs, rgbs } = read;
+  const { labs, rgbs } = read, asRead = fitted ? null : colour.slice();
   const K = labs.length; // index K below: the ground's colour inside the motif (a white rabbit, an eye's white)
   const labAt = (k: number) => labs[k === K ? 0 : k];
 
@@ -955,10 +958,15 @@ export function redrawMotif(
       if (v > best) { best = v; dx = tx; dy = ty; }
     }
   }
+  // Last of all, every window is looked at, and any that is uneven is drawn again.
+  const mended = (r: { drawn: Redrawn | null; report: RedrawReport }) => {
+    if (asRead && r.drawn) { const n = mendWindows(r.drawn.grid, gridW, gridH, asRead, W, H, labs, K, [dx, dy], ax ? ax.cell : null); if (n) r.report.windows = n; }
+    return r;
+  };
   if (!fitted) {
     const there = move(colour, dx, dy, 0);
     const fit = fitStraights(there, move(line, dx, dy, 0), W, H, sx, sy, labs.map((l) => l[0]), ax ? ax.cell : null, ay ? ay.cell : null);
-    if (fit) return redrawMotif(rgbIn, W, H, gridW, gridH, maxColours, { colour: fit.map, line: fit.fit(move(line, dx, dy, 0)), darkLine: fit.fit(move(darkLine, dx, dy, 0)), labs, rgbs, sides: fit.sides, cellX: ax ? ax.cell : null, cellY: ay ? ay.cell : null });
+    if (fit) return mended(redrawMotif(rgbIn, W, H, gridW, gridH, maxColours, { colour: fit.map, line: fit.fit(move(line, dx, dy, 0)), darkLine: fit.fit(move(darkLine, dx, dy, 0)), labs, rgbs, sides: fit.sides, cellX: ax ? ax.cell : null, cellY: ay ? ay.cell : null }));
   }
   colour = move(colour, dx, dy, 0); line = move(line, dx, dy, 0); outside = move(outside, dx, dy, 1); fill = move(fill, dx, dy, 0);
   const looseM = move(loose, dx, dy, 0);
@@ -1386,5 +1394,5 @@ export function redrawMotif(
   report.used = true;
   const colours = [...rgbs, rgbs[0]];
   report.colours = new Set([...grid].filter((k) => k !== GROUND)).size;
-  return { drawn: { grid, placed, colours, ground: rgbs[0] }, report };
+  return mended({ drawn: { grid, placed, colours, ground: rgbs[0] }, report });
 }

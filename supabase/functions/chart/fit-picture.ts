@@ -9,6 +9,7 @@
 // speak of (an animal, a flower) is left exactly as it is.
 import { edgesOnly, fitStraights, inksOf, onlyEdge, SHADES, uprights, type Side } from "./straight-shaded.ts";
 import { readColours } from "./redraw.ts";
+import { drawSmallWindows } from "./small-windows.ts";
 import { rgbToLab } from "./colour-match.ts";
 
 /** The colours the picture is read in to find its lines. */
@@ -38,10 +39,11 @@ const MIRRORED = 0.7;
  */
 export type Fit = { rgb: Uint8Array; part: Int16Array; plain: Uint8Array; colours: Array<[number, number, number]>; drawn: Uint8Array; sides: number };
 
-export function fitPicture(rgb: Uint8Array, W: number, H: number, gridW: number, gridH: number): Fit | null {
-  const read = readColours(rgb, W, H, COLOURS, true);
+export function fitPicture(picture: Uint8Array, W: number, H: number, gridW: number, gridH: number): Fit | null {
+  const read = readColours(picture, W, H, COLOURS, true), rgb = picture.slice();
   if (typeof read === "string") return null;
   const { colour, labs, rgbs } = read, sx = W / gridW, sy = H / gridH, N = W * H;
+  const windows = drawSmallWindows(rgb, colour, W, H, sx, sy, labs, rgbs);
   const faint = inksOf(colour, W, H, sx, sy, labs, FAINT);
   // The middle of a picture that is the same on both sides goes on the middle of a stitch.
   const at = middle(uprights(edgesOnly(colour, W, H, sx, labs, faint), W, H, sx), sx, labs);
@@ -53,7 +55,7 @@ export function fitPicture(rgb: Uint8Array, W: number, H: number, gridW: number,
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) out[y * W + x] = m[y * W + Math.max(0, Math.min(W - 1, x - shift))];
     return out;
   };
-  const map = move(colour), fit = fitStraights(map, strips(map, W, H, sx, labs, faint, false), W, H, sx, sy, labs, cell, null, faint);
+  const map = move(colour), fit = fitStraights(map, strips(map, W, H, sx, labs, faint, false), W, H, sx, sy, labs, cell, null, faint, windows.map((b) => ({ ...b, x0: b.x0 + shift, x1: b.x1 + shift })));
   if (!fit) return null;
   const out = new Uint8Array(rgb.length), one = new Uint8Array(N), now = fit.map;
   for (let k = 0; k < 3; k++) {
