@@ -4,7 +4,7 @@ import { findHandBorder } from "@/data/hand-charted-borders";
 import { borderFitAdvice, type CanvasOption } from "@/lib/border-fit";
 import { useProgressSync, type ProgressRemote } from "@/lib/progress-sync";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement } from "react";
 import { ImageCropFrame, type ImageCropFrameHandle, type NormRect } from "@/components/ImageCropFrame";
 import { ellipseScale, fillRect, scanSubject, type SubjectScan } from "@/lib/subject-fit";
 import { checkCanvasFit, MIN_LETTERING_STITCHES, type CanvasAdvice, type FitWarning } from "@/lib/detail-fit";
@@ -136,7 +136,7 @@ import { gridToSnapshot, snapshotToGrid } from "@/lib/progress-bridge";
 import { listStash, type StashRow } from "@/lib/thread-stash-store";
 import { freshLinks, referenceForSave, storeImage, withFreshThumbnails } from "@/lib/stored-images";
 import { ART_STYLES, SCENE_LOOK, SHADED_ART_STYLES, isArtStyle, type ArtStyleId } from "@/lib/art-styles";
-import { areaAspect, coverSource, cuffCentre, generationSize, sceneArea, sceneComposition } from "@/lib/scene-area";
+import { areaAspect, coverSource, cuffCentre, generationSize, sceneArea, sceneComposition, sceneMaskSvg, sceneOutlinePx } from "@/lib/scene-area";
 import { sceneGuide } from "@/lib/scene-guide";
 
 import {
@@ -946,8 +946,11 @@ function Index() {
         console.warn("Could not draw brick composition", e);
       }
     } else
-    // A scene covers its whole area, like paint on a hand-painted canvas; the
-    // shape's outline trims it later, and a stocking's cuff stays plain.
+    // A scene covers its whole area, like paint on a hand-painted canvas, cut
+    // to the shape's outline so nothing of it shows past the edge of the
+    // canvas shape (Delaney, 31 Dec 2026); a stocking's cuff stays plain. The
+    // copy sent to the chart runs a couple of stitches past the line, so the
+    // stitches along it are coloured from the scene, not the white beyond.
     if (opts.baseImageUrl && opts.sceneArea) {
       try {
         const img = await loadImage(opts.baseImageUrl, true);
@@ -956,7 +959,30 @@ function Index() {
         const src = tune ? tunedCopy(img, tune) : img;
         const sw0 = img.naturalWidth, sh0 = img.naturalHeight;
         const { sx, sy, sw, sh } = coverSource(sw0, sh0, (a.w * W) / Math.max(1, a.h * H));
-        ctx.drawImage(src, sx, sy, sw, sh, a.x * W, a.y * H, a.w * W, a.h * H);
+        const outline = sceneOutlinePx(opts.canvasShape ?? canvasShape, canvasDims.width, canvasDims.height, meshCount, { x: 0, y: 0, w: 1, h: 1 }, W, H);
+        if (outline) {
+          const layer = document.createElement("canvas");
+          layer.width = W; layer.height = H;
+          const lc = layer.getContext("2d")!;
+          lc.drawImage(src, sx, sy, sw, sh, a.x * W, a.y * H, a.w * W, a.h * H);
+          const cut = document.createElement("canvas");
+          cut.width = W; cut.height = H;
+          const cc = cut.getContext("2d")!;
+          cc.beginPath();
+          outline.points.forEach(([x, y], i) => (i ? cc.lineTo(x, y) : cc.moveTo(x, y)));
+          cc.closePath();
+          cc.fill();
+          if (opts.imageOnly) {
+            cc.lineWidth = outline.bleed * 2;
+            cc.lineJoin = "round";
+            cc.stroke();
+          }
+          lc.globalCompositeOperation = "destination-in";
+          lc.drawImage(cut, 0, 0);
+          ctx.drawImage(layer, 0, 0);
+        } else {
+          ctx.drawImage(src, sx, sy, sw, sh, a.x * W, a.y * H, a.w * W, a.h * H);
+        }
       } catch (e) {
         console.warn("Could not draw scene", e);
       }
@@ -1655,6 +1681,7 @@ function Index() {
         composition,
         shapeImage: guide?.image,
         shapeMask: guide?.mask,
+        shapeRef: guide?.ref,
       });
       if (!data?.imageUrl) throw new Error("No image returned");
       setImagesLeft(data.remaining ?? null);
@@ -1746,6 +1773,11 @@ function Index() {
     ? sceneArea(canvasShape, canvasDims.width, canvasDims.height, meshCount, freeArea(borderStyle, borderColors[borderStyle] ?? [], canvasShape))
     : null;
   const sceneAspect = sceneRect ? areaAspect(sceneRect, canvasDims.width, canvasDims.height) : canvasAspect;
+  // The previews cut the scene to the outline too, as the chart does.
+  const sceneMask = sceneRect ? sceneMaskSvg(canvasShape, canvasDims.width, canvasDims.height, meshCount, sceneRect) : null;
+  const sceneMaskStyle: CSSProperties = sceneMask
+    ? { maskImage: sceneMask, WebkitMaskImage: sceneMask, maskSize: "100% 100%", WebkitMaskSize: "100% 100%", maskRepeat: "no-repeat", WebkitMaskRepeat: "no-repeat" }
+    : {};
   async function pictureFill(): Promise<{ rect: NormRect; backdrop: string | null } | null> {
     if (!isAppPicture || !generatedImageUrl) return null;
     try {
@@ -3629,7 +3661,8 @@ function Index() {
         finishedWidthInches: canvasDims.width,
         finishedHeightInches: canvasDims.height,
         shape: canvasShape,
-        shading,
+        // Fixed: the Shading choice is gone (see Image Tuning).
+        shading: "medium",
         mode: styleId === "motif"
           ? "motif"
           : imageMode === "upload"
@@ -5387,6 +5420,7 @@ function Index() {
                                       top: `${sceneRect.y * 100}%`,
                                       width: `${sceneRect.w * 100}%`,
                                       height: `${sceneRect.h * 100}%`,
+                                      ...sceneMaskStyle,
                                     }}
                                   >
                                     <img
@@ -5538,6 +5572,7 @@ function Index() {
                                       top: `${sceneRect.y * 100}%`,
                                       width: `${sceneRect.w * 100}%`,
                                       height: `${sceneRect.h * 100}%`,
+                                      ...sceneMaskStyle,
                                     }}
                                   >
                                     <img
@@ -5685,39 +5720,10 @@ function Index() {
                     }}
                   />
                 </div>
-                <div className="space-y-2">
-                  <Label className="font-serif text-sm">Shading</Label>
-                  {styleId === "motif" ? (
-                    <p className="rounded-md border border-border bg-secondary/40 px-3 py-3 text-sm italic text-muted-foreground">
-                      {(imageMode === "upload" ? !geometricDesign && (inputTypeOverride ?? detectedInputType?.inputType) === "photo" : imageArtStyle === "heritage")
-                        ? "The picture's own shading is kept, in as few threads as it needs."
-                        : "Single Motif is always charted flat, for a clean stitched look."}
-                    </p>
-                  ) : (
-                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                      {[
-                        { value: "none", label: "No Shading", note: "Solid blocks of colour. Bold and simple." },
-                        { value: "light", label: "Light Shading", note: "Gentle tonal variation. Beginner friendly." },
-                        { value: "medium", label: "Medium Shading", note: "Moderate, detailed shading." },
-                        { value: "heavy", label: "Heavy Shading", note: "Fine gradients. Intricate, advanced work." },
-                      ].map((opt) => (
-                        <button
-                          key={opt.value}
-                          type="button"
-                          onClick={() => setShading(opt.value as "none" | "light" | "medium" | "heavy")}
-                          className={`rounded-md border px-3 py-3 text-left transition-colors ${
-                            shading === opt.value
-                              ? "border-primary bg-primary/10 text-foreground"
-                              : "border-border bg-secondary/40 text-muted-foreground hover:bg-secondary/60"
-                          }`}
-                        >
-                          <p className="font-serif text-sm font-medium">{opt.label}</p>
-                          <p className="mt-1 text-[11px] leading-snug opacity-80">{opt.note}</p>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
+                {/* No Shading choice (Delaney, 31 Dec 2026): the charting
+                routes keep a picture's own shading in as few threads as it
+                needs, so the choice changed almost nothing. Number of Colours
+                is what sets how much shading there is room for. */}
               </div>
 
               <div className="text-xs italic text-muted-foreground">

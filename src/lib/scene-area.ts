@@ -157,3 +157,25 @@ export function sceneOutlinePx(
   const stitchPx = pxW / Math.max(1, area.w * wIn * mesh);
   return { points, bleed: SCENE_BLEED_STITCHES * stitchPx };
 }
+
+/**
+ * The scene's shape as an SVG mask for a box covering the scene area, for the
+ * small previews (CSS mask-image, sized 100% 100%): opaque inside the outline,
+ * clear outside, so nothing of the picture shows past the edge of the canvas
+ * shape (Delaney, 31 Dec 2026). `bleedStitches` widens it past the line.
+ * Null for shapes with no outline (a rectangle shows its whole area).
+ */
+export function sceneMaskSvg(
+  shape: CanvasShape, wIn: number, hIn: number, mesh: number, area: NormRect, bleedStitches = 0,
+): string | null {
+  const pxW = 1000;
+  const pxH = Math.max(1, Math.round(pxW / Math.max(1e-6, areaAspect(area, wIn, hIn))));
+  const outline = sceneOutlinePx(shape, wIn, hIn, mesh, area, pxW, pxH);
+  if (!outline) return null;
+  const d = outline.points.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(1)} ${y.toFixed(1)}`).join("") + "Z";
+  const stroke = bleedStitches > 0
+    ? ` stroke="#000" stroke-linejoin="round" stroke-width="${((2 * outline.bleed * bleedStitches) / SCENE_BLEED_STITCHES).toFixed(2)}"`
+    : "";
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${pxW} ${pxH}" preserveAspectRatio="none"><path d="${d}" fill="#000"${stroke}/></svg>`;
+  return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
+}

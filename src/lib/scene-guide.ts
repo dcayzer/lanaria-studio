@@ -15,7 +15,14 @@
 import type { CanvasShape } from "./canvasShapes";
 import { sceneOutlinePx, type NormRect } from "./scene-area";
 
-export interface SceneGuide { image: string; mask: string; width: number; height: number }
+export interface SceneGuide {
+  image: string; mask: string; width: number; height: number;
+  /** The same picture, small: FLUX takes reference pictures under 512 px. */
+  ref: string;
+}
+
+/** Longest side of the small reference picture, in 16s under 512. */
+const REF_SIDE = 496;
 
 export function sceneGuide(
   shape: CanvasShape, wIn: number, hIn: number, mesh: number, area: NormRect, width: number, height: number,
@@ -32,20 +39,25 @@ export function sceneGuide(
     ctx.lineJoin = "round";
     ctx.stroke();
   };
-  const canvas = (fill: (ctx: CanvasRenderingContext2D) => void) => {
+  const canvas = (fill: (ctx: CanvasRenderingContext2D) => void, w = width, h = height) => {
     const c = document.createElement("canvas");
-    c.width = width; c.height = height;
+    c.width = w; c.height = h;
     const ctx = c.getContext("2d");
     if (!ctx) return null;
     fill(ctx);
     return c.toDataURL("image/png");
   };
-  const image = canvas((ctx) => {
+  const paintShape = (w: number, h: number) => (ctx: CanvasRenderingContext2D) => {
     ctx.fillStyle = "#ffffff";
-    ctx.fillRect(0, 0, width, height);
+    ctx.fillRect(0, 0, w, h);
+    ctx.scale(w / width, h / height);
     ctx.fillStyle = ctx.strokeStyle = "#d8d8d8";
     draw(ctx);
-  });
+  };
+  const image = canvas(paintShape(width, height));
+  const k = REF_SIDE / Math.max(width, height);
+  const rw = Math.max(16, Math.round((width * k) / 16) * 16), rh = Math.max(16, Math.round((height * k) / 16) * 16);
+  const ref = canvas(paintShape(rw, rh), rw, rh);
   const mask = canvas((ctx) => {
     ctx.fillStyle = "#ffffff";
     ctx.fillRect(0, 0, width, height);
@@ -53,5 +65,5 @@ export function sceneGuide(
     ctx.fillStyle = ctx.strokeStyle = "#000000";
     draw(ctx);
   });
-  return image && mask ? { image, mask, width, height } : null;
+  return image && mask && ref ? { image, mask, width, height, ref } : null;
 }

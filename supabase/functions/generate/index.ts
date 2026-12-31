@@ -6,7 +6,8 @@
 // an object is worn or placed) more closely. flux-1-schnell is the fallback.
 //
 // Model constraints:
-//  1. klein takes multipart form data: prompt, width, height.
+//  1. klein takes multipart form data: prompt, width, height (256-1920), and
+//     up to four reference pictures input_image_0..3, each under 512 x 512.
 //  2. schnell takes ONLY JSON prompt / steps / seed, reads about the first 256
 //     tokens (so the subject MUST come first) and has a 2048 character limit.
 //  3. Neither has a negative prompt. Naming unwanted things tends to draw them,
@@ -72,6 +73,11 @@ const CHARTABLE = "Bold clear lines and distinct colour areas, no smooth gradien
 // as the transparent part of a mask (Delaney, 31 Dec 2026: a farmyard on a
 // stocking lost most of its barn and animals to the outline).
 const IN_SHAPE = "Paint the scene only inside the transparent area, which is the exact shape of the finished piece, and compose it for that shape: arrange the whole scene inside it, with the main subjects where the shape is widest and nothing important cut by its edge, and the sky and ground carrying on right up to the edge. Everything outside the shape stays plain white.";
+// The same for FLUX, which takes no mask but can be shown the shape as a
+// reference picture (image 0). The picture is still painted to every edge:
+// the app trims it to the outline, so nothing is lost if the model paints a
+// little past it.
+const IN_SHAPE_GUIDE = "Image 0 is a plan of the finished piece: the grey silhouette is its exact shape, in the same position and proportions as this picture. Compose the scene for that silhouette: the main subjects sit well inside it, where it is widest, and nothing important touches or crosses its edge. Paint the whole picture as one continuous scene in its own colours, right to every edge, inside and outside the silhouette alike.";
 
 /** The user's own words, without the style wording the app appends. */
 function userWords(prompt: string): { words: string; appended: string } {
@@ -82,12 +88,13 @@ function userWords(prompt: string): { words: string; appended: string } {
 
 // Style and subject checks read the user's original words; "rewritten" only
 // changes how the objects are described to the image model.
-function buildPrompt(subject: string, rewritten?: string, artStyle?: unknown, composition?: unknown, inShape = false): string {
+// inShape: true for a mask (OpenAI), "guide" for a reference picture (FLUX).
+function buildPrompt(subject: string, rewritten?: string, artStyle?: unknown, composition?: unknown, inShape: boolean | "guide" = false): string {
   let text = subject.trim().replace(/["\u201C\u201D]/g, "");
   const original = userWords(text).words;
   // A style chosen in the picker wins over words in the description, so
   // "a Georgian townhouse" describes the building, not how it is drawn.
-  const chosen = artStyleText(artStyle, inShape);
+  const chosen = artStyleText(artStyle, inShape === true);
   // Without a chosen style, only words that name a drawing style switch it.
   // "Georgian" and "Victorian" usually describe the subject, so they no longer do.
   const period = chosen
@@ -107,8 +114,9 @@ function buildPrompt(subject: string, rewritten?: string, artStyle?: unknown, co
   // How a scene is laid out for the canvas shape it fills (scene-area.ts):
   // painted inside the shape when the model is given it, otherwise told in
   // words which parts will be trimmed.
-  if (inShape) extras.push(IN_SHAPE);
+  if (inShape === true) extras.push(IN_SHAPE);
   else if (typeof composition === "string" && composition.trim()) extras.push(composition.trim().slice(0, 600));
+  if (inShape === "guide") extras.push(IN_SHAPE_GUIDE);
   if (muted) extras.push("Muted, faded palette.");
   if (/\b(house|cottage|manor|townhouse|building)\b/i.test(text)) extras.push(HOUSE);
   if (/\b(margarita|salt(ed)?[- ]rim(med)?)\b/i.test(original)) extras.push(DRINK);
@@ -201,6 +209,14 @@ export function requestedSize(width: unknown, height: unknown): { width: number;
   return { width: ww, height: hh };
 }
 
+/** The size asked for, as FLUX takes it: sides in 16s from 256 to 1920, in
+ *  the same proportions as near as those allow. */
+export function fluxSize(width: number, height: number): { width: number; height: number } {
+  const k = Math.min(1, 1920 / Math.max(width, height));
+  const side = (v: number) => Math.min(1920, Math.max(256, Math.floor((v * k) / 16) * 16));
+  return { width: side(width), height: side(height) };
+}
+
 /** A PNG sent as a data URL, as bytes; null if it is not one or is too big
  *  for the image model (4 MB). */
 export function pngBytes(url: unknown): Uint8Array | null {
@@ -285,7 +301,7 @@ Deno.serve(async (req) => {
   // Held until an image is delivered; returned to the user if anything fails.
   let held: number | undefined;
   try {
-    const { positivePrompt, width: askedW, height: askedH, artStyle, composition, shapeImage, shapeMask } = await req.json();
+    const { positivePrompt, width: askedW, height: askedH, artStyle, composition, shapeImage, shapeMask, shapeRef } = await req.json();
     // The picture's shape: a scene is asked for in its canvas area's own
     // proportions, so it fills the shape with little trimmed off.
     const { width, height } = requestedSize(askedW, askedH);
@@ -360,14 +376,35 @@ Deno.serve(async (req) => {
     }
     const run = `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/@cf/black-forest-labs/`;
     const auth = { Authorization: `Bearer ${apiToken}` };
+    const klein = (text: string, size: { width: number; height: number }, ref?: Uint8Array) =>
+      callModel(`${run}${PRIMARY_MODEL}`, () => {
+        const form = new FormData();
+        form.append("prompt", text);
+        form.append("width", String(size.width));
+        form.append("height", String(size.height));
+        if (ref) form.append("input_image_0", new Blob([ref], { type: "image/png" }), "shape.png");
+        return { method: "POST", headers: auth, body: form };
+      });
 
-    let result = await callModel(`${run}${PRIMARY_MODEL}`, () => {
-      const form = new FormData();
-      form.append("prompt", prompt);
-      form.append("width", String(standard.width));
-      form.append("height", String(standard.height));
-      return { method: "POST", headers: auth, body: form };
-    });
+    // A scene with its canvas shape: FLUX is shown the shape (under 512 px,
+    // as it requires) and paints at the scene's own proportions. If it
+    // refuses, the scene is made as before.
+    const refBytes = guide ? pngBytes(shapeRef) : null;
+    const refSize = refBytes ? pngSize(refBytes) : null;
+    const shapeGuide = refBytes && refSize && refSize.width < 512 && refSize.height < 512 ? refBytes : null;
+    let result: { b64?: string; status?: number; detail?: string } = {};
+    let inShape = false;
+    let sent = standard;
+    if (shapeGuide) {
+      sent = fluxSize(width, height);
+      result = await klein(buildPrompt(positivePrompt, rewritten, artStyle, composition, "guide"), sent, shapeGuide);
+      inShape = !!result.b64;
+      if (!result.b64) {
+        console.error("FLUX with the shape failed, making the scene as before", result.status, result.detail);
+        sent = standard;
+      }
+    }
+    if (!result.b64) result = await klein(prompt, standard);
     let model = PRIMARY_MODEL;
 
     if (!result.b64) {
@@ -389,11 +426,14 @@ Deno.serve(async (req) => {
       if (result.status === 429) return reply({ error: MESSAGES.daily, code: "daily" }, 429);
       return reply({ error: "Image generation failed", status: result.status, detail: result.detail }, 502);
     }
-    console.log("generated with", model);
+    console.log(inShape ? "generated in shape with" : "generated with", model);
 
     const mime = b64.startsWith("iVBOR") ? "image/png" : "image/jpeg";
     held = undefined;
-    return reply({ imageUrl: `data:${mime};base64,${b64}`, width, height, model, remaining: reservation.remaining });
+    return reply({
+      imageUrl: `data:${mime};base64,${b64}`, width: sent.width, height: sent.height, model,
+      ...(inShape ? { inShape: true } : {}), remaining: reservation.remaining,
+    });
   } catch (err) {
     console.error("generate error", err);
     if (held !== undefined) await release(held);

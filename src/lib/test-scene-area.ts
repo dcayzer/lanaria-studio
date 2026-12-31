@@ -1,5 +1,5 @@
 // bun run src/lib/test-scene-area.ts
-import { areaAspect, coverSource, cuffBand, cuffCentre, generationSize, sceneArea, sceneOutlinePx, STOCKING_CUFF } from "./scene-area";
+import { areaAspect, coverSource, cuffBand, cuffCentre, generationSize, sceneArea, sceneMaskSvg, sceneOutlinePx, STOCKING_CUFF } from "./scene-area";
 import { shapeMask } from "./canvas-shape-mask";
 import { outlineMarginFraction } from "./canvasShapeOutline";
 
@@ -96,6 +96,23 @@ for (const [w, h, mesh] of [[6.9, 14, 14], [8, 18, 13], [5.3, 11, 18]] as const)
   ok(agree === total, `chart outline and picture outline agree on every stitch (${agree}/${total})`);
   ok(o.bleed > 0 && o.bleed < pxW / 10, `the paint runs a little past the outline (${o.bleed.toFixed(1)} px)`);
   ok(sceneOutlinePx("rectangle", 8, 8, 14, full, 1024, 1024) === null, "a rectangle needs no outline");
+}
+
+// The previews' mask: the outline, filled, over the scene area's own box.
+{
+  const area = sceneArea("stocking", 6.9, 14, 14, full);
+  const css = sceneMaskSvg("stocking", 6.9, 14, 14, area)!;
+  ok(css.startsWith('url("data:image/svg+xml,') && css.endsWith('")'), "the preview mask is an SVG for CSS");
+  const svg = decodeURIComponent(css.slice(24, -2));
+  const vb = /viewBox="0 0 (\d+) (\d+)"/.exec(svg)!;
+  ok(near(Number(vb[1]) / Number(vb[2]), areaAspect(area, 6.9, 14), 0.01), "the mask has the scene area's proportions");
+  ok(svg.includes('fill="#000"') && !svg.includes("stroke-width"), "the previews cut at the line itself");
+  ok(/stroke-width="[\d.]+"/.test(decodeURIComponent(sceneMaskSvg("stocking", 6.9, 14, 14, area, 2)!)), "a bleed widens it");
+  // Some of the outline lies above the scene area (the cuff); the rest inside it.
+  const ys = [...svg.matchAll(/[ML][\d.-]+ ([\d.-]+)/g)].map((m) => Number(m[1]));
+  ok(Math.min(...ys) < 0 && Math.max(...ys) <= Number(vb[2]) + 0.5, "the outline runs up past the cuff and down to the toe");
+  ok(sceneMaskSvg("rectangle", 8, 8, 14, full) === null, "a rectangle shows its whole area");
+  ok(sceneMaskSvg("circle", 8, 8, 14, sceneArea("circle", 8, 8, 14, full)) !== null, "a round canvas is cut to its circle");
 }
 
 // Aspect in inches.
