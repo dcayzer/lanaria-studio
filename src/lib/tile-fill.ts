@@ -13,6 +13,11 @@
 
 import { regionAt, type FloodFillGrid } from "./flood-fill";
 import { makeLayer, type Layer } from "./layer-model";
+import { composePattern, type PatternLayout } from "./repeat-pattern";
+
+/** How the repeats sit: side by side (buildTileFillLayer), or one of the
+ *  Pattern style's layouts (buildPatternFillLayer). */
+export type TileLayout = "grid" | PatternLayout;
 
 export interface TileMotifSource {
   cells: string[][];
@@ -159,6 +164,46 @@ export function buildTileFillLayer(
     cells.push(row);
   }
   return makeLayer({ id, kind: "motif", cells, offset: { x: 0, y: 0 }, scale: 1 });
+}
+
+/**
+ * Tile fill in a half-drop or diamond trellis, drawn by the same code as the
+ * Pattern style (repeat-pattern.ts). The repeat is centred on the canvas, so
+ * separate areas stay in step. Everything between the motifs (and the vine)
+ * is the sentinel, so the colour already on the chart shows through.
+ */
+export function buildPatternFillLayer(
+  id: string,
+  motif: TileMotifSource,
+  canvasW: number,
+  canvasH: number,
+  region: ReadonlySet<number> | "all",
+  sentinel: string,
+  layout: PatternLayout,
+  scale: number = 1,
+  threads: { vine?: string; leaf?: string } = {},
+): Layer {
+  if (motif.width <= 0 || motif.height <= 0) {
+    throw new Error("buildPatternFillLayer: motif must have positive dimensions");
+  }
+  const { motif: effMotif, upscale: s } = resolveScale(motif, scale);
+  const scaled = Array.from({ length: effMotif.height * s }, (_, y) =>
+    Array.from({ length: effMotif.width * s }, (_, x) => effMotif.cells[Math.floor(y / s)][Math.floor(x / s)]));
+  const mask = Array.from({ length: canvasH }, (_, y) =>
+    Array.from({ length: canvasW }, (_, x) => region === "all" || region.has(y * canvasW + x)));
+  const cells = composePattern({
+    width: canvasW, height: canvasH, mask, notStitchable: sentinel, background: sentinel,
+    motif: scaled, sentinel, layout, vine: threads.vine, leaf: threads.leaf,
+  });
+  return makeLayer({ id, kind: "motif", cells, offset: { x: 0, y: 0 }, scale: 1 });
+}
+
+/** Every cell of `grid` that is part of the canvas shape: what "fill the
+ *  whole canvas" means on a stocking or other shaped canvas. */
+export function stitchableCells(grid: string[][], notStitchable: string): Set<number> {
+  const out = new Set<number>();
+  grid.forEach((row, y) => row.forEach((c, x) => { if (c !== notStitchable) out.add(y * row.length + x); }));
+  return out;
 }
 
 /** Tile-fill the ENTIRE canvas with `motif` at the given integer scale (default native, 1x). */

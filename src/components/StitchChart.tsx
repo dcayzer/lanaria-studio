@@ -141,6 +141,10 @@ import {
   BACKGROUND_SYMBOL,
   suggestBackgroundCells,
 } from "@/lib/background";
+import { PATTERN_LAYOUTS } from "@/lib/repeat-pattern";
+import type { TileLayout } from "@/lib/tile-fill";
+
+const TILE_LAYOUTS: { id: TileLayout; label: string }[] = [{ id: "grid", label: "Side by side" }, ...PATTERN_LAYOUTS];
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Component
@@ -305,9 +309,9 @@ export function StitchChart({
    *  user hits Apply. The parent performs the actual fill (it has the motif
    *  cell data StitchChart doesn't) and feeds the result back via the normal
    *  chart/onChange flow -- same as every other commit path. */
-  onTileFillApply?: (region: number[], scale: number) => void;
+  onTileFillApply?: (region: number[], scale: number, layout: TileLayout) => void;
   /** Re-applies the fill just made at a new scale (no-op if the chart has changed since). */
-  onTileFillRescale?: (scale: number) => void;
+  onTileFillRescale?: (scale: number, layout: TileLayout) => void;
   onTileFillUndo?: () => void;
   /** When the parent changes the chart as an edit (tile fill), it sets this to
    *  the chart before, so the change joins Undo instead of resetting history. */
@@ -652,6 +656,7 @@ export function StitchChart({
   // upscale only, matching the same "never shrink a charted motif" rule
   // tile-fill.ts's buildTileFillLayer now enforces.
   const [tileFillScale, setTileFillScale] = useState(1);
+  const [tileFillLayout, setTileFillLayout] = useState<TileLayout>("grid");
   // A fill was just applied and can still be rescaled or undone.
   const [tileFillJustApplied, setTileFillJustApplied] = useState(false);
   // Lasso mode: the live freehand trace (fractional cell-space points, for
@@ -6317,6 +6322,27 @@ export function StitchChart({
           >
             {tileFillMotifName ? `Motif: ${tileFillMotifName}` : "Choose motif…"}
           </button>
+          <div className="flex flex-wrap items-center gap-1">
+            <span className="text-xs text-muted-foreground">Layout:</span>
+            {TILE_LAYOUTS.map((l) => (
+              <button
+                key={l.id}
+                type="button"
+                aria-pressed={tileFillLayout === l.id}
+                onClick={() => {
+                  setTileFillLayout(l.id);
+                  if (tileFillSelection.size === 0) onTileFillRescale?.(tileFillScale, l.id);
+                }}
+                className={`rounded border px-2 py-1 text-xs ${
+                  tileFillLayout === l.id
+                    ? "border-primary bg-primary text-primary-foreground"
+                    : "border-border bg-background text-foreground"
+                }`}
+              >
+                {l.label}
+              </button>
+            ))}
+          </div>
           <div className="flex items-center gap-1">
             <span className="text-xs text-muted-foreground">Scale:</span>
             {([0.5, 1, 2, 3] as const).map((s) => (
@@ -6334,7 +6360,7 @@ export function StitchChart({
                     if (!ok) return;
                   }
                   setTileFillScale(s);
-                  if (tileFillSelection.size === 0) onTileFillRescale?.(s);
+                  if (tileFillSelection.size === 0) onTileFillRescale?.(s, tileFillLayout);
                 }}
                 className={`rounded border px-2 py-1 text-xs ${
                   tileFillScale === s
@@ -6350,7 +6376,7 @@ export function StitchChart({
             type="button"
             onClick={() => {
               if (!onTileFillApply || tileFillSelection.size === 0) return;
-              onTileFillApply(Array.from(tileFillSelection), tileFillScale);
+              onTileFillApply(Array.from(tileFillSelection), tileFillScale, tileFillLayout);
               setTileFillSelection(new Set());
               setTileFillJustApplied(true);
             }}

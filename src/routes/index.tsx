@@ -128,7 +128,7 @@ import { AuthModal } from "@/components/AuthModal";
 import { MyDesignsDialog, type DesignSummary } from "@/components/MyDesignsDialog";
 import { MotifLibraryDialog } from "@/components/MotifLibraryDialog";
 import { listMotifs, saveMotif, centeredOffset, motifWithoutBackground, shrinkMotif, type MotifRecord } from "@/lib/motif-library";
-import { tileFillWholeCanvas, buildTileFillLayer } from "@/lib/tile-fill";
+import { tileFillWholeCanvas, buildTileFillLayer, buildPatternFillLayer, stitchableCells, type TileLayout } from "@/lib/tile-fill";
 import type { Json } from "@/integrations/supabase/types";
 import { makeProgressGrid, type ProgressGrid } from "@/lib/progress-tracking";
 import { serializeProgress, deserializeProgress, reconcileProgress } from "@/lib/progress-persistence";
@@ -3150,13 +3150,13 @@ function Index() {
   function handleTileFillCanvas(motif: MotifRecord) {
     if (!chartBaseRef.current || !lastCompositeRef.current || !chartDataRef.current) return;
     if (!window.confirm(`Tile-fill the entire canvas with "${motif.name}"? This replaces everything currently on the chart.`)) return;
-    handleTileFillApply("all", 1, undefined, motif);
+    handleTileFillApply("all", 1, "grid", undefined, motif);
     setMotifLibraryOpen(false);
   }
 
   // The last tile fill, kept so a different scale can replace it, or it can
   // be undone, as long as nothing else has changed on the chart since.
-  const lastTileFillRef = useRef<{ before: typeof chartBaseRef.current; after: typeof chartBaseRef.current; region: number[] | "all"; motif: MotifRecord; scale: number; shown: typeof chartData } | null>(null);
+  const lastTileFillRef = useRef<{ before: typeof chartBaseRef.current; after: typeof chartBaseRef.current; region: number[] | "all"; motif: MotifRecord; scale: number; layout: TileLayout; shown: typeof chartData } | null>(null);
   // Set to the chart shown before a tile fill, so the chart's Undo can go back to it.
   const undoableChartRef = useRef<typeof chartData | "replace" | null>(null);
   // The layers behind a chart that a layer change (tile fill, Make background)
@@ -3289,7 +3289,7 @@ function Index() {
     return true;
   }
 
-  function handleTileFillApply(region: number[] | "all", scale: number, from?: NonNullable<typeof chartBaseRef.current>, motifArg?: MotifRecord) {
+  function handleTileFillApply(region: number[] | "all", scale: number, layout: TileLayout, from?: NonNullable<typeof chartBaseRef.current>, motifArg?: MotifRecord) {
     const motif = motifArg ?? tileFillMotif;
     if (!motif) return;
     if (!chartBaseRef.current || !lastCompositeRef.current || !chartDataRef.current) return;
@@ -3304,21 +3304,18 @@ function Index() {
       motifsNow = folded.motifs;
       if (folded.motifs !== placedMotifs) setPlacedMotifs(folded.motifs);
     }
-    const layer = buildTileFillLayer(
-      `tile-region-${motif.id}-${Date.now()}`,
-      motif,
-      updatedBase.width,
-      updatedBase.height,
-      region === "all" ? "all" : new Set(region),
-      LAYER_SENTINEL,
-      undefined,
-      scale,
-    );
+    const layerId = `tile-region-${motif.id}-${Date.now()}`;
+    // "all" is the whole canvas shape, never the cells outside it.
+    const cellsIn = region === "all" ? stitchableCells(chartToCodeGrid(updatedBase), NOT_STITCHABLE) : new Set(region);
+    const layer = layout === "grid"
+      ? buildTileFillLayer(layerId, motif, updatedBase.width, updatedBase.height, cellsIn, LAYER_SENTINEL, undefined, scale)
+      : buildPatternFillLayer(layerId, motif, updatedBase.width, updatedBase.height, cellsIn, LAYER_SENTINEL, layout, scale,
+          layout === "trellis" ? tileFillVineThreads(motif) : undefined);
     const bakedBase = applyLayersToChart(updatedBase, [layer], palette, LAYER_SENTINEL);
     const next = recomposeChart(bakedBase, includeBorder);
     chartBaseRef.current = bakedBase;
     lastCompositeRef.current = next;
-    lastTileFillRef.current = { before: updatedBase, after: bakedBase, region, motif, scale, shown: next };
+    lastTileFillRef.current = { before: updatedBase, after: bakedBase, region, motif, scale, layout, shown: next };
     // A new fill joins Undo; a rescale replaces the fill in place.
     undoableChartRef.current = from ? "replace" : chartDataRef.current;
     rememberLayers(next, motifsNow);
@@ -3372,10 +3369,24 @@ function Index() {
     return true;
   }
 
-  function handleTileFillRescale(scale: number) {
+  /** Vine and leaf threads for a trellis fill: the motif's own greens, else
+   *  the nearest greens in the thread brand. */
+  function tileFillVineThreads(motif: MotifRecord): { vine?: string; leaf?: string } {
+    if (!palette.length) return {};
+    const hexByCode = new Map(palette.map((t) => [t.code, t.hex]));
+    const codes = [...new Set(motif.cells.flat().filter((c) => c !== LAYER_SENTINEL))];
+    const threads = trellisThreads(codes, (c) => hexByCode.get(c));
+    const nearest = (hex: string) => {
+      const lab = hexToLab(hex);
+      return palette.reduce((best, t) => (ciede2000(lab, hexToLab(t.hex)) < ciede2000(lab, hexToLab(best.hex)) ? t : best)).code;
+    };
+    return { vine: threads.vine ?? nearest("#3E6B3A"), leaf: threads.leaf ?? nearest("#7FA36A") };
+  }
+
+  function handleTileFillRescale(scale: number, layout: TileLayout) {
     const last = lastTileFillRef.current;
-    if (!last || !lastTileFillCurrent() || !last.before || last.scale === scale) return;
-    handleTileFillApply(last.region, scale, last.before, last.motif);
+    if (!last || !lastTileFillCurrent() || !last.before || (last.scale === scale && last.layout === layout)) return;
+    handleTileFillApply(last.region, scale, layout, last.before, last.motif);
   }
 
   function handleTileFillUndo() {
@@ -6064,7 +6075,7 @@ function Index() {
                   progressSaveState={currentDesignId ? progressSync.state : "unsaved"}
                   tileFillMotifName={tileFillMotif?.name ?? null}
                   onTileFillPickMotif={handleOpenMotifPicker}
-                  onTileFillApply={(region, scale) => handleTileFillApply(region, scale)}
+                  onTileFillApply={(region, scale, layout) => handleTileFillApply(region, scale, layout)}
                   onTileFillRescale={handleTileFillRescale}
                   onTileFillUndo={handleTileFillUndo}
                   onMakeBackground={handleMakeBackground}
