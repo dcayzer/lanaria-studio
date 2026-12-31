@@ -83,8 +83,11 @@ export function generationSize(aspect: number): { width: number; height: number 
   const a = Math.min(3, Math.max(1 / 3, aspect > 0 ? aspect : 1));
   const pixels = 1280 * 1024;
   const r16 = (v: number) => Math.max(256, Math.round(v / 16) * 16);
-  const height = r16(Math.sqrt(pixels / a));
-  const width = r16(height * a);
+  let height = r16(Math.sqrt(pixels / a));
+  let width = r16(height * a);
+  // Rounding to 16s can tip a picture at the limit just past 1:3 or 3:1.
+  while (width / height < 1 / 3) width += 16;
+  while (width / height > 3) height += 16;
   return { width, height };
 }
 
@@ -122,4 +125,35 @@ export function cuffCentre(wIn: number, hIn: number, mesh: number): { x: number;
   if (xs.length < 2) return { x: box.x + box.w / 2, y: yMid };
   const fx = (Math.min(...xs) + Math.max(...xs)) / 2;
   return { x: box.x + fx * box.w, y: yMid };
+}
+
+/** Shapes whose scene is painted inside the outline (a rectangle fills its
+ *  whole picture, so needs no outline). */
+export function hasSceneOutline(shape: CanvasShape): boolean {
+  return shape === "stocking" || shape === "circle" || shape === "oval";
+}
+
+/** Stitches the painted scene runs past the cut line, so the stitches along
+ *  the outline are covered too. */
+export const SCENE_BLEED_STITCHES = 2;
+
+/**
+ * The shape's outline in the pixels of a picture of `pxW` x `pxH` that covers
+ * the scene area exactly: what the image model is asked to paint inside, and
+ * how far past the outline it should run (in pixels). Points above the top of
+ * the picture (a stocking's cuff) are kept; drawing clips them.
+ */
+export function sceneOutlinePx(
+  shape: CanvasShape, wIn: number, hIn: number, mesh: number, area: NormRect, pxW: number, pxH: number,
+): { points: [number, number][]; bleed: number } | null {
+  if (!hasSceneOutline(shape)) return null;
+  const pts = shapeOutline(shape);
+  if (!pts) return null;
+  const box = outlineBox(shape, wIn, hIn);
+  const points = pts.map(([fx, fy]): [number, number] => [
+    ((box.x + fx * box.w - area.x) / area.w) * pxW,
+    ((box.y + fy * box.h - area.y) / area.h) * pxH,
+  ]);
+  const stitchPx = pxW / Math.max(1, area.w * wIn * mesh);
+  return { points, bleed: SCENE_BLEED_STITCHES * stitchPx };
 }

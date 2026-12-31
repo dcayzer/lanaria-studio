@@ -137,6 +137,7 @@ import { listStash, type StashRow } from "@/lib/thread-stash-store";
 import { freshLinks, referenceForSave, storeImage, withFreshThumbnails } from "@/lib/stored-images";
 import { ART_STYLES, SCENE_LOOK, SHADED_ART_STYLES, isArtStyle, type ArtStyleId } from "@/lib/art-styles";
 import { areaAspect, coverSource, cuffCentre, generationSize, sceneArea, sceneComposition } from "@/lib/scene-area";
+import { sceneGuide } from "@/lib/scene-guide";
 
 import {
   Select,
@@ -1635,11 +1636,15 @@ function Index() {
       const genStyle: ArtStyleId = artStyle === "pattern" ? "pattern" : styleId === "scene" && canvasShape !== "brick" ? "scene" : artStyle;
       let size = { width: 1024, height: 1024 };
       let composition: string | undefined;
+      // On a stocking or a round canvas the model is given the shape itself,
+      // so the scene is painted inside it and composed for it (scene-guide.ts).
+      let guide: ReturnType<typeof sceneGuide> = null;
       if (genStyle === "scene") {
         const area = sceneArea(canvasShape, canvasDims.width, canvasDims.height, meshCount, freeArea(borderStyle, borderColors[borderStyle] ?? [], canvasShape));
         const aspect = areaAspect(area, canvasDims.width, canvasDims.height);
         size = generationSize(aspect);
         composition = sceneComposition(canvasShape, aspect);
+        guide = sceneGuide(canvasShape, canvasDims.width, canvasDims.height, meshCount, area, size.width, size.height);
       }
       const data = await callEdgeFunction<{ imageUrl: string; remaining?: number | null }>("generate", {
         positivePrompt,
@@ -1648,6 +1653,8 @@ function Index() {
         height: size.height,
         artStyle: genStyle,
         composition,
+        shapeImage: guide?.image,
+        shapeMask: guide?.mask,
       });
       if (!data?.imageUrl) throw new Error("No image returned");
       setImagesLeft(data.remaining ?? null);

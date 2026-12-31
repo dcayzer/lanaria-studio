@@ -1,5 +1,6 @@
 // bun run src/lib/test-scene-area.ts
-import { areaAspect, coverSource, cuffBand, cuffCentre, generationSize, sceneArea, STOCKING_CUFF } from "./scene-area";
+import { areaAspect, coverSource, cuffBand, cuffCentre, generationSize, sceneArea, sceneOutlinePx, STOCKING_CUFF } from "./scene-area";
+import { shapeMask } from "./canvas-shape-mask";
 import { outlineMarginFraction } from "./canvasShapeOutline";
 
 let failed = 0;
@@ -63,6 +64,38 @@ for (const [w, h, mesh] of [[6.9, 14, 14], [8, 18, 13], [5.3, 11, 18]] as const)
   const band = cuffBand("stocking", 6.9, 14, 14)!;
   ok(c.y > band.y && c.y < band.y + band.h, "the cuff's middle is inside the band");
   ok(c.x > 0.5 && c.x < band.x + band.w, `the cuff's middle is across the leg (${c.x.toFixed(3)})`);
+}
+
+// The outline the image model paints inside lines up with the chart's own
+// outline: a stitch inside the chart's shape is inside the picture's outline,
+// and the picture's outline is no more than a stitch or so off the chart's.
+{
+  const [w, h, mesh] = [6.9, 14, 14];
+  const area = sceneArea("stocking", w, h, mesh, full);
+  const pxW = 768, pxH = 1712;
+  const o = sceneOutlinePx("stocking", w, h, mesh, area, pxW, pxH)!;
+  const gw = Math.round(w * mesh), gh = Math.round(h * mesh);
+  const m = shapeMask("stocking", gw, gh, w, h);
+  const inside = (x: number, y: number) => {
+    let c = false;
+    for (let i = 0, j = o.points.length - 1; i < o.points.length; j = i++) {
+      const [xi, yi] = o.points[i], [xj, yj] = o.points[j];
+      if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) c = !c;
+    }
+    return c;
+  };
+  let agree = 0, total = 0, outsideButMarked = 0;
+  for (let gy = 0; gy < gh; gy++) for (let gx = 0; gx < gw; gx++) {
+    // The stitch's middle, in the picture's pixels.
+    const cx = ((gx + 0.5) / gw - area.x) / area.w * pxW, cy = ((gy + 0.5) / gh - area.y) / area.h * pxH;
+    if (cy < 0 || cy > pxH || cx < 0 || cx > pxW) continue;
+    total++;
+    if (inside(cx, cy) === m[gy][gx]) agree++;
+    else if (m[gy][gx]) outsideButMarked++;
+  }
+  ok(agree === total, `chart outline and picture outline agree on every stitch (${agree}/${total})`);
+  ok(o.bleed > 0 && o.bleed < pxW / 10, `the paint runs a little past the outline (${o.bleed.toFixed(1)} px)`);
+  ok(sceneOutlinePx("rectangle", 8, 8, 14, full, 1024, 1024) === null, "a rectangle needs no outline");
 }
 
 // Aspect in inches.

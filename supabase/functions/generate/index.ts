@@ -68,6 +68,10 @@ const PARTIAL = /\b(portrait|bust|close[- ]?up|headshot|head study|head and shou
 const ANTIQUE = "Drawn as a 19th-century antique engraving, hand-tinted natural history plate: hand-drawn ink outline, lifelike proportions, shading in a few distinct tones, muted aged colours.";
 const VINTAGE = "Drawn as a vintage early 20th-century lithograph book illustration: hand-drawn outline, gentle stepped shading, soft muted colours.";
 const CHARTABLE = "Bold clear lines and distinct colour areas, no smooth gradients, no fabric or stitch texture.";
+// A scene painted inside the canvas shape: the image model is given the shape
+// as the transparent part of a mask (Delaney, 31 Dec 2026: a farmyard on a
+// stocking lost most of its barn and animals to the outline).
+const IN_SHAPE = "Paint the scene only inside the transparent area, which is the exact shape of the finished piece, and compose it for that shape: arrange the whole scene inside it, with the main subjects where the shape is widest and nothing important cut by its edge, and the sky and ground carrying on right up to the edge. Everything outside the shape stays plain white.";
 
 /** The user's own words, without the style wording the app appends. */
 function userWords(prompt: string): { words: string; appended: string } {
@@ -78,12 +82,12 @@ function userWords(prompt: string): { words: string; appended: string } {
 
 // Style and subject checks read the user's original words; "rewritten" only
 // changes how the objects are described to the image model.
-function buildPrompt(subject: string, rewritten?: string, artStyle?: unknown, composition?: unknown): string {
+function buildPrompt(subject: string, rewritten?: string, artStyle?: unknown, composition?: unknown, inShape = false): string {
   let text = subject.trim().replace(/["\u201C\u201D]/g, "");
   const original = userWords(text).words;
   // A style chosen in the picker wins over words in the description, so
   // "a Georgian townhouse" describes the building, not how it is drawn.
-  const chosen = artStyleText(artStyle);
+  const chosen = artStyleText(artStyle, inShape);
   // Without a chosen style, only words that name a drawing style switch it.
   // "Georgian" and "Victorian" usually describe the subject, so they no longer do.
   const period = chosen
@@ -100,8 +104,11 @@ function buildPrompt(subject: string, rewritten?: string, artStyle?: unknown, co
   const extras: string[] = [];
   if (text.includes(", single subject") && !PARTIAL.test(original)) extras.push(WHOLE);
   if (period) extras.push(period);
-  // How a scene is laid out for the canvas shape it fills (scene-area.ts).
-  if (typeof composition === "string" && composition.trim()) extras.push(composition.trim().slice(0, 600));
+  // How a scene is laid out for the canvas shape it fills (scene-area.ts):
+  // painted inside the shape when the model is given it, otherwise told in
+  // words which parts will be trimmed.
+  if (inShape) extras.push(IN_SHAPE);
+  else if (typeof composition === "string" && composition.trim()) extras.push(composition.trim().slice(0, 600));
   if (muted) extras.push("Muted, faded palette.");
   if (/\b(house|cottage|manor|townhouse|building)\b/i.test(text)) extras.push(HOUSE);
   if (/\b(margarita|salt(ed)?[- ]rim(med)?)\b/i.test(original)) extras.push(DRINK);
@@ -175,6 +182,12 @@ export function standardSize(width: number, height: number): { width: number; he
   return a < 0.8 ? { width: 1024, height: 1536 } : a > 1.25 ? { width: 1536, height: 1024 } : { width: 1024, height: 1024 };
 }
 
+/** A size the models take as it is: sides in 16s, 1:3 to 3:1, 655,360 to
+ *  8,294,400 pixels. */
+export function validSize(w: number, h: number): boolean {
+  return w > 0 && h > 0 && w % 16 === 0 && h % 16 === 0 && w / h >= 1 / 3 && w / h <= 3 && w * h >= 655360 && w * h <= 8294400;
+}
+
 /** The size asked for, kept within what the models take (sides in 16s,
  *  1:3 to 3:1, 655,360 to 8,294,400 pixels); square when nothing is asked. */
 export function requestedSize(width: unknown, height: unknown): { width: number; height: number } {
@@ -186,6 +199,55 @@ export function requestedSize(width: unknown, height: unknown): { width: number;
   let hh = r16(Math.sqrt(px / a)), ww = r16(hh * a);
   while (ww * hh < 655360) { hh += 16; ww = r16(hh * a); }
   return { width: ww, height: hh };
+}
+
+/** A PNG sent as a data URL, as bytes; null if it is not one or is too big
+ *  for the image model (4 MB). */
+export function pngBytes(url: unknown): Uint8Array | null {
+  if (typeof url !== "string") return null;
+  const m = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(url);
+  if (!m) return null;
+  const bin = atob(m[1]);
+  if (bin.length > 4 * 1024 * 1024) return null;
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  // The PNG signature.
+  if (out[0] !== 0x89 || out[1] !== 0x50 || out[2] !== 0x4e || out[3] !== 0x47) return null;
+  return out;
+}
+
+/** Width and height from a PNG's header. */
+export function pngSize(png: Uint8Array): { width: number; height: number } {
+  const v = new DataView(png.buffer, png.byteOffset, png.byteLength);
+  return { width: v.getUint32(16), height: v.getUint32(20) };
+}
+
+/** A scene painted inside the shape: the model fills the transparent part of
+ *  the mask (images/edits). */
+async function callOpenAIInShape(
+  key: string, model: string, prompt: string, size: string, image: Uint8Array, mask: Uint8Array,
+): Promise<{ b64?: string; status?: number; detail?: string }> {
+  try {
+    const form = new FormData();
+    form.append("model", model);
+    form.append("prompt", prompt);
+    form.append("size", size);
+    form.append("quality", Deno.env.get("OPENAI_IMAGE_QUALITY") || "medium");
+    form.append("n", "1");
+    form.append("image", new Blob([image], { type: "image/png" }), "shape.png");
+    form.append("mask", new Blob([mask], { type: "image/png" }), "mask.png");
+    const res = await fetch("https://api.openai.com/v1/images/edits", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${key}` },
+      body: form,
+    });
+    const text = await res.text();
+    if (!res.ok) return { status: res.status, detail: text.slice(0, 500) };
+    const b64 = JSON.parse(text)?.data?.[0]?.b64_json;
+    return b64 ? { b64 } : { status: res.status, detail: text.slice(0, 500) };
+  } catch (err) {
+    return { detail: String(err).slice(0, 500) };
+  }
 }
 
 async function callOpenAI(
@@ -223,7 +285,7 @@ Deno.serve(async (req) => {
   // Held until an image is delivered; returned to the user if anything fails.
   let held: number | undefined;
   try {
-    const { positivePrompt, width: askedW, height: askedH, artStyle, composition } = await req.json();
+    const { positivePrompt, width: askedW, height: askedH, artStyle, composition, shapeImage, shapeMask } = await req.json();
     // The picture's shape: a scene is asked for in its canvas area's own
     // proportions, so it fills the shape with little trimmed off.
     const { width, height } = requestedSize(askedW, askedH);
@@ -251,10 +313,31 @@ Deno.serve(async (req) => {
     const rewritten = withoutLetters(placed ?? words) ?? placed;
     if (rewritten) console.log("rewritten:", words, "=>", rewritten);
     const prompt = buildPrompt(positivePrompt, rewritten, artStyle, composition);
+    // The canvas shape, when the app sends it: a picture and a mask of the
+    // same size, the mask clear where the scene is painted.
+    const guideImage = pngBytes(shapeImage), guideMask = pngBytes(shapeMask);
+    const guideSize = guideImage && guideMask ? pngSize(guideImage) : null;
+    const guide = guideImage && guideMask && guideSize
+      && JSON.stringify(guideSize) === JSON.stringify(pngSize(guideMask))
+      && validSize(guideSize.width, guideSize.height)
+      ? { image: guideImage, mask: guideMask, ...guideSize }
+      : null;
     // OpenAI's image model (the one behind ChatGPT Images) is used whenever an
     // OPENAI_API_KEY secret is set; Cloudflare stays as the fallback.
     if (openaiKey) {
       const oaModel = Deno.env.get("OPENAI_IMAGE_MODEL") || "gpt-image-2.5-flare";
+      // A scene painted inside the canvas shape. If that cannot be done, the
+      // scene is made as before, laid out in words for the shape.
+      if (guide) {
+        const shaped = buildPrompt(positivePrompt, rewritten, artStyle, composition, true);
+        const fit = await callOpenAIInShape(openaiKey, oaModel, shaped, `${guide.width}x${guide.height}`, guide.image, guide.mask);
+        if (fit.b64) {
+          console.log("generated in shape with", oaModel);
+          held = undefined;
+          return reply({ imageUrl: `data:image/png;base64,${fit.b64}`, width: guide.width, height: guide.height, model: oaModel, inShape: true, remaining: reservation.remaining });
+        }
+        console.error("painting in the shape failed, making the scene as before", fit.status, fit.detail);
+      }
       // Flare and Sunburst take any size within their limits; other models
       // only the standard three, so a refused size is asked again at the
       // nearest of those.

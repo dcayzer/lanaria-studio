@@ -51,8 +51,17 @@ export const ART_STYLES: Record<string, string> = {
     "Realistic painterly rendering: lifelike proportions, natural colours and convincing light and form, painted with a limited palette so each area reads as a few clear tones.",
 };
 
-export function artStyleText(id: unknown): string | null {
+/** The scene style when the picture is painted inside the canvas shape (the
+ *  image model is given the shape): the scene fills the shape, not the whole
+ *  picture, and the rest stays plain. */
+export const SCENE_IN_SHAPE = ART_STYLES.scene.replace(
+  "A complete scene that fills the whole picture right to every edge, with no border, frame, margin, vignette or white space, and nothing floating on a plain background.",
+  "A complete scene that fills the whole of the shape it is painted in, right up to its edge, with no border, frame, margin or vignette inside it.",
+);
+
+export function artStyleText(id: unknown, inShape = false): string | null {
   if (typeof id !== "string" || !(id in ART_STYLES)) return null;
+  if (id === "scene" && inShape) return `${SCENE_IN_SHAPE} No fabric or stitch texture.`;
   // Graphic and Heritage carry their own outline and shading wording.
   const suffix = id === "classic" || id === "pattern" ? "Distinct colour areas, no fabric or stitch texture." : id === "heritage" || id === "scene" ? "No fabric or stitch texture." : CHARTABLE;
   return `${ART_STYLES[id]} ${suffix}`;
