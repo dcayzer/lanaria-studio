@@ -40,6 +40,13 @@ const NO_TEXT = "No text, letters, words, numbers or signage anywhere in the pic
 const LETTER_WORDS = /\b(monogram(?:med)?|initials?|ciphers?|letters?|lettering|alphabet)\b/i;
 const EMPTY_CENTRE = "The centre is left as a plain empty space with nothing in it, no letter, initial or monogram.";
 const HOUSE = "Symmetrical building with a front door, simple rectangular four-pane windows and one chimney.";
+// Heritage paints most houses in brick, and courses of brick cannot be charted
+// (Delaney, 1 Jan 2027). The walls and roof are described as plain colour
+// instead, unless the customer names what the building is made of. What is not
+// wanted is never named, because naming it makes the image model draw it.
+const PLAIN_WALLS = "The walls are smooth painted plaster in one plain colour and the roof is one plain colour, each a single flat unbroken area.";
+const BUILDING = /\b(?:(?:town|farm|guest|summer|dolls?['\u2019]?s? ?|light|boat|coach|school)?houses?|(?:our|my|the|new|first|family|country) home|cottages?|manors?|mansions?|villas?|ch[aâ]teaux?|rector(?:y|ies)|vicarages?|lodges?|palaces?|castles?|church(?:es)?|chapels?|schools?|pubs?|inns?|shops?|mills?|hotels?|buildings?)\b/i;
+const MADE_OF = /\b(?:bricks?|brickwork|red[- ]?brick|stones?|stonework|sandstone|limestone|flint|cobbles?|cobbled|granite|marble|timber(?:ed)?|half[- ]timbered|tudor|wattle|thatch(?:ed)?|log|logs|wood(?:en)?|clapboard|weatherboard(?:ed)?|shingles?|shingled|slates?|tiles?|tiled|ivy|ivy-covered|gingerbread|straw|sticks)\b/i;
 const DRINK = "Salt rim and citrus pith in cream, not pure white.";
 const SIDE = "Side profile view, seen directly from the side.";
 // Only when the user asks for it.
@@ -119,6 +126,7 @@ function buildPrompt(subject: string, rewritten?: string, artStyle?: unknown, co
   if (inShape === "guide") extras.push(IN_SHAPE_GUIDE);
   if (muted) extras.push("Muted, faded palette.");
   if (/\b(house|cottage|manor|townhouse|building)\b/i.test(text)) extras.push(HOUSE);
+  if (artStyle === "heritage" && BUILDING.test(original) && !MADE_OF.test(original)) extras.push(PLAIN_WALLS);
   if (/\b(margarita|salt(ed)?[- ]rim(med)?)\b/i.test(original)) extras.push(DRINK);
   if (LETTER_WORDS.test(original)) extras.push(EMPTY_CENTRE);
   // The drawing style goes straight after the user's own words, ahead of the
