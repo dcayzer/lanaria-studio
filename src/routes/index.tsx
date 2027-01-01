@@ -127,6 +127,7 @@ import { buildAlignmentTest, buildPrintFile, defaultCalibration, driftWithoutCor
 import { AuthModal } from "@/components/AuthModal";
 import { MyDesignsDialog, type DesignSummary } from "@/components/MyDesignsDialog";
 import { MotifLibraryDialog } from "@/components/MotifLibraryDialog";
+import { atSize, everySize, sizeNames, type MotifSizeName, type MotifSizes } from "@/lib/motif-sizes";
 import { listMotifs, saveMotif, centeredOffset, motifWithoutBackground, shrinkMotif, type MotifRecord } from "@/lib/motif-library";
 import { tileFillWholeCanvas, buildTileFillLayer, buildPatternFillLayer, stitchableCells, type TileLayout } from "@/lib/tile-fill";
 import type { Json } from "@/integrations/supabase/types";
@@ -489,6 +490,9 @@ function Index() {
     shrink?: number;
     /** Keep the motif's own background colour instead of leaving it out. */
     keepBackground?: boolean;
+    /** The sizes a library motif comes in, and the one `cells` holds. */
+    sizes?: MotifSizes;
+    size?: MotifSizeName;
   };
   const [placedMotifs, setPlacedMotifs] = useState<PlacedMotif[]>([]);
   // Lettering and monograms placed on the chart behave like motifs: moved,
@@ -538,7 +542,8 @@ function Index() {
   }
 
   function placedMotifCells(m: PlacedMotif): string[][] {
-    const own = m.keepBackground ? m.cells : motifWithoutBackground(m.cells, LAYER_SENTINEL, isPaleThread);
+    // The smaller sizes have no background: a pale coat on the edge is the dog.
+    const own = m.keepBackground || (m.size && m.size !== "large") ? m.cells : motifWithoutBackground(m.cells, LAYER_SENTINEL, isPaleThread);
     return shrinkMotif(own, m.shrink ?? 1, LAYER_SENTINEL);
   }
 
@@ -2860,6 +2865,7 @@ function Index() {
       offset,
       scale: 1,
       rotation: 0,
+      ...(motif.sizes ? { sizes: motif.sizes, size: motif.size ?? "large" } : {}),
     };
     const nextMotifs = [...folded.motifs, newMotif];
     setPlacedMotifs(nextMotifs);
@@ -3072,8 +3078,12 @@ function Index() {
   function flipPlacedMotif(instanceId: string, axis: "h" | "v") {
     if (instanceId === "text" || instanceId === "mono") return;
     recomposePlacedMotifs(placedMotifs, (m) =>
-      m.instanceId === instanceId ? { ...m, cells: flipMotifCells(m.cells, (m.rotation ?? 0) as Quarter, axis) } : m,
+      m.instanceId === instanceId ? everySize(m, (c) => flipMotifCells(c, (m.rotation ?? 0) as Quarter, axis), LAYER_SENTINEL) : m,
     );
+  }
+  // Small, Medium or Large for a library motif that comes in those sizes.
+  function setPlacedMotifSize(instanceId: string, size: MotifSizeName) {
+    recomposePlacedMotifs(placedMotifs, (m) => (m.instanceId === instanceId ? atSize(m, size, LAYER_SENTINEL) : m));
   }
   // Integer scale multiplier per placed motif -- same recompose-on-change
   // pattern as move/rotate. Clamped to a sane range; 1 is "as charted", higher
@@ -6102,6 +6112,8 @@ function Index() {
                       scale: m.scale,
                       sizeStep: shrink > 1 ? 2 - shrink : m.scale,
                       keepBackground: !!m.keepBackground,
+                      sizes: m.sizes ? sizeNames(m.sizes) : undefined,
+                      size: m.size,
                     };
                   }).concat([...(lastLayersRef.current ?? []), ...(fillingBackground ? liftedLetteringRef.current : [])]
                     .filter((l) => l.id === "text" || l.id === "mono")
@@ -6134,6 +6146,7 @@ function Index() {
                   onMotifsFlatten={flattenPlacedMotifs}
                   renderLetteringSettings={renderLetteringSettings}
                   onMotifResize={resizePlacedMotif}
+                  onMotifSize={setPlacedMotifSize}
                   onMotifToggleBackground={toggleMotifBackground}
 
                   onAddMotifFromLibrary={handleOpenMotifLibrary}
@@ -6514,6 +6527,8 @@ function Index() {
         sentinel={LAYER_SENTINEL}
         palette={palette}
         disabledReason={!chartData ? "Generate a chart first." : null}
+        canvas={chartData ? { width: chartData.width, height: chartData.height } : null}
+        mesh={meshCount}
         pickMode={motifPickMode}
         onPick={handleMotifPicked}
       />

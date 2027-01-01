@@ -21,6 +21,7 @@ import { ciede2000, hexToLab } from "./thread-match";
 import { supabase } from "@/integrations/supabase/client";
 import { applyLayersToChart } from "./chart-layer-compositor";
 import { type Layer, makeLayer } from "./layer-model";
+import { EMPTY_STITCH, type MotifSizeName, type MotifSizes, packCells, readPacked, sizeForCanvas, swapCodes, unpackCells } from "./motif-sizes";
 
 export interface MotifRecord {
   id: string;
@@ -36,6 +37,28 @@ export interface MotifRecord {
   updatedAt: string;
   /** Library section, e.g. "Animals & Birds". Null for a user's own motifs. */
   category: string | null;
+  /** Every size it comes in, when there is more than one; "large" is the
+   *  motif as charted, the same stitches as `cells`. */
+  sizes?: MotifSizes;
+  /** Which of `sizes` the cells are. */
+  size?: MotifSizeName;
+}
+
+/** The motif at one of its sizes, ready to place. */
+export function motifAtSize(m: MotifRecord, size: MotifSizeName): MotifRecord {
+  const s = m.sizes?.[size];
+  return s && m.size !== size ? { ...m, size, ...unpackCells(s, EMPTY_STITCH) } : m;
+}
+
+/** The motif at the size that suits a canvas best. */
+export function motifForCanvas(m: MotifRecord, canvasW: number, canvasH: number): MotifRecord {
+  return m.sizes ? motifAtSize(m, sizeForCanvas(m.sizes, canvasW, canvasH)) : m;
+}
+
+interface MotifSizeRow {
+  motif_id: string;
+  size: string;
+  art: unknown;
 }
 
 interface MotifRow {
@@ -81,13 +104,19 @@ function rowToRecord(row: MotifRow): MotifRecord | null {
  * of the motif's brand (the transparent-background marker) pass through.
  */
 export function rethreadMotif(m: MotifRecord, brand: ThreadBrand): MotifRecord {
-  if (m.brand === brand) return m;
-  const from = THREAD_PALETTES[m.brand];
+  const swap = m.brand === brand ? null : threadSwap(m.brand, brand);
+  return swap ? { ...m, brand, cells: m.cells.map((row) => row.map(swap)) } : m;
+}
+
+/** Each thread of one brand as the nearest in another; null if either brand
+ *  has no threads. */
+function threadSwap(fromBrand: ThreadBrand, brand: ThreadBrand): ((code: string) => string) | null {
+  const from = THREAD_PALETTES[fromBrand];
   const to = THREAD_PALETTES[brand];
-  if (!from || !to?.length) return m;
+  if (!from || !to?.length) return null;
   const toLabs = to.map((t) => ({ code: t.code, lab: hexToLab(t.hex) }));
   const map = new Map<string, string>();
-  const swap = (code: string): string => {
+  return (code: string): string => {
     let out = map.get(code);
     if (out === undefined) {
       const src = from.find((t) => t.code === code);
@@ -105,7 +134,6 @@ export function rethreadMotif(m: MotifRecord, brand: ThreadBrand): MotifRecord {
     }
     return out;
   };
-  return { ...m, brand, cells: m.cells.map((row) => row.map(swap)) };
 }
 
 /**
@@ -120,12 +148,25 @@ export async function listMotifs(brand: ThreadBrand): Promise<{
   preloaded: MotifRecord[];
   error: string | null;
 }> {
-  const { data, error } = await supabase
-    .from("motifs")
-    .select("id, user_id, name, width, height, cells, brand, thumbnail_url, updated_at, category")
-    .order("updated_at", { ascending: false });
+  const [{ data, error }, sized] = await Promise.all([
+    supabase
+      .from("motifs")
+      .select("id, user_id, name, width, height, cells, brand, thumbnail_url, updated_at, category")
+      .order("updated_at", { ascending: false }),
+    // The smaller sizes Delaney has approved. Without them (an error, or none
+    // yet) every motif is simply offered as charted.
+    supabase.from("motif_sizes").select("motif_id, size, art").eq("approved", true),
+  ]);
   if (error) return { mine: [], preloaded: [], error: error.message };
   const rows = (data ?? []) as MotifRow[];
+  const sizesOf = new Map<string, MotifSizes>();
+  for (const s of (sized.data ?? []) as MotifSizeRow[]) {
+    const art = readPacked(s.art);
+    if (!art || (s.size !== "small" && s.size !== "medium")) continue;
+    sizesOf.set(s.motif_id, { ...sizesOf.get(s.motif_id), [s.size]: art });
+  }
+  // The same artwork seeded in two brands has its sizes once.
+  const sizedRow = new Map(rows.filter((r) => r.user_id === null && sizesOf.has(r.id)).map((r) => [r.name, r]));
   // Where a motif exists in this brand and another (the same artwork seeded
   // twice), keep the one charted in this brand.
   const native = new Set(rows.filter((r) => r.brand === brand && r.user_id === null).map((r) => r.name));
@@ -136,6 +177,15 @@ export async function listMotifs(brand: ThreadBrand): Promise<{
     const rec0 = rowToRecord(row);
     if (!rec0) continue;
     const rec = rethreadMotif(rec0, brand);
+    const from = row.user_id === null ? sizedRow.get(row.name) : undefined;
+    if (from) {
+      const swap = from.brand === brand ? null : threadSwap(from.brand as ThreadBrand, brand);
+      const sizes: MotifSizes = {};
+      for (const [n, s] of Object.entries(sizesOf.get(from.id)!))
+        sizes[n as MotifSizeName] = swap ? swapCodes(s, swap) : s;
+      rec.sizes = { ...sizes, large: packCells(rec.cells, EMPTY_STITCH) };
+      rec.size = "large";
+    }
     if (rec.userId === null) preloaded.push(rec);
     else mine.push(rec);
   }

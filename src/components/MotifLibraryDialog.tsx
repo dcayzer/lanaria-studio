@@ -8,7 +8,8 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Loader2 } from "lucide-react";
-import type { MotifRecord } from "@/lib/motif-library";
+import { type MotifRecord, motifAtSize, motifForCanvas } from "@/lib/motif-library";
+import { MOTIF_SIZE_LABEL, type MotifSizeName, sizeNames } from "@/lib/motif-sizes";
 import type { ThreadColor } from "@/data/threadPalettes";
 
 function MotifPreview({
@@ -63,10 +64,94 @@ function MotifPreview({
   );
 }
 
+/** Inches to one decimal place, without a trailing ".0". */
+const inches = (stitches: number, mesh: number) => String(Math.round((stitches / mesh) * 10) / 10);
+
+/** One motif. Where it comes in Small, Medium and Large it opens at the size
+ *  that suits the canvas, and shows and adds the size chosen. */
+function MotifCard({
+  motif,
+  sentinel,
+  hexByCode,
+  canvas,
+  mesh,
+  onAddToChart,
+  onTileFillCanvas,
+  pickMode,
+  onPick,
+}: {
+  motif: MotifRecord;
+  sentinel: string;
+  hexByCode: Map<string, string>;
+  canvas: { width: number; height: number } | null;
+  mesh: number | null;
+  onAddToChart: (motif: MotifRecord) => void;
+  onTileFillCanvas: (motif: MotifRecord) => void;
+  pickMode?: boolean;
+  onPick?: (motif: MotifRecord) => void;
+}) {
+  const [chosen, setChosen] = useState<MotifSizeName | null>(null);
+  const m = useMemo(
+    () => (chosen ? motifAtSize(motif, chosen) : canvas ? motifForCanvas(motif, canvas.width, canvas.height) : motif),
+    [motif, chosen, canvas],
+  );
+  const names = sizeNames(motif.sizes);
+  return (
+    <div className="flex flex-col rounded-md border border-border bg-secondary/40 p-2">
+      <MotifPreview motif={m} sentinel={sentinel} hexByCode={hexByCode} />
+      <p className="mt-1 truncate text-xs font-medium">{m.name}</p>
+      <p className="text-[10px] text-muted-foreground">
+        {mesh ? `${inches(m.width, mesh)} × ${inches(m.height, mesh)} in` : `${m.width} × ${m.height}`}
+      </p>
+      {names.length > 1 && (
+        <div className="mt-1 flex overflow-hidden rounded border border-primary/40 bg-background" role="group" aria-label={`Size of ${motif.name}`}>
+          {names.map((n) => (
+            <button
+              key={n}
+              type="button"
+              onClick={() => setChosen(n)}
+              aria-pressed={m.size === n}
+              aria-label={MOTIF_SIZE_LABEL[n]}
+              title={MOTIF_SIZE_LABEL[n]}
+              className={`h-7 flex-1 text-xs ${m.size === n ? "bg-primary text-primary-foreground" : "text-foreground"}`}
+            >
+              {MOTIF_SIZE_LABEL[n][0]}
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="mt-auto">
+        {pickMode ? (
+          <Button type="button" size="sm" onClick={() => onPick?.(m)} className="mt-1 h-7 w-full text-xs">
+            Use this motif
+          </Button>
+        ) : (
+          <>
+            <Button type="button" size="sm" onClick={() => onAddToChart(m)} className="mt-1 h-7 w-full text-xs">
+              Add to chart
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => onTileFillCanvas(m)}
+              className="mt-1 h-7 w-full text-xs"
+            >
+              Tile fill canvas
+            </Button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function MotifGrid({
   motifs,
   sentinel,
   palette,
+  canvas,
+  mesh,
   onAddToChart,
   onTileFillCanvas,
   emptyMessage,
@@ -76,6 +161,8 @@ function MotifGrid({
   motifs: MotifRecord[];
   sentinel: string;
   palette: ThreadColor[];
+  canvas: { width: number; height: number } | null;
+  mesh: number | null;
   onAddToChart: (motif: MotifRecord) => void;
   onTileFillCanvas: (motif: MotifRecord) => void;
   emptyMessage: string;
@@ -98,40 +185,18 @@ function MotifGrid({
   return (
     <div className="grid grid-cols-3 gap-3 sm:grid-cols-4">
       {motifs.map((m) => (
-        <div key={m.id} className="rounded-md border border-border bg-secondary/40 p-2">
-          <MotifPreview motif={m} sentinel={sentinel} hexByCode={hexByCode} />
-          <p className="mt-1 truncate text-xs font-medium">{m.name}</p>
-          {pickMode ? (
-            <Button
-              type="button"
-              size="sm"
-              onClick={() => onPick?.(m)}
-              className="mt-1 h-7 w-full text-xs"
-            >
-              Use this motif
-            </Button>
-          ) : (
-            <>
-              <Button
-                type="button"
-                size="sm"
-                onClick={() => onAddToChart(m)}
-                className="mt-1 h-7 w-full text-xs"
-              >
-                Add to chart
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => onTileFillCanvas(m)}
-                className="mt-1 h-7 w-full text-xs"
-              >
-                Tile fill canvas
-              </Button>
-            </>
-          )}
-        </div>
+        <MotifCard
+          key={m.id}
+          motif={m}
+          sentinel={sentinel}
+          hexByCode={hexByCode}
+          canvas={canvas}
+          mesh={mesh}
+          onAddToChart={onAddToChart}
+          onTileFillCanvas={onTileFillCanvas}
+          pickMode={pickMode}
+          onPick={onPick}
+        />
       ))}
     </div>
   );
@@ -151,6 +216,8 @@ export function MotifLibraryDialog({
   sentinel,
   palette,
   disabledReason,
+  canvas = null,
+  mesh = null,
   pickMode,
   onPick,
 }: {
@@ -168,6 +235,9 @@ export function MotifLibraryDialog({
   palette: ThreadColor[];
   /** Non-null disables adding (e.g. no chart generated yet) and explains why. */
   disabledReason: string | null;
+  /** The chart's size in stitches, to open each motif at a size that fits. */
+  canvas?: { width: number; height: number } | null;
+  mesh?: number | null;
   pickMode?: boolean;
   onPick?: (motif: MotifRecord) => void;
 }) {
@@ -218,6 +288,8 @@ export function MotifLibraryDialog({
                   motifs={mine}
                   sentinel={sentinel}
                   palette={palette}
+                  canvas={canvas}
+                  mesh={mesh}
                   onAddToChart={onAddToChart}
                   onTileFillCanvas={onTileFillCanvas}
                   emptyMessage="No motifs of your own saved yet."
@@ -260,6 +332,8 @@ export function MotifLibraryDialog({
                 motifs={shownPreloaded}
                 sentinel={sentinel}
                 palette={palette}
+                canvas={canvas}
+                mesh={mesh}
                 onAddToChart={onAddToChart}
                 onTileFillCanvas={onTileFillCanvas}
                 emptyMessage="Preloaded motifs coming soon."

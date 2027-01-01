@@ -3,6 +3,7 @@
 // (Moved out of StitchChart.tsx unchanged; StitchChart re-exports the public
 // parts so existing imports keep working.)
 
+import type { MotifSizeName } from "@/lib/motif-sizes";
 import type { ThreadColor } from "@/data/threadPalettes";
 import { NOT_STITCHABLE } from "@/lib/canvas-shape-mask";
 import type { StitchLayer } from "@/lib/stitch-types";
@@ -71,6 +72,9 @@ export type PlacedMotifView = {
   /** Size control value: 1..10 enlarged, 0/-1/-2 = 1/2, 1/3, 1/4. */
   sizeStep?: number;
   keepBackground?: boolean;
+  /** The sizes it comes in, smallest first, when there is more than one. */
+  sizes?: MotifSizeName[];
+  size?: MotifSizeName;
   /** Lettering or a monogram, shown with the motifs so it can be moved. */
   lettering?: boolean;
 };

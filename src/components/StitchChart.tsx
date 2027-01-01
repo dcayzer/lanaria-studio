@@ -106,6 +106,7 @@ import {
   type FillSpec,
   type PlacedMotifView,
 } from "@/lib/chart-data";
+import { MOTIF_SIZE_LABEL, type MotifSizeName } from "@/lib/motif-sizes";
 import {
   MAX_ZOOM,
   MIN_ZOOM,
@@ -265,6 +266,7 @@ export function StitchChart({
   onMotifsFlatten,
   renderLetteringSettings,
   onMotifResize,
+  onMotifSize,
   onMotifToggleBackground,
   onAddMotifFromLibrary,
   onAddText,
@@ -341,6 +343,8 @@ export function StitchChart({
    *  lettering item, shown in its own section of the Motifs panel. */
   renderLetteringSettings?: (id: string) => React.ReactNode;
   onMotifResize?: (id: string, scale: number) => void;
+  /** Small, Medium or Large, for a library motif that comes in those sizes. */
+  onMotifSize?: (id: string, size: MotifSizeName) => void;
   onMotifToggleBackground?: (id: string) => void;
 
   /** Called when the user wants to browse the library to add a new motif.
@@ -5646,16 +5650,34 @@ export function StitchChart({
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-xs font-medium">{pm.name}</span>
                         <div className="flex flex-wrap gap-1">
+                          {onMotifSize && pm.sizes && pm.sizes.length > 1 && (
+                            <div className="flex items-center overflow-hidden rounded border border-primary/40 bg-background" role="group" aria-label="Motif size">
+                              {pm.sizes.map((s) => (
+                                <button
+                                  key={s}
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onMotifSize(pm.id, s);
+                                  }}
+                                  aria-pressed={pm.size === s}
+                                  className={`px-2 py-0.5 text-[11px] ${pm.size === s ? "bg-primary text-primary-foreground" : ""}`}
+                                >
+                                  {MOTIF_SIZE_LABEL[s]}
+                                </button>
+                              ))}
+                            </div>
+                          )}
                           {onMotifResize && (
                             <div className="flex items-center gap-1 rounded border border-primary/40 bg-background px-1 py-0.5">
-                              <span className="pl-1 text-[11px] text-muted-foreground">Size</span>
+                              <span className="pl-1 text-[11px] text-muted-foreground">{pm.sizes ? "Enlarge" : "Size"}</span>
                               <button
                                 type="button"
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   onMotifResize(pm.id, (pm.sizeStep ?? pm.scale) - 1);
                                 }}
-                                disabled={(pm.sizeStep ?? pm.scale) <= -2}
+                                disabled={(pm.sizeStep ?? pm.scale) <= (pm.sizes ? 1 : -2)}
                                 className="px-1.5 text-[11px] disabled:opacity-40"
                                 title="Smaller"
                               >
@@ -5755,7 +5777,7 @@ export function StitchChart({
                               Flatten
                             </button>
                           )}
-                          {onMotifToggleBackground && !pm.lettering && (
+                          {onMotifToggleBackground && !pm.lettering && (!pm.size || pm.size === "large") && (
                             <button
                               type="button"
                               onClick={(e) => {

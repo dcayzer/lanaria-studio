@@ -164,6 +164,47 @@ export type Database = {
         }
         Relationships: []
       }
+      motif_sizes: {
+        Row: {
+          approved: boolean
+          art: Json
+          created_at: string
+          height: number
+          motif_id: string
+          size: string
+          updated_at: string
+          width: number
+        }
+        Insert: {
+          approved?: boolean
+          art: Json
+          created_at?: string
+          height: number
+          motif_id: string
+          size: string
+          updated_at?: string
+          width: number
+        }
+        Update: {
+          approved?: boolean
+          art?: Json
+          created_at?: string
+          height?: number
+          motif_id?: string
+          size?: string
+          updated_at?: string
+          width?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "motif_sizes_motif_id_fkey"
+            columns: ["motif_id"]
+            isOneToOne: false
+            referencedRelation: "motifs"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       motifs: {
         Row: {
           brand: string
