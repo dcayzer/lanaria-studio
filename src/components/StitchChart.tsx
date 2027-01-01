@@ -141,6 +141,7 @@ import {
   BACKGROUND_SYMBOL,
   suggestBackgroundCells,
 } from "@/lib/background";
+import { circledArea, findGaps, snapToGap } from "@/lib/background-gaps";
 import { PATTERN_LAYOUTS } from "@/lib/repeat-pattern";
 import type { TileLayout } from "@/lib/tile-fill";
 
@@ -774,13 +775,27 @@ export function StitchChart({
     offset: { x: number; y: number };
   } | null>(null);
 
-  // Background tool: tap selects a whole area of one colour; "stitches" lets a
-  // drag pick individual stitches.
+  // Background tool: tap selects a whole area of one colour, and a loop drawn
+  // round a gap takes the gap; "stitches" lets a drag pick single stitches.
   const [bgSelectBy, setBgSelectBy] = useState<"area" | "stitch">("area");
   const [bgInsideOnly, setBgInsideOnly] = useState(true);
   const bgMask =
     bgInsideOnly && insideBorder && insideBorder.length === chart.width * chart.height ? insideBorder : null;
   const bgAllowed = (i: number) => !bgMask || bgMask[i] === 1;
+  // The main background and the gaps shut off inside the design, for the
+  // Background tool to choose together (background-gaps.ts).
+  const bgGaps = useMemo(() => {
+    if (mode !== "background") return { main: [], gaps: [], specks: [], known: true };
+    const notStitchable = chart.palette.findIndex((p) => p.id === NOT_STITCHABLE);
+    const skip = notStitchable >= 0 ? notStitchable : undefined;
+    const W = chart.width, H = chart.height;
+    let main: number[] = [];
+    stitchLayer?.cells.forEach((v, i) => {
+      if (v && isBargelloStitch(stitchLayer.kinds[v - 1]) && (!bgMask || bgMask[i] === 1)) main.push(i);
+    });
+    if (!main.length) main = suggestBackgroundCells(pixels, W, H, chart.palette, skip, bgMask);
+    return { main, ...findGaps({ pixels, width: W, height: H, palette: chart.palette, skip, allowed: bgMask }, main) };
+  }, [mode, chart.palette, chart.width, chart.height, pixels, stitchLayer, bgMask]);
   // Background fill settings
   const [fillType, setFillType] = useState<"solid" | "stripes" | "bargello" | "gingham">("solid");
   const [solidColor, setSolidColor] = useState<ThreadColor | null>(null);
@@ -1734,6 +1749,17 @@ export function StitchChart({
         ctx.fillRect(x * cellSize, y * cellSize, cellSize, cellSize);
       }
     }
+    // Gaps the chart marks as background but that aren't chosen: pink, so
+    // none is missed.
+    if (mode === "background" && bgGaps.known && selection.size > 0) {
+      ctx.fillStyle = "rgba(219, 39, 119, 0.5)";
+      for (const piece of [...bgGaps.gaps, ...bgGaps.specks]) {
+        for (const idx of piece) {
+          if (selection.has(idx)) continue;
+          ctx.fillRect((idx % chart.width) * cellSize, Math.floor(idx / chart.width) * cellSize, cellSize, cellSize);
+        }
+      }
+    }
     if (mode === "background" && coverCodes.size > 0) {
       const hexById = new Map<string, string>();
       for (const p of chart.palette) hexById.set(p.id, p.hex);
@@ -1769,8 +1795,8 @@ export function StitchChart({
     }
 
     // lasso-mode live freehand trace (while actively dragging)
-    if (mode === "lasso" && lassoDragPoints.length > 1) {
-      ctx.strokeStyle = "rgba(6, 182, 212, 0.9)";
+    if ((mode === "lasso" || mode === "background") && lassoDragPoints.length > 1) {
+      ctx.strokeStyle = mode === "lasso" ? "rgba(6, 182, 212, 0.9)" : "rgba(107, 30, 46, 0.95)";
       ctx.lineWidth = 2;
       ctx.setLineDash([5, 3]);
       ctx.beginPath();
@@ -2227,6 +2253,7 @@ export function StitchChart({
     tileFillSelection,
     lassoSelection,
     lassoDragPoints,
+    bgGaps,
     viewMode,
     paletteLike,
     resolvedSymbols,
@@ -2609,6 +2636,102 @@ export function StitchChart({
     if (best >= 0) commit({ ...chart, lines: lines.filter((_, i) => i !== best) });
   };
 
+  /** Background tool: a tap on stitch `idx`. */
+  const tapBackgroundArea = (idx: number) => {
+    // One tap takes the whole touching area of that colour (with symmetry,
+    // each mirror image's area too); a second tap on it lets it go.
+    // A Bargello stitch: the whole Bargello area it belongs to, whatever
+    // its colours, with the pattern panel set to the pattern and threads it
+    // uses, so the pattern can be changed again at any time (Delaney,
+    // 10 Dec 2026).
+    const kindAt = stitchLayer?.cells[idx] ?? 0;
+    if (kindAt && isBargelloStitch(stitchLayer!.kinds[kindAt - 1])) {
+      const area = new Set<number>([idx]);
+      const stack = [idx];
+      const W = chart.width, H = chart.height;
+      while (stack.length) {
+        const i = stack.pop()!;
+        const x = i % W, y = (i / W) | 0;
+        for (const j of [x > 0 ? i - 1 : -1, x < W - 1 ? i + 1 : -1, y > 0 ? i - W : -1, y < H - 1 ? i + W : -1]) {
+          if (j < 0 || area.has(j) || stitchLayer!.cells[j] !== kindAt) continue;
+          area.add(j);
+          stack.push(j);
+        }
+      }
+      const add = !selection.has(idx);
+      setSelection((prev) => {
+        const next = new Set(prev);
+        for (const i of area) if (bgAllowed(i)) { if (add) next.add(i); else next.delete(i); }
+        return next;
+      });
+      if (add) loadBargelloIntoPanel();
+      return;
+    }
+    const notStitchableBg = chart.palette.findIndex((p) => p.id === NOT_STITCHABLE);
+    const area = new Set<number>();
+    for (const seed of withMirror([idx])) {
+      if (area.has(seed)) continue;
+      const region = coverCodes.size
+        ? visibleAreaAt(pixels, chart.width, chart.height, seed, coverCodes, notStitchableBg)
+        : regionAt(
+            { cells: pixels, width: chart.width, height: chart.height },
+            seed % chart.width,
+            (seed / chart.width) | 0,
+            notStitchableBg >= 0 ? { sentinel: notStitchableBg } : {},
+          );
+      for (const i of region) if (bgAllowed(i)) area.add(i);
+    }
+    const add = !selection.has(idx);
+    setSelection((prev) => {
+      const next = new Set(prev);
+      for (const i of area) {
+        if (add) next.add(i);
+        else next.delete(i);
+      }
+      return next;
+    });
+  };
+  /** The chart as the gap finder reads it. */
+  const gapGrid = () => {
+    const skip = chart.palette.findIndex((p) => p.id === NOT_STITCHABLE);
+    return {
+      pixels, width: chart.width, height: chart.height, palette: chart.palette,
+      skip: skip >= 0 ? skip : undefined, allowed: bgMask, covered: coverCodes,
+    };
+  };
+  /** Background tool: a finished press, either a tap or a loop round a gap. */
+  const finishBackgroundPress = (pts: LassoPoint[], touch: boolean) => {
+    const first = pts[0];
+    const moved = Math.max(...pts.map((p) => Math.hypot(p.x - first.x, p.y - first.y))) * cellSize;
+    if (moved < (touch ? 12 : 5)) {
+      const seed = Math.floor(first.y) * chart.width + Math.floor(first.x);
+      // A fingertip is about 16 pixels from its middle to its edge.
+      tapBackgroundArea(snapToGap(gapGrid(), seed, (touch ? 16 : 5) / cellSize));
+      return;
+    }
+    const loop = new Set(withMirror([...rasterizeLassoSelection(pts, chart.width, chart.height)]));
+    const got = circledArea(gapGrid(), loop, selection);
+    if (!got) return;
+    const cells = new Set(got.cells);
+    if (got.whole && coverCodes.size) {
+      // As with a tap, the colour also runs under the motif beside the gap.
+      const skip = chart.palette.findIndex((p) => p.id === NOT_STITCHABLE);
+      const done = new Set<number>();
+      for (const seed of got.cells) {
+        if (done.has(seed)) continue;
+        for (const i of visibleAreaAt(pixels, chart.width, chart.height, seed, coverCodes, skip)) {
+          done.add(i);
+          if (bgAllowed(i)) cells.add(i);
+        }
+      }
+    }
+    setSelection((prev) => {
+      const next = new Set(prev);
+      for (const i of cells) if (got.add) next.add(i); else next.delete(i);
+      return next;
+    });
+  };
+
   const onPointerDown = (e: React.PointerEvent<HTMLElement>) => {
     // Pinch-zoom tracking happens BEFORE any mode-specific logic, and for
     // EVERY pointer (even when mode === "none", so pinch-zoom works while
@@ -2726,58 +2849,10 @@ export function StitchChart({
     e.currentTarget.setPointerCapture(e.pointerId);
 
     if (mode === "background" && bgSelectBy === "area") {
-      // One tap takes the whole touching area of that colour (with symmetry,
-      // each mirror image's area too); a second tap on it lets it go.
-      // A Bargello stitch: the whole Bargello area it belongs to, whatever
-      // its colours, with the pattern panel set to the pattern and threads it
-      // uses, so the pattern can be changed again at any time (Delaney,
-      // 10 Dec 2026).
-      const kindAt = stitchLayer?.cells[cell.idx] ?? 0;
-      if (kindAt && isBargelloStitch(stitchLayer!.kinds[kindAt - 1])) {
-        const area = new Set<number>([cell.idx]);
-        const stack = [cell.idx];
-        const W = chart.width, H = chart.height;
-        while (stack.length) {
-          const i = stack.pop()!;
-          const x = i % W, y = (i / W) | 0;
-          for (const j of [x > 0 ? i - 1 : -1, x < W - 1 ? i + 1 : -1, y > 0 ? i - W : -1, y < H - 1 ? i + W : -1]) {
-            if (j < 0 || area.has(j) || stitchLayer!.cells[j] !== kindAt) continue;
-            area.add(j);
-            stack.push(j);
-          }
-        }
-        const add = !selection.has(cell.idx);
-        setSelection((prev) => {
-          const next = new Set(prev);
-          for (const i of area) if (bgAllowed(i)) { if (add) next.add(i); else next.delete(i); }
-          return next;
-        });
-        if (add) loadBargelloIntoPanel();
-        return;
-      }
-      const notStitchableBg = chart.palette.findIndex((p) => p.id === NOT_STITCHABLE);
-      const area = new Set<number>();
-      for (const seed of withMirror([cell.idx])) {
-        if (area.has(seed)) continue;
-        const region = coverCodes.size
-          ? visibleAreaAt(pixels, chart.width, chart.height, seed, coverCodes, notStitchableBg)
-          : regionAt(
-              { cells: pixels, width: chart.width, height: chart.height },
-              seed % chart.width,
-              (seed / chart.width) | 0,
-              notStitchableBg >= 0 ? { sentinel: notStitchableBg } : {},
-            );
-        for (const i of region) if (bgAllowed(i)) area.add(i);
-      }
-      const add = !selection.has(cell.idx);
-      setSelection((prev) => {
-        const next = new Set(prev);
-        for (const i of area) {
-          if (add) next.add(i);
-          else next.delete(i);
-        }
-        return next;
-      });
+      // Settled when the finger lifts: a tap takes an area, a loop takes the
+      // gap inside it (and a pinch takes nothing).
+      const at = chartPoint(e);
+      lassoDragRef.current = { active: true, points: [{ x: at.x / cellSize, y: at.y / cellSize }] };
       return;
     }
     if (mode === "background") {
@@ -3095,7 +3170,7 @@ export function StitchChart({
       });
       return;
     }
-    if (mode === "lasso" && lassoDragRef.current.active) {
+    if ((mode === "lasso" || mode === "background") && lassoDragRef.current.active) {
       const cpt = chartPoint(e);
       const px = cpt.x / cellSize;
       const py = cpt.y / cellSize;
@@ -3328,6 +3403,12 @@ export function StitchChart({
     }
     if (mode === "background") {
       bgDragRef.current.active = false;
+      if (lassoDragRef.current.active) {
+        const pts = lassoDragRef.current.points;
+        lassoDragRef.current = { active: false, points: [] };
+        setLassoDragPoints([]);
+        if (e.type !== "pointercancel" && pts.length) finishBackgroundPress(pts, e.pointerType === "touch");
+      }
     } else if (mode === "lasso" && lassoDragRef.current.active) {
       const pts = lassoDragRef.current.points;
       lassoDragRef.current = { active: false, points: [] };
@@ -3403,16 +3484,16 @@ export function StitchChart({
         if (v && isBargelloStitch(stitchLayer.kinds[v - 1]) && bgAllowed(i)) sel.add(i);
       });
       if (sel.size) {
+        for (const piece of bgGaps.known ? bgGaps.gaps : []) for (const i of piece) sel.add(i);
         autoSelRef.current = sel;
         setSelection(sel);
         loadBargelloIntoPanel();
         return;
       }
     }
-    const skip = chart.palette.findIndex((p) => p.id === NOT_STITCHABLE);
-    const sel = new Set(
-      suggestBackgroundCells(pixels, chart.width, chart.height, chart.palette, skip >= 0 ? skip : undefined, bgMask),
-    );
+    // The main area and every gap the chart knows is background.
+    const sel = new Set(bgGaps.main);
+    for (const piece of bgGaps.known ? bgGaps.gaps : []) for (const i of piece) sel.add(i);
     autoSelRef.current = sel;
     setSelection(sel);
   };
@@ -3448,6 +3529,16 @@ export function StitchChart({
       const allSelected = allIndexes.every((i) => next.has(i));
       if (allSelected) for (const i of allIndexes) next.delete(i);
       else for (const i of allIndexes) next.add(i);
+      return next;
+    });
+  };
+
+  /** Add every stitch of `groups`, or take them all out if all are in. */
+  const toggleGaps = (groups: number[][]) => {
+    setSelection((prev) => {
+      const next = new Set(prev);
+      const all = groups.every((p) => p.every((i) => prev.has(i)));
+      for (const p of groups) for (const i of p) if (all) next.delete(i); else next.add(i);
       return next;
     });
   };
@@ -6415,7 +6506,7 @@ export function StitchChart({
         <div className="flex flex-wrap items-center gap-3 rounded-md border border-border bg-card p-3">
           <span className="w-full text-xs text-muted-foreground">
             {bgSelectBy === "area"
-              ? `${Tap} an area on the chart to add it to the selection; ${tap} it again to remove it.`
+              ? `${Tap} an area to add it, and again to remove it. For a small gap, such as between an animal's legs, draw a loose circle round it: only the gap is taken.`
               : "Drag over stitches to select them one by one."}
           </span>
           <div className="flex gap-1">
@@ -6431,7 +6522,7 @@ export function StitchChart({
                     : "border-border bg-background"
                 }`}
               >
-                {m === "area" ? `${Tap} areas` : "Stitch by stitch"}
+                {m === "area" ? `${Tap} or circle` : "Stitch by stitch"}
               </button>
             ))}
           </div>
@@ -6461,6 +6552,31 @@ export function StitchChart({
               />
               Inside the border only
             </label>
+          )}
+          {bgGaps.gaps.length > 0 && (
+            <label className="flex w-full items-center gap-1.5 text-xs">
+              <input
+                type="checkbox"
+                checked={bgGaps.gaps.every((p) => p.every((i) => selection.has(i)))}
+                onChange={() => toggleGaps(bgGaps.gaps)}
+              />
+              {bgGaps.known
+                ? `Gaps in the design (${bgGaps.gaps.length})`
+                : `Areas of the same colour inside the design (${bgGaps.gaps.length})`}
+            </label>
+          )}
+          {bgGaps.known && bgGaps.specks.length > 0 && (
+            <label className="flex w-full items-center gap-1.5 text-xs">
+              <input
+                type="checkbox"
+                checked={bgGaps.specks.every((p) => p.every((i) => selection.has(i)))}
+                onChange={() => toggleGaps(bgGaps.specks)}
+              />
+              {`Tiny spots of 1 to 3 stitches (${bgGaps.specks.length}): gaps, or highlights to keep`}
+            </label>
+          )}
+          {bgGaps.known && selection.size > 0 && [...bgGaps.gaps, ...bgGaps.specks].some((p) => p.some((i) => !selection.has(i))) && (
+            <p className="w-full text-[11px] text-muted-foreground">Gaps not chosen yet show pink on the chart.</p>
           )}
           {/* Whole colours at a tap: this used to be done from the Colour Key's
           rows, which now has its own tab. */}
