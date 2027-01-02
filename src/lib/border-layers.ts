@@ -34,6 +34,7 @@
 import type { Layer } from "./layer-model";
 import { makeLayer } from "./layer-model";
 import type { ThreadColor } from "../data/threadPalettes";
+import { borderSlots, borderThreads, EDGE_SLOT, type BorderFill } from "./fill-patterns";
 import { findHandBorder } from "../data/hand-charted-borders";
 import { tileHandBorder } from "./hand-charted-border-tiling";
 import {
@@ -46,6 +47,10 @@ import {
 export type BorderSpec = {
   style: string; // "simple" | "double" | "ornate" | "star" | "floral" | "folk"
   colors: Array<string | null | undefined>;
+  /** For style "filled": a band filled with a pattern (fill-patterns.ts),
+   *  `band` stitches wide. */
+  fill?: BorderFill;
+  band?: number;
 };
 
 type Stamp = { w: number; h: number; cells: number[] };
@@ -111,6 +116,23 @@ export function borderToLayer(
   sentinel: string,
   shapeMaskGrid?: boolean[][] | null,
 ): Layer | null {
+  // A band filled with a pattern, following the canvas shape.
+  if (border?.style === "filled") {
+    if (!border.fill || !border.band || !brandPalette.length) return null;
+    const { hexes, edge } = borderThreads(border.fill);
+    const code = (hex: string) => nearestThread(hex.startsWith("#") ? hex : `#${hex}`, brandPalette).code;
+    const codes = hexes.map(code), edgeCode = code(edge);
+    const shaped = shapeMaskGrid?.some((r) => r.some((v) => !v)) ? shapeMaskGrid : null;
+    const slots = borderSlots(border.fill, hexes.length, border.band, gridW, gridH, shaped);
+    const cells = Array.from({ length: gridH }, (_, y) =>
+      Array.from({ length: gridW }, (_, x) => {
+        const v = slots[y * gridW + x];
+        return v < 0 ? sentinel : v === EDGE_SLOT ? edgeCode : codes[v] ?? codes[0];
+      }),
+    );
+    return makeLayer({ id, kind: "border", cells, offset: { x: 0, y: 0 }, scale: 1 });
+  }
+
   // Delaney's hand-charted corner+run borders (see hand-charted-borders.ts).
   // Completely different data source from the procedural styles below (real
   // charted stitch grids, not generated shapes) -- handled in its own branch

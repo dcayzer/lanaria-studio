@@ -96,6 +96,10 @@ const PICKER_HAND_FONTS = [
   ...COMBINED_FONTS,
 ];
 
+import { FilledBorderPanel } from "@/components/design-page/FilledBorderPanel";
+import { DEFAULT_BORDER_FILL, EDGE_SLOT, borderBand, borderBargello, borderSlots, borderThreads, readBorderFill, type BorderFill } from "@/lib/fill-patterns";
+import { BORDER_BARGELLO, borderBargelloStitchId } from "@/lib/bargello";
+import { applyStitch, decodeStitchLayer, encodeStitchLayer, type StitchLayer } from "@/lib/stitch-types";
 import { borderToLayer, borderInsets, letterAreaInsideBorder, insideBorderMask } from "@/lib/border-layers";
 import { detectInputType, type InputType, type DetectionResult } from "@/lib/input-type-detect";
 import {
@@ -359,7 +363,7 @@ function shapeFitSafeRect(shape: CanvasShape): ShapeSafeRect | null {
 function applyBBoxFit(
   dx: number, dy: number, dw: number, dh: number,
   scan: SubjectScan | null,
-  safeRect: ShapeSafeRect | null,
+  safeRect: (ShapeSafeRect & { ellipse?: boolean }) | null,
   ovalRadii: { rx: number; ry: number },
 ): { dx: number; dy: number; dw: number; dh: number } {
   const bbox = scan?.bbox;
@@ -372,7 +376,7 @@ function applyBBoxFit(
   let scale = Math.min(1, safeW / subjW, safeH / subjH);
   // For a circle or oval, fit the subject's real outline to the line actually
   // drawn, so nothing crosses it and a dog isn't shrunk for empty corners.
-  if (safeRect === ELLIPSE_SAFE_RECT) scale = ellipseScale(scan, dw, dh, ovalRadii.rx, ovalRadii.ry);
+  if (safeRect === ELLIPSE_SAFE_RECT || safeRect.ellipse) scale = ellipseScale(scan, dw, dh, ovalRadii.rx, ovalRadii.ry);
   if (scale >= 0.999) return { dx, dy, dw, dh };
   const newDw = dw * scale;
   const newDh = dh * scale;
@@ -548,6 +552,7 @@ function Index() {
   const [borderStyle, setBorderStyle] = useState<BorderStyleId>("none");
   const [borderColors, setBorderColors] = useState<Record<BorderStyleId, (string | null)[]>>({
     none: [],
+    filled: [],
     simple: [null],
     double: [null, null],
     poppy: [null, null],
@@ -566,6 +571,9 @@ function Index() {
     chain: [null],
     scroll: [null],
   });
+
+  // A border filled with a pattern: which one, how wide, and its threads.
+  const [borderFill, setBorderFill] = useState<BorderFill>(DEFAULT_BORDER_FILL);
 
   // Canvas Specification
   const [canvasShape, setCanvasShape] = useState<CanvasShape>("rectangle");
@@ -593,6 +601,34 @@ function Index() {
     parseFloat(finishedWidth) || 0,
     parseFloat(finishedHeight) || 0,
   );
+
+  // ── Filled border ────────────────────────────────────────────────────────
+  /** Inches a border adds to each side of the canvas size chosen. */
+  const borderAdds = (style: BorderStyleId, fill: BorderFill) =>
+    style === "filled" && fill.outside && (canvasShape === "rectangle" || canvasShape === "circle" || canvasShape === "oval") ? fill.widthIn : 0;
+  /** Changes the border, growing or shrinking the canvas with it when the
+   *  border is added round the outside. */
+  const changeBorder = (style: BorderStyleId, fill: BorderFill = borderFill) => {
+    const more = 2 * (borderAdds(style, fill) - borderAdds(borderStyle, borderFill));
+    if (more) {
+      const grow = (v: string) => {
+        const n = parseFloat(v);
+        return n > 0 ? String(Math.max(0.5, Math.round((n + more) * 100) / 100)) : v;
+      };
+      setFinishedWidth(grow);
+      setFinishedHeight(grow);
+    }
+    setBorderStyle(style);
+    setBorderFill(fill);
+  };
+  /** What borderToLayer needs to draw a border on a grid this size. */
+  const borderSpec = (style: string, colours: (string | null)[], gw: number, gh: number) => ({
+    style,
+    colors: colours.map((c, i) => c ?? BORDER_DEFAULT_COLOURS[i] ?? "#3B4F35"),
+    ...(style === "filled" ? { fill: borderFill, band: borderBand(borderFill.widthIn, meshCount, gw, gh) } : {}),
+  });
+  /** Changes whenever the filled border would look different. */
+  const borderFillKey = borderStyle === "filled" ? JSON.stringify(borderFill) : "";
 
   // Borders that only close cleanly at certain sizes (border-fit.ts): offer the
   // nearest canvas sizes, smaller and larger, on which they reach the edge.
@@ -644,6 +680,9 @@ function Index() {
       setFinishedWidth(baseW);
       setFinishedHeight(baseH);
     }
+    // A stocking or doorstop has its own fixed proportions, so a border is
+    // always taken from inside it.
+    if (next === "stocking" || next === "brick") setBorderFill((f) => (f.outside ? { ...f, outside: false } : f));
     setCanvasShape(next);
   }
 
@@ -878,6 +917,20 @@ function Index() {
   };
 
 
+  /** How much of the canvas a filled border takes from each side of a shaped
+   *  canvas, with one clear stitch, as fractions of its width and height. */
+  function borderInset(style: BorderStyleId, shape: CanvasShape): { x: number; y: number } {
+    if (style !== "filled" || shape === "rectangle" || shape === "brick") return { x: 0, y: 0 };
+    const gw = Math.max(1, Math.round(canvasDims.width * meshCount));
+    const gh = Math.max(1, Math.round(canvasDims.height * meshCount));
+    const band = borderBand(borderFill.widthIn, meshCount, gw, gh) + 1;
+    return { x: band / gw, y: band / gh };
+  }
+  function insetSafeRect(r: ShapeSafeRect | null, shape: CanvasShape, by: { x: number; y: number }) {
+    if (!r || (!by.x && !by.y)) return r;
+    return { x0: r.x0 + by.x, x1: r.x1 - by.x, y0: r.y0 + by.y, y1: r.y1 - by.y, ellipse: shape === "circle" || shape === "oval" };
+  }
+
   /** The part of the canvas inside the border, as fractions of the canvas. */
   function freeArea(style: BorderStyleId, colours: (string | null)[], shape: CanvasShape): { x: number; y: number; w: number; h: number } {
     const all = { x: 0, y: 0, w: 1, h: 1 };
@@ -886,7 +939,7 @@ function Index() {
     const gh = Math.max(1, Math.round(canvasDims.height * meshCount));
     const layer = borderToLayer(
       "fit-border",
-      { style, colors: colours.map((c, i) => c ?? BORDER_DEFAULT_COLOURS[i] ?? "#3B4F35") },
+      borderSpec(style, colours, gw, gh),
       gw, gh, palette, LAYER_SENTINEL,
     );
     const ins = layer ? borderInsets(layer.cells, LAYER_SENTINEL) : null;
@@ -914,7 +967,10 @@ function Index() {
     ctx.fillRect(0, 0, W, H);
 
     const { mfx, mfy } = outlineMarginFraction("oval", canvasDims.width, canvasDims.height);
-    const ovalRadii = { rx: 0.5 - mfx, ry: 0.5 - mfy };
+    // On a shaped canvas a filled border takes its width off the space the
+    // picture is fitted to (on a rectangle, freeArea does).
+    const inset = borderInset(opts.borderStyle, opts.canvasShape ?? canvasShape);
+    const ovalRadii = { rx: 0.5 - mfx - inset.x, ry: 0.5 - mfy - inset.y };
 
     // Brick branch: composes independently-generated panel/motif slots.
     // Runs INSTEAD of the single base-image draw. Falls through if no slots
@@ -1088,13 +1144,12 @@ function Index() {
     // sent to the chart" (the caption under this preview) actually true for
     // every canvas shape, not just rectangles.
     if (opts.borderStyle !== "none") {
-      const fallbackBorderColor = "#3B4F35";
       const borderShapeMask = (opts.canvasShape ?? canvasShape) === "rectangle"
         ? undefined
         : shapeMask(opts.canvasShape ?? canvasShape, previewGridW, previewGridH, canvasDims.width, canvasDims.height);
       const borderLayer = borderToLayer(
         "preview-border",
-        { style: opts.borderStyle, colors: opts.borderColors.map((c, i) => c ?? BORDER_DEFAULT_COLOURS[i] ?? fallbackBorderColor) },
+        borderSpec(opts.borderStyle, opts.borderColors, previewGridW, previewGridH),
         previewGridW, previewGridH, palette, LAYER_SENTINEL,
         borderShapeMask,
       );
@@ -1273,8 +1328,10 @@ function Index() {
 
     // Border
     setBorderStyle("none");
+    setBorderFill(DEFAULT_BORDER_FILL);
     setBorderColors({
       none: [],
+      filled: [],
       simple: [null],
       double: [null, null],
       poppy: [null, null],
@@ -1481,6 +1538,7 @@ function Index() {
       setOverlayOrder((d.overlayOrder as string[] | undefined) ?? []);
       if (d.borderStyle !== undefined) setBorderStyle(d.borderStyle);
       if (d.borderColors !== undefined) setBorderColors(withAllBorders(d.borderColors));
+      if (d.borderFill !== undefined) setBorderFill(readBorderFill(d.borderFill));
       if (d.meshCount !== undefined) setMeshCount(d.meshCount);
       if (d.canvasShape !== undefined) setCanvasShape(d.canvasShape);
       if (d.finishedWidth !== undefined) setFinishedWidth(d.finishedWidth);
@@ -1531,7 +1589,7 @@ function Index() {
           initials, initialColors, monogramCount, monogramStyle, monogramShadowColor, monogramRotation,
 
           textPos, monogramPos, textAlign, textWrapEnabled, textBoxWidthFrac, lettersOverBorder, placedMotifs, letterPlace, overlayOrder,
-          borderStyle, borderColors,
+          borderStyle, borderColors, borderFill,
           canvasShape, meshCount, finishedWidth, finishedHeight,
           imageMode, userText, styleId, artStyle, imageArtStyle, patternLayout, brickPatternMode, brickSlots, brickSlotPrompts,
           generatedImageUrl, imageRect, scenePlace,
@@ -1559,7 +1617,7 @@ function Index() {
     initials, initialColors, monogramCount, monogramStyle, monogramShadowColor, monogramRotation,
 
     textPos, monogramPos, textAlign, textWrapEnabled, textBoxWidthFrac, lettersOverBorder, placedMotifs, letterPlace, overlayOrder,
-    borderStyle, borderColors,
+    borderStyle, borderColors, borderFill,
     canvasShape, meshCount, finishedWidth, finishedHeight,
     imageMode, userText, styleId, artStyle, imageArtStyle, patternLayout, brickPatternMode, brickSlots, brickSlotPrompts,
     generatedImageUrl, imageRect, scenePlace,
@@ -1794,7 +1852,7 @@ function Index() {
   }
   // The same placement for the small previews that show the picture itself.
   const [fillPlacement, setFillPlacement] = useState<{ rect: NormRect; backdrop: string | null } | null>(null);
-  const fillKey = JSON.stringify([isAppPicture, generatedImageUrl, canvasDims.width, canvasDims.height, meshCount, canvasShape, borderStyle, borderColors[borderStyle] ?? [], threadBrand]);
+  const fillKey = JSON.stringify([isAppPicture, generatedImageUrl, canvasDims.width, canvasDims.height, meshCount, canvasShape, borderStyle, borderColors[borderStyle] ?? [], threadBrand, borderFillKey]);
   useEffect(() => {
     let cancelled = false;
     pictureFill().then((f) => { if (!cancelled) setFillPlacement(f); });
@@ -1816,7 +1874,7 @@ function Index() {
       imageRect: sceneRect ? null : imageRect ?? fill?.rect ?? null,
       imageRectIsFill: !sceneRect && !imageRect && !!fill,
       imageFilter: tuningFilter,
-      shapeSafeRect: sceneRect ? null : shapeFitSafeRect(canvasShape),
+      shapeSafeRect: sceneRect ? null : insetSafeRect(shapeFitSafeRect(canvasShape), canvasShape, borderInset(borderStyle, canvasShape)),
       sceneArea: sceneRect,
       scenePlace: sceneRect ? scenePlace : null,
 
@@ -1924,7 +1982,7 @@ function Index() {
     monogramStyle,
     monogramPos,
     borderStyle,
-
+    borderFillKey,
     borderColors: borderColors[borderStyle] ?? [],
     brightness,
     saturation,
@@ -2055,7 +2113,7 @@ function Index() {
       initials, initialColors, monogramCount, monogramStyle, monogramShadowColor, monogramRotation,
 
       textPos, monogramPos, textAlign, textWrapEnabled, textBoxWidthFrac, lettersOverBorder, placedMotifs, letterPlace, overlayOrder,
-      borderStyle, borderColors,
+      borderStyle, borderColors, borderFill,
       canvasShape, meshCount, finishedWidth, finishedHeight,
       imageMode, userText, styleId, artStyle, imageArtStyle, patternLayout, brickPatternMode, brickSlots, brickSlotPrompts,
       generatedImageUrl, imageRect, scenePlace,
@@ -2097,6 +2155,7 @@ function Index() {
     setOverlayOrder((d.overlayOrder as string[] | undefined) ?? []);
     if (d.borderStyle !== undefined) setBorderStyle(d.borderStyle as BorderStyleId);
     if (d.borderColors !== undefined) setBorderColors(withAllBorders(d.borderColors as Record<string, (string | null)[]>));
+    setBorderFill(readBorderFill(d.borderFill));
     if (d.canvasShape !== undefined) setCanvasShape(d.canvasShape as CanvasShape);
     if (d.meshCount !== undefined) setMeshCount(d.meshCount as number);
     if (d.finishedWidth !== undefined) setFinishedWidth(d.finishedWidth as string);
@@ -2378,12 +2437,12 @@ function Index() {
     if (!w || !h || borderStyle === "none" || canvasShape !== "rectangle" || !palette.length) return null;
     const layer = borderToLayer(
       "inside-border",
-      { style: borderStyle, colors: (borderColors[borderStyle] ?? []).map((c, i) => c ?? BORDER_DEFAULT_COLOURS[i] ?? "#3B4F35") },
+      borderSpec(borderStyle, borderColors[borderStyle] ?? [], w, h),
       w, h, palette, LAYER_SENTINEL,
     );
     return layer ? insideBorderMask(layer.cells as string[][], LAYER_SENTINEL) : null;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chartData?.width, chartData?.height, borderStyle, borderColors[borderStyle], canvasShape, palette]);
+  }, [chartData?.width, chartData?.height, borderStyle, borderColors[borderStyle], borderFillKey, canvasShape, palette]);
   const chartBaseRef = useRef<ChartData | null>(null);
   // The exact Layer[] that produced lastCompositeRef. Edit attribution must
   // run against THESE, not freshly-rebuilt layers -- a rebuild would already
@@ -2466,12 +2525,12 @@ function Index() {
     shape: string,
   ): LetterArea | undefined {
     if (lettersOverBorder || style === "none" || shape !== "rectangle" || !palette.length) return undefined;
-    const key = `${gw}x${gh}|${style}|${colors.join(",")}|${palette.length}`;
+    const key = `${gw}x${gh}|${style}|${colors.join(",")}|${palette.length}|${style === "filled" ? `${borderFillKey}|${meshCount}` : ""}`;
     const cache = letterAreaCache.current;
     if (cache.has(key)) return cache.get(key);
     const layer = borderToLayer(
       "letter-area",
-      { style, colors: colors.map((c, i) => c ?? BORDER_DEFAULT_COLOURS[i] ?? "#3B4F35") },
+      borderSpec(style, colors, gw, gh),
       gw, gh, palette, LAYER_SENTINEL,
     );
     const area = layer ? letterAreaInsideBorder(layer.cells as string[][], LAYER_SENTINEL) : undefined;
@@ -2521,9 +2580,8 @@ function Index() {
       ? letterAreaFor(gridW, gridH, borderStyle, borderColors[borderStyle] ?? [], canvasShape)
       : undefined;
     if (includeBorder) {
-      const supportedBorderStyles = ["simple", "double", "poppy", "flowers", "ladder", "interlock", "spades", "small-flowers", "scandi-double", "oak-and-acorn", "scalloped-tulips", "large-waves", "small-wave", "hellenic", "squiggle", "chain", "scroll"];
+      const supportedBorderStyles = ["filled", "simple", "double", "poppy", "flowers", "ladder", "interlock", "spades", "small-flowers", "scandi-double", "oak-and-acorn", "scalloped-tulips", "large-waves", "small-wave", "hellenic", "squiggle", "chain", "scroll"];
       if (supportedBorderStyles.includes(borderStyle)) {
-        const fallbackBorderColor = "#3B4F35";
         // Non-rectangular canvases pass the real shape mask so borderToLayer
         // follows the shape instead of insetting a rectangle. Rectangle
         // passes undefined explicitly -- borderToLayer's internal
@@ -2534,7 +2592,7 @@ function Index() {
           : shapeMask(canvasShape, gridW, gridH, canvasDims.width, canvasDims.height);
         const bl = borderToLayer(
           "border",
-          { style: borderStyle, colors: (borderColors[borderStyle] ?? []).map((c, i) => c ?? BORDER_DEFAULT_COLOURS[i] ?? fallbackBorderColor) },
+          borderSpec(borderStyle, borderColors[borderStyle] ?? [], gridW, gridH),
           gridW, gridH, palette, LAYER_SENTINEL,
           borderShapeMask,
         );
@@ -2628,6 +2686,8 @@ function Index() {
       return { base: mergeManualEdit(base, lastComposite, edited), motifs };
     }
     const result = { ...mergeManualEditAttributed(base, lastComposite, edited, layers, LAYER_SENTINEL) };
+    // A border's own stitches are redrawn with it, never kept underneath.
+    result.base = { ...result.base, stitchLayer: withoutBorderStitches(result.base.stitchLayer, base.stitchLayer, base.width, base.height) };
     // Lettering stays its own layer, like a motif. Edits that pass under it
     // (a background fill, say) go into the stitches beneath it. Only if the
     // stitcher has moved or resized the lettering itself with Select -- its
@@ -2662,7 +2722,18 @@ function Index() {
       // The border recoloured on the chart (in the key, say) takes the new
       // colours itself; otherwise it is rebuilt in its old colours.
       const br = letteringRecolours(lastComposite, edited, layers, LAYER_SENTINEL, ["border"]).swaps.get("border");
-      if (br) {
+      if (br && borderStyle === "filled") {
+        const { hexes, edge } = borderThreads(borderFill);
+        const next = hexes.map((h) => swapHex(br, h) ?? h), nextEdge = swapHex(br, edge);
+        if (nextEdge || next.some((h, i) => h !== hexes[i])) {
+          setBorderFill((f) => ({
+            ...f,
+            threads: { ...f.threads, [f.pattern]: next },
+            edgeHex: nextEdge ?? f.edgeHex,
+          }));
+          foldRecolouredRef.current = true;
+        }
+      } else if (br) {
         const cur = borderColors[borderStyle] ?? [];
         const n = BORDER_STYLES.find((b) => b.id === borderStyle)?.layers ?? cur.length;
         const next = Array.from({ length: n }, (_, i) => {
@@ -2733,6 +2804,43 @@ function Index() {
     return { base: result.base, motifs: nextMotifs };
   }
 
+  /** The decorative stitches with a Bargello border's upright stitches added,
+   *  where nothing lies over the border. They belong to the border, so any
+   *  from before are cleared first. */
+  function withBorderStitches(layer: StitchLayer | undefined, layers: Layer[], w: number, h: number): StitchLayer | undefined {
+    const clean = withoutBorderStitches(layer, null, w, h);
+    if (borderStyle !== "filled" || borderFill.pattern !== "bargello") return clean;
+    const border = layers.find((l) => l.kind === "border");
+    if (!border) return clean;
+    const over = hiddenMask(layers.filter((l) => l !== border), w, h, LAYER_SENTINEL);
+    const mask = canvasShape === "rectangle" ? null : shapeMask(canvasShape, w, h, canvasDims.width, canvasDims.height);
+    const slots = borderSlots(borderFill, 2, borderBand(borderFill.widthIn, meshCount, w, h), w, h, mask);
+    // The edging line along the inner side stays tent stitch.
+    const idxs: number[] = [];
+    slots.forEach((v, i) => { if (v >= 0 && v !== EDGE_SLOT && !over[i]) idxs.push(i); });
+    const { base: pattern, ox, oy, scale } = borderBargello(borderFill, w, h);
+    return applyStitch(clean, w, h, idxs, borderBargelloStitchId(pattern, ox, oy, scale));
+  }
+  /** The decorative stitches without a border's, putting back what was under
+   *  them (`under`) where that is known. */
+  function withoutBorderStitches(layer: StitchLayer | undefined, under: StitchLayer | undefined | null, w: number, h: number): StitchLayer | undefined {
+    if (!layer?.kinds.some((k) => k.startsWith(BORDER_BARGELLO))) return layer;
+    const cur = decodeStitchLayer(layer, w, h);
+    if (!cur) return layer;
+    const old = decodeStitchLayer(under, w, h);
+    const kinds = cur.kinds.slice();
+    for (let i = 0; i < cur.cells.length; i++) {
+      const v = cur.cells[i];
+      if (!v || !cur.kinds[v - 1]?.startsWith(BORDER_BARGELLO)) continue;
+      const was = old?.cells[i] ? old.kinds[old.cells[i] - 1] : null;
+      if (!was || was.startsWith(BORDER_BARGELLO)) { cur.cells[i] = 0; continue; }
+      let at = kinds.indexOf(was);
+      if (at < 0) { kinds.push(was); at = kinds.length - 1; }
+      cur.cells[i] = at + 1;
+    }
+    return encodeStitchLayer(kinds, cur.cells);
+  }
+
   function recomposeChart(
     base: ChartData,
     includeBorder: boolean,
@@ -2744,7 +2852,7 @@ function Index() {
     const masked = applyCanvasShapeMask(composited, canvasShape, canvasDims.width, canvasDims.height);
     // Which stitches are Bargello (or other decorative stitches) and the
     // background's fill belong to the chart, not its colours: keep them.
-    return { ...masked, stitchLayer: base.stitchLayer, backgroundFill: base.backgroundFill, lines: base.lines, symbolChoices: base.symbolChoices };
+    return { ...masked, stitchLayer: withBorderStitches(base.stitchLayer, layers, base.width, base.height), backgroundFill: base.backgroundFill, lines: base.lines, symbolChoices: base.symbolChoices };
   }
 
 
@@ -3207,7 +3315,7 @@ function Index() {
     return {
       letterPlace, textValue, textColor, textShadowColor, textRotation, textLetterSpacing, textWordSpacing, textLineSpacing, textFit, textPos,
       textAlign, textWrapEnabled, textBoxWidthFrac, lettersOverBorder, initials, initialColors, monogramCount,
-      monogramShadowColor, monogramRotation, monogramPos, borderStyle, borderColors, overlayOrder,
+      monogramShadowColor, monogramRotation, monogramPos, borderStyle, borderColors, borderFill, overlayOrder,
     };
   }
   type LayerSettings = ReturnType<typeof layerSettingsNow>;
@@ -3286,7 +3394,7 @@ function Index() {
         setTextFit(st.textFit); setTextPos(st.textPos); setTextAlign(st.textAlign); setTextWrapEnabled(st.textWrapEnabled);
         setTextBoxWidthFrac(st.textBoxWidthFrac); setLettersOverBorder(st.lettersOverBorder); setInitials(st.initials);
         setInitialColors(st.initialColors); setMonogramCount(st.monogramCount); setMonogramShadowColor(st.monogramShadowColor);
-        setMonogramRotation(st.monogramRotation); setMonogramPos(st.monogramPos); setBorderStyle(st.borderStyle);
+        setMonogramRotation(st.monogramRotation); setMonogramPos(st.monogramPos); changeBorder(st.borderStyle, st.borderFill);
         setBorderColors(st.borderColors); setOverlayOrder(st.overlayOrder);
       }
     }
@@ -3499,7 +3607,7 @@ function Index() {
   }, [
     textValue, textColor, textShadowColor, textRotation, textLetterSpacing, textWordSpacing, textLineSpacing, textFit, textPos, textAlign, textWrapEnabled, textBoxWidthFrac, lettersOverBorder,
     initials, initialColors, monogramCount, monogramShadowColor, monogramRotation, monogramPos,
-    borderStyle, borderColors[borderStyle], placedMotifs, letterPlace, overlayOrder, fillingBackground,
+    borderStyle, borderColors[borderStyle], borderFillKey, placedMotifs, letterPlace, overlayOrder, fillingBackground,
   ]);
   // Runs after every render, after the redraw above: what the settings were,
   // for the next layer change to record.
@@ -3966,6 +4074,8 @@ function Index() {
     maxColours, shading, brightness, saturation, contrast,
     // Only once a scene has been placed, so charts saved before stay current.
     ...(scenePlace && sceneRect ? [scenePlace] : []),
+    // The picture is fitted inside a filled border, so its width counts.
+    ...(borderStyle === "filled" ? [`border ${borderFill.widthIn}`] : []),
   ]);
   const fromSavedDesign = !!chartData && savedChartKey !== null;
   const savedDesignUnchanged = fromSavedDesign && savedChartKey === chartInputsKey;
@@ -4767,7 +4877,7 @@ function Index() {
                                     key={b.id}
                                     type="button"
                                     onClick={() => {
-                                      setBorderStyle(b.id);
+                                      changeBorder(b.id);
                                       if (CLEAN_SIZE_BORDERS.has(b.id)) setBorderFitOpen(true);
                                     }}
                                     className={`rounded-md border px-3 py-3 font-serif text-sm transition-colors ${
@@ -4797,7 +4907,22 @@ function Index() {
                               </div>
                             )}
 
-                            {borderStyle !== "none" && (
+                            {borderStyle === "filled" && (
+                              <FilledBorderPanel
+                                fill={borderFill}
+                                onChange={(f) => changeBorder("filled", f)}
+                                palette={palette}
+                                shape={canvasShape}
+                                widthIn={canvasDims.width}
+                                heightIn={canvasDims.height}
+                                mesh={meshCount}
+                                len={len}
+                                hasPicture={!!generatedImageUrl}
+                                hasChart={!!chartData}
+                              />
+                            )}
+
+                            {borderStyle !== "none" && borderStyle !== "filled" && (
                               <div className="space-y-4 rounded-md border border-border bg-secondary/30 p-4">
 
                                 <p className="text-xs uppercase tracking-[0.2em] text-muted-foreground">
@@ -4822,7 +4947,7 @@ function Index() {
                               </div>
                             )}
 
-                            {borderStyle !== "none" && (
+                            {borderStyle !== "none" && borderStyle !== "filled" && (
                               <div className="rounded-md border border-border bg-secondary/40 p-6 text-center">
                                 <p className="text-xs uppercase tracking-[0.2em] text-muted-foreground">
                                   Preview

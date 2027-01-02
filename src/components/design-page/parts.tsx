@@ -13,6 +13,9 @@ import type { Quarter } from "@/lib/layer-model";
 
 export const BORDER_STYLES = [
   { id: "none", label: "None", layers: 0 },
+  // A band filled with a pattern; its threads are kept with the pattern
+  // (fill-patterns.ts), not in the border colours.
+  { id: "filled", label: "Filled", layers: 0 },
   { id: "simple", label: "Simple", layers: 1 },
   { id: "double", label: "Double", layers: 2 },
   { id: "poppy", label: "Poppy", layers: 2 },

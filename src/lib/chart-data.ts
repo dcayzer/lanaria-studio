@@ -7,6 +7,7 @@ import type { ThreadColor } from "@/data/threadPalettes";
 import { NOT_STITCHABLE } from "@/lib/canvas-shape-mask";
 import type { StitchLayer } from "@/lib/stitch-types";
 import { applyStitch, decodeStitchLayer, isBargelloStitch } from "@/lib/stitch-types";
+import { fillAreaSlots, type PatternId, type PatternSize } from "@/lib/fill-patterns";
 import { bargelloAnchor, bargelloAt, bargelloStitchId, findBargello, parseBargelloStitchId, scaleBargello } from "@/lib/bargello";
 import {
   backgroundEntry,
@@ -92,7 +93,8 @@ export type FillSpec =
       /** Where the pattern is laid from; set by the first fill so later fills line up. */
       anchor?: { ox: number; oy: number };
     }
-  | { type: "gingham"; colours: ThreadColor[]; blockSize: number };
+  | { type: "gingham"; colours: ThreadColor[]; blockSize: number }
+  | { type: "pattern"; colours: ThreadColor[]; pattern: PatternId; size: PatternSize };
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Helpers
@@ -353,6 +355,9 @@ export function applyBackgroundFill(
       const toneIdx = hMain && vMain ? 2 : hMain || vMain ? 1 : 0;
       pxIdx[idx] = colIdxs[Math.min(toneIdx, colIdxs.length - 1)];
     }
+  } else if (fill.type === "pattern") {
+    const slots = fillAreaSlots(fill.pattern, fill.size, mask, width, height);
+    for (const idx of mask) pxIdx[idx] = colIdxs[Math.min(Math.max(0, slots[idx]), colIdxs.length - 1)];
   }
 
   return { ...chart, ...rebuildChart(width, height, palette, pxIdx), stitchLayer, backgroundFill: recorded };
