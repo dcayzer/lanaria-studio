@@ -269,9 +269,16 @@ export function bargelloStitchId(p: BargelloPattern, ox: number, oy: number, sca
   return scale > 1 ? `${base}:${Math.round(scale)}` : base;
 }
 
+/** The same stitch in a filled border. Marked apart from a background so the
+ *  Background tool never takes the border for the background's pattern. */
+export const BORDER_BARGELLO = "bargello-border:";
+export function borderBargelloStitchId(p: BargelloPattern, ox: number, oy: number, scale = 1): string {
+  return bargelloStitchId(p, ox, oy, scale).replace("bargello:", BORDER_BARGELLO);
+}
+
 /** Pattern (already scaled) and anchor for a bargello stitch id. */
 export function parseBargelloStitchId(id: string): { pattern: BargelloPattern; ox: number; oy: number } | null {
-  const m = /^bargello:([a-z0-9-]+):(\d+):(\d+)(?::(\d+))?$/.exec(id);
+  const m = /^bargello(?:-border)?:([a-z0-9-]+):(\d+):(\d+)(?::(\d+))?$/.exec(id);
   if (!m) return null;
   const pattern = BARGELLO_PATTERNS.find((p) => p.id === m[1]);
   return pattern ? { pattern: scaleBargello(pattern, m[4] ? +m[4] : 1), ox: +m[2], oy: +m[3] } : null;

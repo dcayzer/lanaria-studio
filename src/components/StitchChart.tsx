@@ -142,6 +142,8 @@ import {
   BACKGROUND_SYMBOL,
   suggestBackgroundCells,
 } from "@/lib/background";
+import { NEW_PATTERNS, patternInfo, type PatternId, type PatternSize } from "@/lib/fill-patterns";
+import { nearestThread } from "@/lib/glyph-layers";
 import { circledArea, findGaps, snapToGap } from "@/lib/background-gaps";
 import { PATTERN_LAYOUTS } from "@/lib/repeat-pattern";
 import type { TileLayout } from "@/lib/tile-fill";
@@ -801,7 +803,14 @@ export function StitchChart({
     return { main, ...findGaps({ pixels, width: W, height: H, palette: chart.palette, skip, allowed: bgMask }, main) };
   }, [mode, chart.palette, chart.width, chart.height, pixels, stitchLayer, bgMask]);
   // Background fill settings
-  const [fillType, setFillType] = useState<"solid" | "stripes" | "bargello" | "gingham">("solid");
+  const [fillType, setFillType] = useState<"solid" | "stripes" | "bargello" | "gingham" | PatternId>("solid");
+  // Polka dots, hearts, flowers, houndstooth and plaid: their threads start as
+  // the pattern's own colours in this brand, so each can be applied at once.
+  const [patternColors, setPatternColors] = useState<Partial<Record<PatternId, (ThreadColor | null)[]>>>({});
+  const [patternSize, setPatternSize] = useState<PatternSize>(2);
+  const newPattern = NEW_PATTERNS.includes(fillType as PatternId) ? (fillType as PatternId) : null;
+  const newPatternColours: (ThreadColor | null)[] = !newPattern ? [] :
+    patternColors[newPattern] ?? patternInfo(newPattern).slots.map((s) => (palette?.length ? nearestThread(s.hex, palette) : null));
   const [solidColor, setSolidColor] = useState<ThreadColor | null>(null);
   const [stripeColors, setStripeColors] = useState<(ThreadColor | null)[]>([null, null]);
   const [stripeWidth, setStripeWidth] = useState(4);
@@ -3568,6 +3577,11 @@ export function StitchChart({
       if (cols.length < 3) return null;
       return { type: "gingham", colours: cols, blockSize: ginghamBlockSize };
     }
+    if (newPattern) {
+      const cols = newPatternColours.filter((c): c is ThreadColor => !!c);
+      if (cols.length < patternInfo(newPattern).slots.length) return null;
+      return { type: "pattern", colours: cols, pattern: newPattern, size: patternSize };
+    }
     const cols = bargelloColors.filter((c): c is ThreadColor => !!c);
     if (cols.length < 2) return null;
     return { type: "bargello", colours: cols, patternId: bargelloPatternId, scale: bargelloScale };
@@ -3594,6 +3608,7 @@ export function StitchChart({
     fillType, bargelloPatternId, bargelloColors.map((c) => c?.code ?? null),
     stripeColors.map((c) => c?.code ?? null), ginghamColors.map((c) => c?.code ?? null),
     solidColor?.code ?? null, stripeWidth, stripeOrientation, ginghamBlockSize, bargelloScale,
+    newPatternColours.map((c) => c?.code ?? null), patternSize,
   ]);
   useEffect(() => {
     const last = lastFillRef.current;
@@ -6640,7 +6655,7 @@ export function StitchChart({
         <div className="rounded-md border border-border bg-card p-4">
           <h4 className="font-serif text-lg">Background Fill</h4>
           <div className="mt-3 flex flex-wrap gap-2">
-            {(["solid", "stripes", "gingham", "bargello"] as const).map((t) => (
+            {(["solid", "stripes", "gingham", "bargello", ...NEW_PATTERNS] as const).map((t) => (
               <button
                 key={t}
                 type="button"
@@ -6651,12 +6666,49 @@ export function StitchChart({
                     : "border-border bg-background text-foreground"
                 }`}
               >
-                {t}
+                {NEW_PATTERNS.includes(t as PatternId) ? patternInfo(t).name : t}
               </button>
             ))}
           </div>
 
           <div className="mt-4 space-y-3">
+            {newPattern && (
+              <>
+                <PatternThreads
+                  key={newPattern}
+                  colours={newPatternColours}
+                  setColours={(next) =>
+                    setPatternColors((prev) => ({
+                      ...prev,
+                      [newPattern]: typeof next === "function" ? next(newPatternColours) : next,
+                    }))
+                  }
+                  labels={patternInfo(newPattern).slots.map((s) => s.label)}
+                  chips={colourChips.filter((c) => !c.background)}
+                  recent={recentColours}
+                  palette={palette}
+                  onPicked={noteRecent}
+                />
+                <div className="flex items-center gap-2" role="group" aria-label="Pattern size">
+                  <span className="text-sm">Pattern size:</span>
+                  {([[1, "Small"], [2, "Medium"], [3, "Large"]] as [PatternSize, string][]).map(([v, label]) => (
+                    <button
+                      key={v}
+                      type="button"
+                      onClick={() => setPatternSize(v)}
+                      aria-pressed={patternSize === v}
+                      className={`rounded border px-3 py-1 text-xs ${
+                        patternSize === v ? "border-primary bg-primary text-primary-foreground" : "border-border bg-background"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <p className="text-xs italic text-muted-foreground">{patternInfo(newPattern).about}</p>
+              </>
+            )}
+
             {fillType === "solid" && (
               <div className="flex items-center gap-3">
                 <span className="text-sm">Thread:</span>
