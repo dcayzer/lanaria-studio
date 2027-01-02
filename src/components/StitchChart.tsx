@@ -1,8 +1,8 @@
 import { alignBox, type Box as AlignBox, type Guide as AlignGuide } from "@/lib/align-guides";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { usePointerKind } from "@/lib/input-device";
 import { NumberInput } from "@/components/NumberInput";
-import { bargelloAnchor, bargelloAt, bargelloRepeat, findBargello, scaleBargello, type BargelloPattern } from "@/lib/bargello";
+import { bargelloAnchor, findBargello, scaleBargello } from "@/lib/bargello";
 import type { ThreadColor } from "@/data/threadPalettes";
 import { drawShapeOutline } from "@/lib/canvasShapeOutline";
 import type { CanvasShape } from "@/lib/canvasShapes";
@@ -772,6 +772,9 @@ export function StitchChart({
   // Background tool: tap selects a whole area of one colour, and a loop drawn
   // round a gap takes the gap; "stitches" lets a drag pick single stitches.
   const [bgSelectBy, setBgSelectBy] = useState<"area" | "stitch">("area");
+  // "Change what's highlighted" is open. While it is closed, a stray tap on
+  // the chart never takes the highlight away or picks part of the design.
+  const [bgAdjust, setBgAdjust] = useState(false);
   const [bgInsideOnly, setBgInsideOnly] = useState(true);
   const bgMask =
     bgInsideOnly && insideBorder && insideBorder.length === chart.width * chart.height ? insideBorder : null;
@@ -2743,12 +2746,14 @@ export function StitchChart({
     if (moved < (touch ? 12 : 5)) {
       const seed = Math.floor(first.y) * chart.width + Math.floor(first.x);
       // A fingertip is about 16 pixels from its middle to its edge.
-      tapBackgroundArea(snapToGap(gapGrid(), seed, (touch ? 16 : 5) / cellSize));
+      const at = snapToGap(gapGrid(), seed, (touch ? 16 : 5) / cellSize);
+      if (!bgAdjust && selection.size && (selection.has(at) || !offeredCells.has(at))) return;
+      tapBackgroundArea(at);
       return;
     }
     const loop = new Set(withMirror([...rasterizeLassoSelection(pts, chart.width, chart.height)]));
     const got = circledArea(gapGrid(), loop, selection);
-    if (!got) return;
+    if (!got || (!got.add && !bgAdjust)) return;
     const cells = new Set(got.cells);
     setSelection((prev) => {
       const next = new Set(prev);
@@ -3506,6 +3511,7 @@ export function StitchChart({
     if (mode !== "background" || !canEdit) { bgOpenedRef.current = ""; return; }
     const opening = `${mode}/${bgInsideOnly}`;
     if (bgOpenedRef.current === opening && bgPreview?.applied) return;
+    if (!bgOpenedRef.current) { setBgAdjust(false); setBgSelectBy("area"); }
     bgOpenedRef.current = opening;
     highlightBackground();
     const has = bgGaps.current?.fill ?? null;
@@ -6469,6 +6475,8 @@ export function StitchChart({
           palette={palette}
           Tap={Tap}
           wide={isWide}
+          adjusting={bgAdjust}
+          onAdjusting={(on) => { setBgAdjust(on); if (!on) setBgSelectBy("area"); }}
           byStitch={bgSelectBy === "stitch"}
           onByStitch={(on) => setBgSelectBy(on ? "stitch" : "area")}
           spotCount={bgGaps.known ? bgGaps.specks.length : 0}
@@ -6762,105 +6770,6 @@ export function StitchChart({
         </div>
       )}
     </div>
-  );
-}
-
-/** Thread slots for a pattern fill, chosen the same way as Paint: tap a
- *  slot, then tap a colour from the chart (or More colours). After a pick the
- *  next empty slot is selected, so three taps fill three slots. */
-function PatternThreads({
-  colours,
-  setColours,
-  labels,
-  chips,
-  recent,
-  palette,
-  onPicked,
-}: {
-  colours: (ThreadColor | null)[];
-  setColours: React.Dispatch<React.SetStateAction<(ThreadColor | null)[]>>;
-  labels?: string[];
-  chips: ColourChip[];
-  recent: ThreadColor[];
-  palette: ThreadColor[];
-  onPicked?: (c: ThreadColor) => void;
-}) {
-  const [active, setActive] = useState(0);
-  const slot = Math.min(active, colours.length - 1);
-  return (
-    <div className="flex w-full flex-col gap-2">
-      <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Pattern threads">
-        {colours.map((c, i) => (
-          <button
-            key={i}
-            type="button"
-            onClick={() => setActive(i)}
-            aria-pressed={slot === i}
-            aria-label={`${labels?.[i] ?? `Thread ${i + 1}`}${c ? `: ${c.name} (${c.code})` : ", not chosen"}`}
-            className={`flex items-center gap-1.5 rounded border px-2 py-1 text-xs ${
-              slot === i ? "border-primary ring-2 ring-primary ring-offset-1" : "border-border"
-            }`}
-          >
-            <span
-              className={`inline-block h-5 w-5 rounded-sm border ${c ? "border-border" : "border-dashed border-muted-foreground"}`}
-              style={c ? { backgroundColor: c.hex } : undefined}
-            />
-            {labels?.[i] ?? `Thread ${i + 1}`}
-          </button>
-        ))}
-      </div>
-      <span className="text-xs text-muted-foreground">
-        Choose a colour for {labels?.[slot] ?? `thread ${slot + 1}`}:
-      </span>
-      <QuickColours
-        chips={chips}
-        recent={recent}
-        value={colours[slot] ?? null}
-        onChange={(c) => {
-          const next = colours.slice();
-          next[slot] = c;
-          setColours(next);
-          onPicked?.(c);
-          const empty = next.findIndex((x, j) => !x && j !== slot);
-          if (empty >= 0) setActive(empty);
-        }}
-        palette={palette}
-      />
-    </div>
-  );
-}
-
-/** A small picture of a bargello pattern: its colours, with the upright
- *  stitches drawn, in the chosen threads (or greys until they are chosen). */
-function BargelloSwatch({ pattern, colours }: { pattern: BargelloPattern; colours: (ThreadColor | null)[] }) {
-  const cols = 36, rows = 22, u = 4;
-  const n = Math.max(2, colours.filter(Boolean).length || pattern.shades);
-  const chosen = colours.filter((c): c is ThreadColor => !!c);
-  const shade = (slot: number) => {
-    const i = ((slot % n) + n) % n;
-    if (chosen.length) return chosen[i % chosen.length].hex;
-    const v = Math.round(235 - (i * 170) / Math.max(1, n - 1));
-    return `rgb(${v},${v},${v})`;
-  };
-  const ox = Math.floor(cols / 2) - (pattern.kind === "line" ? pattern.tops.indexOf(0) : bargelloRepeat(pattern).w / 2);
-  const oy = pattern.kind === "line" ? 0 : -Math.floor(bargelloRepeat(pattern).h / 2) + 4;
-  const rects: ReactNode[] = [];
-  const lines: ReactNode[] = [];
-  for (let x = 0; x < cols; x++) {
-    let prev = "";
-    for (let y = 0; y < rows; y++) {
-      const at = bargelloAt(pattern, x - ox, y - oy);
-      rects.push(<rect key={`${x},${y}`} x={x * u} y={y * u} width={u} height={u} fill={shade(at.slot)} />);
-      if (at.key !== prev && y > 0)
-        lines.push(<line key={`l${x},${y}`} x1={x * u} y1={y * u} x2={x * u + u} y2={y * u} stroke="rgba(0,0,0,0.25)" strokeWidth={0.5} />);
-      prev = at.key;
-    }
-  }
-  return (
-    <svg width={cols * u} height={rows * u} viewBox={`0 0 ${cols * u} ${rows * u}`} className="max-w-full rounded-sm" aria-hidden="true">
-      {rects}
-      {lines}
-    </svg>
   );
 }
 

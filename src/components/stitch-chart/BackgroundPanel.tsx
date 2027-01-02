@@ -4,7 +4,7 @@
 // and then it changes"). One line of words at a time; anything most people
 // never need sits behind "Change what's highlighted".
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import { PatternThumb } from "@/components/design-page/FilledBorderPanel";
 import { SwatchPicker } from "@/components/SwatchPicker";
 import type { ThreadColor } from "@/data/threadPalettes";
@@ -27,7 +27,7 @@ const pill = (on: boolean) =>
 
 export function BackgroundPanel({
   look, threadsFor, onLook, highlighted, applied, onApply, gapCount, gapsOn, onGaps, palette, Tap, wide,
-  byStitch, onByStitch, spotCount, spotsOn, onSpots, insideBorder, onInsideBorder, onStartAgain,
+  adjusting, onAdjusting, byStitch, onByStitch, spotCount, spotsOn, onSpots, insideBorder, onInsideBorder, onStartAgain,
 }: {
   /** Null until a style is picked. */
   look: BackgroundLook | null;
@@ -44,6 +44,9 @@ export function BackgroundPanel({
   Tap: string;
   /** Beside the chart (a computer) rather than below it. */
   wide: boolean;
+  /** "Change what's highlighted" is open. */
+  adjusting: boolean;
+  onAdjusting: (on: boolean) => void;
   byStitch: boolean;
   onByStitch: (on: boolean) => void;
   spotCount: number;
@@ -54,7 +57,6 @@ export function BackgroundPanel({
   onInsideBorder: (on: boolean) => void;
   onStartAgain: () => void;
 }) {
-  const [more, setMore] = useState(false);
   const style = look?.style ?? null;
   // The style the chart already has is brought into view.
   const stylesRef = useRef<HTMLDivElement>(null);
@@ -79,6 +81,33 @@ export function BackgroundPanel({
   return (
     <div className="space-y-3" data-testid="background-panel">
       <p className="text-sm" role="status">{line}</p>
+
+      {adjusting && (
+        <div className="space-y-2.5 rounded-md border border-border bg-card p-3">
+          <p className="text-xs text-muted-foreground">
+            {byStitch
+              ? "Drag over stitches to add them, or take them away."
+              : `${Tap} any area on the chart to add it or take it away. For a fiddly spot, draw a circle round it.`}
+          </p>
+          <div className="flex flex-wrap gap-1.5">
+            <button type="button" aria-pressed={!byStitch} onClick={() => onByStitch(false)} className={pill(!byStitch)}>Whole areas</button>
+            <button type="button" aria-pressed={byStitch} onClick={() => onByStitch(true)} className={pill(byStitch)}>Stitch by stitch</button>
+            <button type="button" onClick={onStartAgain} className={pill(false)}>Start again</button>
+          </div>
+          {spotCount > 0 && (
+            <label className="flex items-center gap-2 text-xs">
+              <input type="checkbox" checked={spotsOn} onChange={onSpots} className="h-4 w-4 accent-primary" />
+              Include tiny spots of 1 to 3 stitches
+            </label>
+          )}
+          {insideBorder !== null && (
+            <label className="flex items-center gap-2 text-xs">
+              <input type="checkbox" checked={insideBorder} onChange={(e) => onInsideBorder(e.target.checked)} className="h-4 w-4 accent-primary" />
+              Only inside the border
+            </label>
+          )}
+        </div>
+      )}
 
       <div ref={stylesRef} className={wide ? "grid grid-cols-3 gap-2" : "-mx-1 flex gap-2 overflow-x-auto p-1"} role="radiogroup" aria-label="Background style">
         {(["solid", ...PATTERNS.map((p) => p.id)] as BackgroundStyle[]).map((id) => {
@@ -150,41 +179,17 @@ export function BackgroundPanel({
       {gapCount > 0 && (
         <label className="flex items-center gap-2 text-sm">
           <input type="checkbox" checked={gapsOn} onChange={onGaps} className="h-4 w-4 accent-primary" />
-          {gapCount === 1 ? "Fill the white gap in the design too" : `Fill the ${gapCount} white gaps in the design too`}
+          <span>
+            {gapCount === 1 ? "Fill this white area too" : `Fill all ${gapCount} white areas too`}
+            {gapCount > 1 && <span className="text-muted-foreground"> (or {Tap.toLowerCase()} the ones you want)</span>}
+          </span>
           {!gapsOn && <span aria-hidden="true" className="inline-block h-3 w-3 rounded-sm" style={{ background: `repeating-linear-gradient(135deg, ${GAP_COLOURS[0]} 0 2px, ${GAP_COLOURS[1]} 2px 4px)` }} />}
         </label>
       )}
 
-      {more && (
-        <div className="space-y-2.5 rounded-md border border-border bg-card p-3">
-          <p className="text-xs text-muted-foreground">
-            {byStitch
-              ? "Drag over stitches to add them, or take them away."
-              : `${Tap} any area on the chart to add it or take it away. For a fiddly spot, draw a circle round it.`}
-          </p>
-          <div className="flex flex-wrap gap-1.5">
-            <button type="button" aria-pressed={!byStitch} onClick={() => onByStitch(false)} className={pill(!byStitch)}>Whole areas</button>
-            <button type="button" aria-pressed={byStitch} onClick={() => onByStitch(true)} className={pill(byStitch)}>Stitch by stitch</button>
-            <button type="button" onClick={onStartAgain} className={pill(false)}>Start again</button>
-          </div>
-          {spotCount > 0 && (
-            <label className="flex items-center gap-2 text-xs">
-              <input type="checkbox" checked={spotsOn} onChange={onSpots} className="h-4 w-4 accent-primary" />
-              Include tiny spots of 1 to 3 stitches
-            </label>
-          )}
-          {insideBorder !== null && (
-            <label className="flex items-center gap-2 text-xs">
-              <input type="checkbox" checked={insideBorder} onChange={(e) => onInsideBorder(e.target.checked)} className="h-4 w-4 accent-primary" />
-              Only inside the border
-            </label>
-          )}
-        </div>
-      )}
-
       <div className={`${wide ? "-mx-2 -mb-2 px-2" : "sticky -bottom-3 -mx-3 -mb-3 px-3"} flex items-center justify-between gap-3 border-t border-border bg-background py-2.5`}>
-        <button type="button" onClick={() => setMore((m) => !m)} aria-expanded={more} className="text-left text-xs underline underline-offset-2">
-          {more ? "Hide" : "Change what's highlighted"}
+        <button type="button" onClick={() => onAdjusting(!adjusting)} aria-expanded={adjusting} className="text-left text-xs underline underline-offset-2">
+          {adjusting ? "Hide" : "Change what's highlighted"}
         </button>
         <button type="button" onClick={onApply} disabled={!style || !highlighted || applied}
           className="min-w-[130px] rounded-md bg-primary px-6 py-2.5 text-sm font-medium text-primary-foreground disabled:opacity-50">
