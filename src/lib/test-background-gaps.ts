@@ -8,6 +8,7 @@ const IDS: Record<string, { id: string; hex: string }> = {
   "#": { id: "998", hex: "#2F3136" },
   "w": { id: "871", hex: "#EBE5DF" }, // a gap charted in a pale thread
   "n": { id: "852", hex: "#22304F" },
+  "o": { id: "991b", hex: "#FCFCFC" },
   "r": { id: "BG:501", hex: "#C02020" }, // background given its own colour
   "x": { id: "__ns", hex: "#000000" },
 };
@@ -69,7 +70,7 @@ const dog = grid([
 {
   const g = grid(["rrrrrrrrrrrr", "r####r#####r", "r#..#r#nn##r", "r#..#r#nn##r", "r####r#####r", "rrrrrrrrrrrr"]);
   const m = g.pixels as number[];
-  const mainCells = m.map((p, i) => (p === 4 ? i : -1)).filter((i) => i >= 0);
+  const mainCells = m.map((p, i) => (p === 5 ? i : -1)).filter((i) => i >= 0);
   assert.equal(findGaps(g, mainCells).gaps.length, 1);
   const g2 = grid(["............", ".####.#####.", ".#rr#.#..##.", ".#rr#.#..##.", ".####.#####.", "............"]);
   assert.deepEqual(findGaps(g2, main(g2)).gaps.map((p) => p.length), [4]);
@@ -125,13 +126,20 @@ const dog = grid([
   assert.equal(circledArea(n, box(n, 2, 1, 7, 4), new Set(main(n)))!.cells.length, 8);
   assert.equal(circledArea(dog, new Set(), m), null);
 }
-// A lifted motif's stitches wall a gap in, and are never taken by themselves.
+// Lettering and borders are never taken, and wall a gap in.
 {
   const g = grid(["........", "........", "........", "........", "........", "........"]);
-  const covered = new Map<number, string>();
-  for (const i of box(g, 2, 1, 5, 4)) covered.set(i, "998");
-  for (const i of box(g, 3, 2, 4, 3)) covered.delete(i);
-  const got = circledArea({ ...g, covered }, box(g, 2, 1, 5, 4), new Set())!;
+  const blocked = new Uint8Array(48);
+  for (const i of box(g, 2, 1, 5, 4)) blocked[i] = 1;
+  for (const i of box(g, 3, 2, 4, 3)) blocked[i] = 0;
+  const got = circledArea({ ...g, blocked }, box(g, 2, 1, 5, 4), new Set())!;
   assert.equal(got.cells.length, 4);
+}
+// White wool shut inside the design is offered, apart from the sure gaps.
+{
+  const g = grid(["............", ".##########.", ".#oooo#..##.", ".#oooo#..##.", ".##########.", "............"]);
+  const f = findGaps(g, main(g));
+  assert.deepEqual(f.pale.map((p) => p.length), [8]);
+  assert.deepEqual(f.gaps.map((p) => p.length), [4]);
 }
 console.log("ok: gaps found, taps snapped, loops read");

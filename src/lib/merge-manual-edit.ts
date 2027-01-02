@@ -64,6 +64,7 @@ export function mergeManualEdit(
   const keep = {
     stitchLayer: editedByUser.stitchLayer ?? chartBase.stitchLayer,
     backgroundFill: editedByUser.backgroundFill ?? chartBase.backgroundFill,
+    backgroundArea: chartBase.backgroundArea,
     lines: editedByUser.lines ?? chartBase.lines,
     symbolChoices: editedByUser.symbolChoices ?? chartBase.symbolChoices,
   };

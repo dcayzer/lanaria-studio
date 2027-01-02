@@ -2,7 +2,7 @@ import { alignBox, type Box as AlignBox, type Guide as AlignGuide } from "@/lib/
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { usePointerKind } from "@/lib/input-device";
 import { NumberInput } from "@/components/NumberInput";
-import { bargelloAt, bargelloRepeat, type BargelloPattern } from "@/lib/bargello";
+import { bargelloAnchor, bargelloAt, bargelloRepeat, findBargello, scaleBargello, type BargelloPattern } from "@/lib/bargello";
 import type { ThreadColor } from "@/data/threadPalettes";
 import { drawShapeOutline } from "@/lib/canvasShapeOutline";
 import type { CanvasShape } from "@/lib/canvasShapes";
@@ -14,7 +14,6 @@ import {
   type ProgressGrid,
 } from "@/lib/progress-tracking";
 import { regionAt } from "@/lib/flood-fill";
-import { visibleAreaAt } from "@/lib/visible-area";
 import {
   resolveSymbols,
   cellRender,
@@ -65,6 +64,7 @@ import {
   Redo2,
   ZoomIn,
   ZoomOut,
+  Wallpaper,
   Waves,
   PenLine,
   Merge,
@@ -142,7 +142,8 @@ import {
   BACKGROUND_SYMBOL,
   suggestBackgroundCells,
 } from "@/lib/background";
-import { NEW_PATTERNS, patternInfo, type PatternId, type PatternSize } from "@/lib/fill-patterns";
+import { patternInfo, type PatternSize } from "@/lib/fill-patterns";
+import { BackgroundPanel, GAP_COLOURS, type BackgroundLook, type BackgroundStyle } from "@/components/stitch-chart/BackgroundPanel";
 import { nearestThread } from "@/lib/glyph-layers";
 import { circledArea, findGaps, snapToGap } from "@/lib/background-gaps";
 import { PATTERN_LAYOUTS } from "@/lib/repeat-pattern";
@@ -190,10 +191,10 @@ const TOOL_GROUPS: { caption: string; tools: RailTool[] }[] = [
         members: [
           { id: "paint", label: "Brush & fill" },
           { id: "shapes", label: "Shapes" },
-          { id: "background", label: "Background" },
           { id: "tileFill", label: "Tile fill" },
         ],
       },
+      { id: "background", label: "Background", Icon: Wallpaper },
       {
         id: "stitches", label: "Stitches", Icon: Waves,
         members: [
@@ -256,6 +257,7 @@ export function StitchChart({
   onTileFillUndo,
   undoableChartRef,
   onMakeBackground,
+  background,
   onSaveAsMotif,
   placedMotifs,
   motifSentinel,
@@ -324,6 +326,15 @@ export function StitchChart({
   /** The page handles "Make background" when the colour is in a placed motif
    *  or the background has a fill; returns false to leave it to the chart. */
   onMakeBackground?: (code: string, bgFill: FillSpec | null) => boolean;
+  /** The page's side of the Background tool: it knows the layers, so the fill
+   *  goes underneath the picture, motifs and lettering (background-apply.ts). */
+  background?: {
+    /** The background already applied, as it shows; null when there is none. */
+    current: (shown: ChartData) => { cells: Set<number>; fill: FillSpec } | null;
+    /** Stitches that are never background (the border, lettering), marked 1. */
+    blocked: (shown: ChartData) => Uint8Array | null;
+    apply: (cells: ReadonlySet<number>, fill: FillSpec) => boolean;
+  };
   /** Called with the extracted cells when saving current selection as a personal motif. */
   onSaveAsMotif?: (cells: (ChartPaletteEntry | null)[], w: number, h: number) => void;
   /** Motifs placed as live layers, bottom-to-top. Omit to hide the Motifs tool. */
@@ -525,29 +536,6 @@ export function StitchChart({
 
   // Modes
   const [mode, setMode] = useState<Mode>(progressOnly ? "progress" : "none");
-  // Background tool: the stitches motifs and lettering cover. They are lifted
-  // off while filling, so they are drawn faintly on top and act as walls when
-  // an area is tapped, so the tap takes only the area that can be seen.
-  const coverCodes = useMemo(() => {
-    const out = new Map<number, string>();
-    if (mode !== "background" || !placedMotifs?.length) return out;
-    const W = chart.width, H = chart.height;
-    for (const pm of placedMotifs) {
-      for (let r = 0; r < pm.height; r++) for (let c = 0; c < pm.width; c++) {
-        const code = pm.cells[r]?.[c];
-        if (!code || code === motifSentinel) continue;
-        for (let dy = 0; dy < pm.scale; dy++) {
-          const y = pm.offset.y + r * pm.scale + dy;
-          if (y < 0 || y >= H) continue;
-          for (let dx = 0; dx < pm.scale; dx++) {
-            const x = pm.offset.x + c * pm.scale + dx;
-            if (x >= 0 && x < W) out.set(y * W + x, code);
-          }
-        }
-      }
-    }
-    return out;
-  }, [mode, placedMotifs, motifSentinel, chart.width, chart.height]);
   useEffect(() => { onModeChange?.(mode); }, [mode, onModeChange]);
   // Display-only View panel (view mode + guides). Independent of `mode` so the
   // editing state machine is untouched.
@@ -787,44 +775,89 @@ export function StitchChart({
   const [bgInsideOnly, setBgInsideOnly] = useState(true);
   const bgMask =
     bgInsideOnly && insideBorder && insideBorder.length === chart.width * chart.height ? insideBorder : null;
-  const bgAllowed = (i: number) => !bgMask || bgMask[i] === 1;
-  // The main background and the gaps shut off inside the design, for the
-  // Background tool to choose together (background-gaps.ts).
+  // The border and lettering are never background.
+  const bgBlocked = useMemo(
+    () => (mode === "background" ? background?.blocked(chart) ?? null : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [mode, chart],
+  );
+  const bgAllowed = (i: number) => (!bgMask || bgMask[i] === 1) && !bgBlocked?.[i];
+  // The background, and the gaps shut off inside the design
+  // (background-gaps.ts). One already filled is found whole, whatever its
+  // pattern; otherwise it is the plain area round the design.
   const bgGaps = useMemo(() => {
-    if (mode !== "background") return { main: [], gaps: [], specks: [], known: true };
+    if (mode !== "background") return { main: [] as number[], gaps: [], specks: [], pale: [], known: true, current: null };
     const notStitchable = chart.palette.findIndex((p) => p.id === NOT_STITCHABLE);
     const skip = notStitchable >= 0 ? notStitchable : undefined;
     const W = chart.width, H = chart.height;
-    let main: number[] = [];
-    stitchLayer?.cells.forEach((v, i) => {
-      if (v && isBargelloStitch(stitchLayer.kinds[v - 1]) && (!bgMask || bgMask[i] === 1)) main.push(i);
-    });
-    if (!main.length) main = suggestBackgroundCells(pixels, W, H, chart.palette, skip, bgMask);
-    return { main, ...findGaps({ pixels, width: W, height: H, palette: chart.palette, skip, allowed: bgMask }, main) };
-  }, [mode, chart.palette, chart.width, chart.height, pixels, stitchLayer, bgMask]);
-  // Background fill settings
-  const [fillType, setFillType] = useState<"solid" | "stripes" | "bargello" | "gingham" | PatternId>("solid");
-  // Polka dots, hearts, flowers, houndstooth and plaid: their threads start as
-  // the pattern's own colours in this brand, so each can be applied at once.
-  const [patternColors, setPatternColors] = useState<Partial<Record<PatternId, (ThreadColor | null)[]>>>({});
-  const [patternSize, setPatternSize] = useState<PatternSize>(2);
-  const newPattern = NEW_PATTERNS.includes(fillType as PatternId) ? (fillType as PatternId) : null;
-  const newPatternColours: (ThreadColor | null)[] = !newPattern ? [] :
-    patternColors[newPattern] ?? patternInfo(newPattern).slots.map((s) => (palette?.length ? nearestThread(s.hex, palette) : null));
-  const [solidColor, setSolidColor] = useState<ThreadColor | null>(null);
-  const [stripeColors, setStripeColors] = useState<(ThreadColor | null)[]>([null, null]);
-  const [stripeWidth, setStripeWidth] = useState(4);
-  const [stripeOrientation, setStripeOrientation] = useState<"horizontal" | "vertical">(
-    "horizontal",
+    const ok = (i: number) => (!bgMask || bgMask[i] === 1) && !bgBlocked?.[i];
+    const current = background?.current(chart) ?? null;
+    let main: number[] = current ? [...current.cells].filter(ok) : [];
+    if (!main.length)
+      stitchLayer?.cells.forEach((v, i) => { if (v && isBargelloStitch(stitchLayer.kinds[v - 1]) && ok(i)) main.push(i); });
+    if (!main.length) {
+      const allowed = bgMask || bgBlocked ? Uint8Array.from({ length: W * H }, (_, i) => (ok(i) ? 1 : 0)) : null;
+      main = suggestBackgroundCells(pixels, W, H, chart.palette, skip, allowed);
+    }
+    return { main, current, ...findGaps({ pixels, width: W, height: H, palette: chart.palette, skip, allowed: bgMask, blocked: bgBlocked }, main) };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, chart.palette, chart.width, chart.height, pixels, stitchLayer, bgMask, bgBlocked]);
+  // The gaps left to the stitcher: white wool inside the design, and, once a
+  // background is on, any gap it missed.
+  const offeredGaps = bgGaps.current && bgGaps.known ? [...bgGaps.pale, ...bgGaps.gaps] : bgGaps.pale;
+  // What is picked in the panel. Each style starts in its own colours, so it
+  // can be applied at once.
+  const [bgStyle, setBgStyle] = useState<BackgroundStyle | null>(null);
+  const [bgLook, setBgLook] = useState<Omit<BackgroundLook, "style">>({ size: 2, threads: {}, bargelloId: "flame-stitch", upright: true });
+  // The fill the chart already has, kept exactly until something is changed.
+  const [bgKept, setBgKept] = useState<FillSpec | null>(null);
+  const bgAnchorRef = useRef<Set<number>>(new Set());
+  const mainCells = useMemo(() => new Set(bgGaps.main), [bgGaps]);
+  const offeredCells = useMemo(
+    () => new Set(mode === "background" ? [...offeredGaps, ...(bgGaps.current ? [] : bgGaps.specks)].flat() : []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [mode, bgGaps],
   );
-  const [bargelloColors, setBargelloColors] = useState<(ThreadColor | null)[]>([null, null, null]);
-  const [bargelloPatternId, setBargelloPatternId] = useState<string>(BARGELLO_PATTERNS[0].id);
-  // Bargello drawn larger: stitches, steps and columns all multiplied.
-  const [bargelloScale, setBargelloScale] = useState(1);
-  // Gingham background fill -- 3 thread shades matching Delaney's own charted
-  // check: [base (light), blend (mid), main (dark)].
-  const [ginghamColors, setGinghamColors] = useState<(ThreadColor | null)[]>([null, null, null]);
-  const [ginghamBlockSize, setGinghamBlockSize] = useState(4);
+  const threadsFor = (style: BackgroundStyle): ThreadColor[] => {
+    if (!palette?.length) return [];
+    const chosen = bgLook.threads[style];
+    const own = style === "solid" ? ["#9DB7CF"] : patternInfo(style).slots.map((t) => t.hex);
+    return (chosen ?? own.map((hex) => ({ hex }) as ThreadColor)).map((t) => palette.find((c) => c.code === t.code && c.hex === t.hex) ?? nearestThread(t.hex, palette));
+  };
+  const bgFillKey = mode !== "background" || !bgStyle ? "" :
+    JSON.stringify([bgStyle, threadsFor(bgStyle).map((t) => t.code), bgLook.size, bgLook.bargelloId, bgLook.upright, bgKept]);
+  /** The fill picked in the panel, or the one the chart has while unchanged. */
+  const bgFill = useMemo((): FillSpec | null => {
+    if (!bgFillKey || !bgStyle) return null;
+    if (bgKept) return bgKept;
+    const colours = threadsFor(bgStyle), { size } = bgLook;
+    if (!colours.length) return null;
+    if (bgStyle === "solid") return { type: "solid", colours };
+    if (bgStyle === "stripes")
+      return { type: "stripes", colours, stripeWidth: [2, 4, 6][size - 1], orientation: bgLook.upright ? "vertical" : "horizontal" };
+    if (bgStyle === "bargello") {
+      // Laid from the middle of the background as it was first highlighted,
+      // so adding a gap never shifts the pattern.
+      const anchor = bargelloAnchor(scaleBargello(findBargello(bgLook.bargelloId), size), bgAnchorRef.current, chart.width);
+      return { type: "bargello", colours, patternId: bgLook.bargelloId, scale: size, anchor };
+    }
+    return { type: "pattern", colours, pattern: bgStyle, size };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bgFillKey]);
+  /** How the chart will look: a colour for each highlighted stitch. */
+  const bgPreview = useMemo(() => {
+    if (!bgFill || !selection.size) return null;
+    const next = applyBackgroundFill(chart, selection, bgFill);
+    const px = expandRLE(next.pixelsRLE, chart.width * chart.height);
+    const hex: Record<number, string> = {};
+    let applied = true;
+    for (const i of selection) {
+      const e = next.palette[px[i]];
+      hex[i] = e.hex;
+      if (applied && e.id !== chart.palette[pixels[i]]?.id) applied = false;
+    }
+    return { hex, applied };
+  }, [bgFill, selection, chart, pixels]);
 
   const [zoom, setZoom] = useState(1);
   const cellSize = BASE_CELL * zoom;
@@ -1753,38 +1786,29 @@ export function StitchChart({
       drawShapeOutline(ctx, canvasShape, 0, 0, w, h, canvasWidthInches, canvasHeightInches);
     }
 
-    // background-mode per-stitch selection
-    if (mode === "background" && selection.size > 0) {
-      ctx.fillStyle = "rgba(255, 215, 0, 0.45)";
-      for (const idx of selection) {
-        const x = idx % chart.width;
-        const y = Math.floor(idx / chart.width);
-        ctx.fillRect(x * cellSize, y * cellSize, cellSize, cellSize);
-      }
-    }
-    // Gaps the chart marks as background but that aren't chosen: pink, so
-    // none is missed.
-    if (mode === "background" && bgGaps.known && selection.size > 0) {
-      ctx.fillStyle = "rgba(219, 39, 119, 0.5)";
-      for (const piece of [...bgGaps.gaps, ...bgGaps.specks]) {
-        for (const idx of piece) {
-          if (selection.has(idx)) continue;
-          ctx.fillRect((idx % chart.width) * cellSize, Math.floor(idx / chart.width) * cellSize, cellSize, cellSize);
+    // Background tool: the background is hatched until a style is picked,
+    // then shown as it will look; gaps on offer are turquoise. Runs of one colour
+    // are drawn together, and only what is in view.
+    if (mode === "background") {
+      const W = chart.width;
+      const colourAt = (i: number, x: number, y: number): string | null => {
+        if (selection.has(i)) {
+          if (bgPreview) return bgPreview.applied ? null : bgPreview.hex[i];
+          return (x + y) % 4 < 2 ? "rgba(178, 62, 84, 0.62)" : "rgba(226, 160, 170, 0.62)";
+        }
+        return offeredCells.has(i) ? GAP_COLOURS[(x + y) % 2] : null;
+      };
+      const c0 = Math.max(0, Math.floor(_gx0 / cellSize)), c1 = Math.min(W - 1, Math.ceil(_gx1 / cellSize));
+      for (let y = Math.max(0, Math.floor(_y0)); y <= Math.min(chart.height - 1, _y1); y++) {
+        let from = c0, run: string | null = null;
+        for (let x = c0; x <= c1 + 1; x++) {
+          const col = x <= c1 ? colourAt(y * W + x, x, y) : null;
+          if (col === run) continue;
+          if (run) { ctx.fillStyle = run; ctx.fillRect(from * cellSize, y * cellSize, (x - from) * cellSize, cellSize + (bgPreview ? 0.6 : 0)); }
+          run = col;
+          from = x;
         }
       }
-    }
-    if (mode === "background" && coverCodes.size > 0) {
-      const hexById = new Map<string, string>();
-      for (const p of chart.palette) hexById.set(p.id, p.hex);
-      ctx.save();
-      ctx.globalAlpha = 0.6;
-      for (const [idx, code] of coverCodes) {
-        const hex = hexById.get(code);
-        if (!hex) continue;
-        ctx.fillStyle = hex;
-        ctx.fillRect((idx % chart.width) * cellSize, Math.floor(idx / chart.width) * cellSize, cellSize, cellSize);
-      }
-      ctx.restore();
     }
 
     // tile-fill-mode flood-selected region
@@ -2266,7 +2290,8 @@ export function StitchChart({
     tileFillSelection,
     lassoSelection,
     lassoDragPoints,
-    bgGaps,
+    bgPreview,
+    offeredCells,
     viewMode,
     paletteLike,
     resolvedSymbols,
@@ -2283,7 +2308,6 @@ export function StitchChart({
     shapeThickness,
     paintColor,
     placedMotifs,
-    coverCodes,
     selectedMotifId,
     motifDrag,
     motifSentinel,
@@ -2677,15 +2701,15 @@ export function StitchChart({
         for (const i of area) if (bgAllowed(i)) { if (add) next.add(i); else next.delete(i); }
         return next;
       });
-      if (add) loadBargelloIntoPanel();
       return;
     }
     const notStitchableBg = chart.palette.findIndex((p) => p.id === NOT_STITCHABLE);
     const area = new Set<number>();
     for (const seed of withMirror([idx])) {
       if (area.has(seed)) continue;
-      const region = coverCodes.size
-        ? visibleAreaAt(pixels, chart.width, chart.height, seed, coverCodes, notStitchableBg)
+      // On a patterned background a tap means the whole of it, not one check.
+      const region = mainCells.has(seed)
+        ? bgGaps.main
         : regionAt(
             { cells: pixels, width: chart.width, height: chart.height },
             seed % chart.width,
@@ -2709,7 +2733,7 @@ export function StitchChart({
     const skip = chart.palette.findIndex((p) => p.id === NOT_STITCHABLE);
     return {
       pixels, width: chart.width, height: chart.height, palette: chart.palette,
-      skip: skip >= 0 ? skip : undefined, allowed: bgMask, covered: coverCodes,
+      skip: skip >= 0 ? skip : undefined, allowed: bgMask, blocked: bgBlocked,
     };
   };
   /** Background tool: a finished press, either a tap or a loop round a gap. */
@@ -2726,18 +2750,6 @@ export function StitchChart({
     const got = circledArea(gapGrid(), loop, selection);
     if (!got) return;
     const cells = new Set(got.cells);
-    if (got.whole && coverCodes.size) {
-      // As with a tap, the colour also runs under the motif beside the gap.
-      const skip = chart.palette.findIndex((p) => p.id === NOT_STITCHABLE);
-      const done = new Set<number>();
-      for (const seed of got.cells) {
-        if (done.has(seed)) continue;
-        for (const i of visibleAreaAt(pixels, chart.width, chart.height, seed, coverCodes, skip)) {
-          done.add(i);
-          if (bgAllowed(i)) cells.add(i);
-        }
-      }
-    }
     setSelection((prev) => {
       const next = new Set(prev);
       for (const i of cells) if (got.add) next.add(i); else next.delete(i);
@@ -3478,73 +3490,42 @@ export function StitchChart({
     }
   };
 
-  const autoSelRef = useRef<Set<number> | null>(null);
-  /** Set the fill panel to the Bargello the chart already has. */
-  const loadBargelloIntoPanel = () => {
-    const read = backgroundFillFromChart(chart);
-    if (!read || read.type !== "bargello") return;
-    setFillType("bargello");
-    setBargelloPatternId(read.patternId);
-    setBargelloScale(read.scale ?? 1);
-    setBargelloColors(read.colours);
-  };
-  const selectLikelyBackground = () => {
-    // A Bargello background is the whole Bargello area, not one colour line
-    // of it; the panel is set to its pattern so it can be changed straight away.
-    if (stitchLayer) {
-      const sel = new Set<number>();
-      stitchLayer.cells.forEach((v, i) => {
-        if (v && isBargelloStitch(stitchLayer.kinds[v - 1]) && bgAllowed(i)) sel.add(i);
-      });
-      if (sel.size) {
-        for (const piece of bgGaps.known ? bgGaps.gaps : []) for (const i of piece) sel.add(i);
-        autoSelRef.current = sel;
-        setSelection(sel);
-        loadBargelloIntoPanel();
-        return;
-      }
-    }
-    // The main area and every gap the chart knows is background.
+  /** Highlights the background: all of one already applied, otherwise the
+   *  plain area round the design with the gaps known to be background. */
+  const highlightBackground = () => {
     const sel = new Set(bgGaps.main);
-    for (const piece of bgGaps.known ? bgGaps.gaps : []) for (const i of piece) sel.add(i);
-    autoSelRef.current = sel;
+    if (!bgGaps.current && bgGaps.known) for (const piece of bgGaps.gaps) for (const i of piece) sel.add(i);
+    bgAnchorRef.current = sel;
     setSelection(sel);
   };
-  // Opening the Background tool starts with the background already chosen,
-  // so picking a fill and pressing Apply is all most charts need.
-  const bgOpenedRef = useRef(false);
+  // Opening the tool highlights the background, and shows the style it has.
+  // So does Undo or Redo while it is open; after Apply the chart already
+  // matches the panel, and nothing needs to change.
+  const bgOpenedRef = useRef<string>("");
   useEffect(() => {
-    if (mode !== "background") {
-      bgOpenedRef.current = false;
-      return;
-    }
-    if (bgOpenedRef.current) return;
-    bgOpenedRef.current = true;
-    if (canEdit && selection.size === 0) selectLikelyBackground();
+    if (mode !== "background" || !canEdit) { bgOpenedRef.current = ""; return; }
+    const opening = `${mode}/${bgInsideOnly}`;
+    if (bgOpenedRef.current === opening && bgPreview?.applied) return;
+    bgOpenedRef.current = opening;
+    highlightBackground();
+    const has = bgGaps.current?.fill ?? null;
+    setBgKept(has);
+    if (!has) { setBgStyle(null); return; }
+    const style: BackgroundStyle = has.type === "pattern" ? has.pattern : has.type;
+    setBgStyle(style);
+    setBgLook((l) => ({
+      ...l,
+      threads: { ...l.threads, [style]: has.colours },
+      size: has.type === "pattern" ? has.size
+        : has.type === "bargello" ? (Math.min(3, Math.max(1, has.scale ?? 1)) as PatternSize)
+        : has.type === "stripes" ? (has.stripeWidth <= 2 ? 1 : has.stripeWidth <= 4 ? 2 : 3)
+        : has.type === "gingham" ? (has.blockSize <= 3 ? 1 : has.blockSize <= 4 ? 2 : 3) : l.size,
+      ...(has.type === "bargello" ? { bargelloId: has.patternId } : {}),
+      ...(has.type === "stripes" ? { upright: has.orientation === "vertical" } : {}),
+    }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode]);
-  // Lettering and motifs lift off when the Background tool opens, which
-  // changes the chart; choose the background again on what's now showing.
-  useEffect(() => {
-    if (mode !== "background" || !canEdit || lastFillRef.current) return;
-    if (autoSelRef.current && selection === autoSelRef.current) selectLikelyBackground();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chart]);
-
-  // Background-key "tap colour to select all"
-  const toggleAllOfColor = (paletteIdx: number) => {
-    setSelection((prev) => {
-      const next = new Set(prev);
-      const allIndexes: number[] = [];
-      for (let i = 0; i < pixels.length; i++) {
-        if (pixels[i] === paletteIdx && bgAllowed(i)) allIndexes.push(i);
-      }
-      const allSelected = allIndexes.every((i) => next.has(i));
-      if (allSelected) for (const i of allIndexes) next.delete(i);
-      else for (const i of allIndexes) next.add(i);
-      return next;
-    });
-  };
+  }, [mode, bgInsideOnly, chart]);
+  useEffect(() => (mode === "background" ? () => setSelection(new Set()) : undefined), [mode]);
 
   /** Add every stitch of `groups`, or take them all out if all are in. */
   const toggleGaps = (groups: number[][]) => {
@@ -3557,82 +3538,14 @@ export function StitchChart({
   };
 
   // ── Background fill ────────────────────────────────────────────────────────
-  const buildFill = (): FillSpec | null => {
-    if (fillType === "solid") {
-      if (!solidColor) return null;
-      return { type: "solid", colours: [solidColor] };
-    }
-    if (fillType === "stripes") {
-      const cols = stripeColors.filter((c): c is ThreadColor => !!c);
-      if (cols.length < 2) return null;
-      return {
-        type: "stripes",
-        colours: cols,
-        stripeWidth,
-        orientation: stripeOrientation,
-      };
-    }
-    if (fillType === "gingham") {
-      const cols = ginghamColors.filter((c): c is ThreadColor => !!c);
-      if (cols.length < 3) return null;
-      return { type: "gingham", colours: cols, blockSize: ginghamBlockSize };
-    }
-    if (newPattern) {
-      const cols = newPatternColours.filter((c): c is ThreadColor => !!c);
-      if (cols.length < patternInfo(newPattern).slots.length) return null;
-      return { type: "pattern", colours: cols, pattern: newPattern, size: patternSize };
-    }
-    const cols = bargelloColors.filter((c): c is ThreadColor => !!c);
-    if (cols.length < 2) return null;
-    return { type: "bargello", colours: cols, patternId: bargelloPatternId, scale: bargelloScale };
-  };
-
-  // The last fill applied, so trying another pattern or thread just swaps it
-  // on the chart: the same stitches are refilled from how they were before,
-  // as one undo step, until the stitcher selects something else or edits.
-  const lastFillRef = useRef<{ before: ChartData; cells: Set<number>; after: ChartData } | null>(null);
-  // The background's fill for this session, in case the chart object loses
-  // its backgroundFill on the way through the page's rebuilds.
+  // The background's fill for this session, for "Make background".
   const bgFillRef = useRef<FillSpec | null>(null);
-  const applyFill = () => {
-    if (!canEdit || selection.size === 0) return;
-    const fill = buildFill();
-    if (!fill) return;
-    const next = applyBackgroundFill(chart, selection, fill);
-    commit(next);
-    if (next.backgroundFill) bgFillRef.current = next.backgroundFill;
-    lastFillRef.current = { before: chart, cells: new Set(selection), after: next };
-    setSelection(new Set());
+  const applyBackground = () => {
+    if (!canEdit || !bgFill || !selection.size) return;
+    bgFillRef.current = bgFill;
+    setBgKept(bgFill);
+    if (!background?.apply(selection, bgFill)) commit(applyBackgroundFill(chart, selection, bgFill));
   };
-  const fillKey = JSON.stringify([
-    fillType, bargelloPatternId, bargelloColors.map((c) => c?.code ?? null),
-    stripeColors.map((c) => c?.code ?? null), ginghamColors.map((c) => c?.code ?? null),
-    solidColor?.code ?? null, stripeWidth, stripeOrientation, ginghamBlockSize, bargelloScale,
-    newPatternColours.map((c) => c?.code ?? null), patternSize,
-  ]);
-  useEffect(() => {
-    const last = lastFillRef.current;
-    if (!last || mode !== "background" || selection.size > 0 || !canEdit) return;
-    // Only while the chart is still exactly as the fill left it.
-    if (chart !== last.after && JSON.stringify(chart.pixelsRLE) !== JSON.stringify(last.after.pixelsRLE)) {
-      lastFillRef.current = null;
-      return;
-    }
-    const fill = buildFill();
-    if (!fill) return;
-    const next = applyBackgroundFill(last.before, last.cells, fill);
-    if (next.backgroundFill) bgFillRef.current = next.backgroundFill;
-    lastFillRef.current = { ...last, after: next };
-    lastEmittedRef.current = next;
-    setFuture([]);
-    onChange?.(next);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fillKey]);
-  useEffect(() => {
-    if (mode !== "background") lastFillRef.current = null;
-  }, [mode]);
-
-  const fillReady = !!buildFill() && selection.size > 0;
 
   // Select and Lasso work on the stitches as they show. A placed motif is
   // its own layer over the stitches beneath it, so moving, flipping, turning
@@ -6538,417 +6451,33 @@ export function StitchChart({
           </button>
         </div>
       )}
-      {/* Background controls (selection hint) */}
-      {mode === "background" && canEdit && (
-        <div className="flex flex-wrap items-center gap-3 rounded-md border border-border bg-card p-3">
-          <span className="w-full text-xs text-muted-foreground">
-            {bgSelectBy === "area"
-              ? `${Tap} an area to add it, and again to remove it. For a small gap, such as between an animal's legs, draw a loose circle round it: only the gap is taken.`
-              : "Drag over stitches to select them one by one."}
-          </span>
-          <div className="flex gap-1">
-            {(["area", "stitch"] as const).map((m) => (
-              <button
-                key={m}
-                type="button"
-                onClick={() => setBgSelectBy(m)}
-                aria-pressed={bgSelectBy === m}
-                className={`rounded border px-2 py-1 text-xs ${
-                  bgSelectBy === m
-                    ? "border-primary bg-primary text-primary-foreground"
-                    : "border-border bg-background"
-                }`}
-              >
-                {m === "area" ? `${Tap} or circle` : "Stitch by stitch"}
-              </button>
-            ))}
-          </div>
-          <button
-            type="button"
-            onClick={selectLikelyBackground}
-            className="rounded border border-border bg-background px-2 py-1 text-xs"
-          >
-            Select background
-          </button>
-          {placedMotifs && placedMotifs.length > 0 && (
-            <p className="w-full text-[11px] text-muted-foreground">
-              Lettering and motifs show faintly while you fill. Tapping takes only the area you can see, such as the space inside a frame, and the colour goes underneath them too. They come back on top when you leave Background.
-            </p>
-          )}
-          {insideBorder && (
-            <label className="flex items-center gap-1.5 text-xs">
-              <input
-                type="checkbox"
-                checked={bgInsideOnly}
-                onChange={(e) => {
-                  const on = e.target.checked;
-                  setBgInsideOnly(on);
-                  if (on && insideBorder.length === chart.width * chart.height)
-                    setSelection((prev) => new Set([...prev].filter((i) => insideBorder[i] === 1)));
-                }}
-              />
-              Inside the border only
-            </label>
-          )}
-          {bgGaps.gaps.length > 0 && (
-            <label className="flex w-full items-center gap-1.5 text-xs">
-              <input
-                type="checkbox"
-                checked={bgGaps.gaps.every((p) => p.every((i) => selection.has(i)))}
-                onChange={() => toggleGaps(bgGaps.gaps)}
-              />
-              {bgGaps.known
-                ? `Gaps in the design (${bgGaps.gaps.length})`
-                : `Areas of the same colour inside the design (${bgGaps.gaps.length})`}
-            </label>
-          )}
-          {bgGaps.known && bgGaps.specks.length > 0 && (
-            <label className="flex w-full items-center gap-1.5 text-xs">
-              <input
-                type="checkbox"
-                checked={bgGaps.specks.every((p) => p.every((i) => selection.has(i)))}
-                onChange={() => toggleGaps(bgGaps.specks)}
-              />
-              {`Tiny spots of 1 to 3 stitches (${bgGaps.specks.length}): gaps, or highlights to keep`}
-            </label>
-          )}
-          {bgGaps.known && selection.size > 0 && [...bgGaps.gaps, ...bgGaps.specks].some((p) => p.some((i) => !selection.has(i))) && (
-            <p className="w-full text-[11px] text-muted-foreground">Gaps not chosen yet show pink on the chart.</p>
-          )}
-          {/* Whole colours at a tap: this used to be done from the Colour Key's
-          rows, which now has its own tab. */}
-          <div className="w-full space-y-1.5">
-            <span className="text-xs text-muted-foreground">
-              {Tap} a colour to add or remove every stitch of it:
-            </span>
-            <div className="flex flex-wrap gap-1.5" role="group" aria-label="Select by colour">
-              {chart.palette.map((entry, idx) => {
-                if (!entry || entry.id === NOT_STITCHABLE || usageFor(chart.usage, idx, entry.id) <= 0) return null;
-                return (
-                  <button
-                    key={entry.id}
-                    type="button"
-                    onClick={() => toggleAllOfColor(idx)}
-                    aria-label={`Add or remove every stitch of ${isBackground(entry) ? backgroundLabel(entry) : entry.name}`}
-                    className="flex items-center gap-1.5 rounded border border-border bg-background px-2 py-1 text-xs hover:border-primary"
-                  >
-                    <SymbolSwatch entry={entry} symbol={resolvedSymbols.byIndex[idx]} />
-                    {isBackground(entry) ? backgroundLabel(entry) : threadCodeOf(entry)}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-          <span className="text-xs text-muted-foreground">Selected: {selection.size} st</span>
-          <button
-            type="button"
-            onClick={() => setSelection(new Set())}
-            disabled={selection.size === 0}
-            className="rounded border border-border bg-background px-2 py-1 text-xs disabled:opacity-50"
-          >
-            Clear selection
-          </button>
-          {selectionColoursList}
-        </div>
-      )}
       {mode === "background" && canEdit && palette && (
-        <div className="rounded-md border border-border bg-card p-4">
-          <h4 className="font-serif text-lg">Background Fill</h4>
-          <div className="mt-3 flex flex-wrap gap-2">
-            {(["solid", "stripes", "gingham", "bargello", ...NEW_PATTERNS] as const).map((t) => (
-              <button
-                key={t}
-                type="button"
-                onClick={() => setFillType(t)}
-                className={`rounded border px-3 py-1 text-xs capitalize ${
-                  fillType === t
-                    ? "border-primary bg-primary text-primary-foreground"
-                    : "border-border bg-background text-foreground"
-                }`}
-              >
-                {NEW_PATTERNS.includes(t as PatternId) ? patternInfo(t).name : t}
-              </button>
-            ))}
-          </div>
-
-          <div className="mt-4 space-y-3">
-            {newPattern && (
-              <>
-                <PatternThreads
-                  key={newPattern}
-                  colours={newPatternColours}
-                  setColours={(next) =>
-                    setPatternColors((prev) => ({
-                      ...prev,
-                      [newPattern]: typeof next === "function" ? next(newPatternColours) : next,
-                    }))
-                  }
-                  labels={patternInfo(newPattern).slots.map((s) => s.label)}
-                  chips={colourChips.filter((c) => !c.background)}
-                  recent={recentColours}
-                  palette={palette}
-                  onPicked={noteRecent}
-                />
-                <div className="flex items-center gap-2" role="group" aria-label="Pattern size">
-                  <span className="text-sm">Pattern size:</span>
-                  {([[1, "Small"], [2, "Medium"], [3, "Large"]] as [PatternSize, string][]).map(([v, label]) => (
-                    <button
-                      key={v}
-                      type="button"
-                      onClick={() => setPatternSize(v)}
-                      aria-pressed={patternSize === v}
-                      className={`rounded border px-3 py-1 text-xs ${
-                        patternSize === v ? "border-primary bg-primary text-primary-foreground" : "border-border bg-background"
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-                <p className="text-xs italic text-muted-foreground">{patternInfo(newPattern).about}</p>
-              </>
-            )}
-
-            {fillType === "solid" && (
-              <div className="flex items-center gap-3">
-                <span className="text-sm">Thread:</span>
-                <QuickColours
-                  chips={colourChips.filter((c) => !c.background)}
-                  recent={recentColours}
-                  value={solidColor}
-                  onChange={(c) => {
-                    setSolidColor(c);
-                    noteRecent(c);
-                  }}
-                  palette={palette}
-                />
-              </div>
-            )}
-
-            {fillType === "stripes" && (
-              <>
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-sm">Threads (2–4):</span>
-                  <PatternThreads
-                    colours={stripeColors}
-                    setColours={setStripeColors}
-                    chips={colourChips.filter((c) => !c.background)}
-                    recent={recentColours}
-                    palette={palette}
-                    onPicked={noteRecent}
-                  />
-                  {stripeColors.length < 4 && (
-                    <button
-                      type="button"
-                      onClick={() => setStripeColors((a) => [...a, null])}
-                      className="rounded border border-border bg-background px-2 py-1 text-xs"
-                    >
-                      + Add
-                    </button>
-                  )}
-                  {stripeColors.length > 2 && (
-                    <button
-                      type="button"
-                      onClick={() => setStripeColors((a) => a.slice(0, -1))}
-                      className="rounded border border-border bg-background px-2 py-1 text-xs"
-                    >
-                      − Remove
-                    </button>
-                  )}
-                </div>
-                <div className="flex flex-wrap items-center gap-4">
-                  <label className="flex items-center gap-2 text-sm">
-                    Width:
-                    <NumberInput
-                      min={1}
-                      max={20}
-                      value={stripeWidth}
-                      onChange={setStripeWidth}
-                      className="w-16 rounded border border-border bg-background px-2 py-1 text-sm"
-                    />
-                    st
-                  </label>
-                  <div className="flex gap-2">
-                    {(["horizontal", "vertical"] as const).map((o) => (
-                      <button
-                        key={o}
-                        type="button"
-                        onClick={() => setStripeOrientation(o)}
-                        className={`rounded border px-3 py-1 text-xs capitalize ${
-                          stripeOrientation === o
-                            ? "border-primary bg-primary text-primary-foreground"
-                            : "border-border bg-background"
-                        }`}
-                      >
-                        {o}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </>
-            )}
-
-            {fillType === "gingham" && (
-              <>
-                <PatternThreads
-                  colours={ginghamColors}
-                  setColours={setGinghamColors}
-                  labels={["Base (light)", "Blend (mid)", "Check (dark)"]}
-                  chips={colourChips.filter((c) => !c.background)}
-                  recent={recentColours}
-                  palette={palette}
-                  onPicked={noteRecent}
-                />
-                <label className="flex items-center gap-2 text-sm">
-                  Check size:
-                  <NumberInput
-                    min={1}
-                    max={20}
-                    value={ginghamBlockSize}
-                    onChange={setGinghamBlockSize}
-                    className="w-16 rounded border border-border bg-background px-2 py-1 text-sm"
-                  />
-                  st per band
-                </label>
-                <p className="text-xs italic text-muted-foreground">
-                  Classic woven check: pick a light base, a dark main, and the mid blend where they
-                  cross -- like your original gingham motif's 4-stitch check.
-                </p>
-              </>
-            )}
-
-            {fillType === "bargello" && (
-              <>
-                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3" role="radiogroup" aria-label="Bargello pattern">
-                  {BARGELLO_PATTERNS.map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      role="radio"
-                      aria-checked={bargelloPatternId === p.id}
-                      onClick={() => {
-                        setBargelloPatternId(p.id);
-                        // Offer as many thread slots as the pattern is designed
-                        // around, keeping any already chosen.
-                        setBargelloColors((arr) =>
-                          Array.from({ length: Math.max(p.shades, arr.filter(Boolean).length) }, (_, i) => arr[i] ?? null),
-                        );
-                      }}
-                      className={`flex flex-col items-start gap-1 rounded border p-1.5 text-left text-xs ${
-                        bargelloPatternId === p.id
-                          ? "border-primary ring-2 ring-primary ring-offset-1"
-                          : "border-border bg-background"
-                      }`}
-                    >
-                      <BargelloSwatch pattern={p} colours={bargelloColors} />
-                      <span className="font-medium">{p.name}</span>
-                      {p.aka?.length ? (
-                        <span className="text-[10px] text-muted-foreground">Also: {p.aka.join(", ")}</span>
-                      ) : null}
-                    </button>
-                  ))}
-                </div>
-                <p className="text-xs text-muted-foreground">
-                  {BARGELLO_PATTERNS.find((p) => p.id === bargelloPatternId)?.about} The fill starts in the middle of the
-                  area, as bargello is worked.
-                </p>
-                <div className="flex items-center gap-2" role="group" aria-label="Pattern size">
-                  <span className="text-sm">Pattern size:</span>
-                  <button
-                    type="button"
-                    onClick={() => setBargelloScale((k) => Math.max(1, k - 1))}
-                    disabled={bargelloScale <= 1}
-                    aria-label="Smaller pattern"
-                    className="rounded border border-border bg-background px-2 py-0.5 text-sm disabled:opacity-40"
-                  >
-                    −
-                  </button>
-                  <span className="min-w-[2.5rem] text-center text-sm tabular-nums">{bargelloScale}×</span>
-                  <button
-                    type="button"
-                    onClick={() => setBargelloScale((k) => Math.min(6, k + 1))}
-                    disabled={bargelloScale >= 6}
-                    aria-label="Larger pattern"
-                    className="rounded border border-border bg-background px-2 py-0.5 text-sm disabled:opacity-40"
-                  >
-                    +
-                  </button>
-                  {bargelloScale > 1 && (
-                    <span className="text-xs text-muted-foreground">
-                      Stitches over {(() => {
-                        const p = BARGELLO_PATTERNS.find((q) => q.id === bargelloPatternId);
-                        if (!p) return "";
-                        const lens = p.kind === "line" ? [...new Set(p.rows)] : [p.length];
-                        return lens.map((l) => l * bargelloScale).join(" and ");
-                      })()} threads
-                    </span>
-                  )}
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-sm">
-                    Threads, palest first (designed for{" "}
-                    {BARGELLO_PATTERNS.find((p) => p.id === bargelloPatternId)?.shades}):
-                  </span>
-                  <PatternThreads
-                    colours={bargelloColors}
-                    setColours={setBargelloColors}
-                    chips={colourChips.filter((c) => !c.background)}
-                    recent={recentColours}
-                    palette={palette}
-                    onPicked={noteRecent}
-                  />
-                  {bargelloColors.length < 8 && (
-                    <button
-                      type="button"
-                      onClick={() => setBargelloColors((a) => [...a, null])}
-                      className="rounded border border-border bg-background px-2 py-1 text-xs"
-                    >
-                      + Add
-                    </button>
-                  )}
-                  {bargelloColors.length > 2 && (
-                    <button
-                      type="button"
-                      onClick={() => setBargelloColors((a) => a.slice(0, -1))}
-                      className="rounded border border-border bg-background px-2 py-1 text-xs"
-                    >
-                      − Remove
-                    </button>
-                  )}
-                </div>
-              </>
-            )}
-          </div>
-
-          <div className="mt-4 flex flex-wrap items-center justify-end gap-3">
-            {lastFillRef.current && selection.size === 0 && (
-              <span className="w-full text-xs text-muted-foreground">
-                {Tap} another pattern or thread to try it on the same area. Undo goes back to before the fill.
-              </span>
-            )}
-            {!fillReady && !(lastFillRef.current && selection.size === 0) && (
-              <span className="text-xs text-muted-foreground">
-                {selection.size === 0
-                  ? "Select an area on the chart first."
-                  : fillType === "solid"
-                    ? "Choose a thread."
-                    : fillType === "stripes"
-                      ? "Choose at least two threads."
-                      : fillType === "gingham"
-                        ? "Choose all three threads."
-                        : "Choose at least two threads."}
-              </span>
-            )}
-            <button
-              type="button"
-              onClick={applyFill}
-              disabled={!fillReady}
-              className="rounded bg-primary px-4 py-2 text-sm text-primary-foreground disabled:opacity-50"
-            >
-              Apply fill
-            </button>
-          </div>
-        </div>
+        <BackgroundPanel
+          look={bgStyle ? { ...bgLook, style: bgStyle } : null}
+          threadsFor={threadsFor}
+          onLook={({ style, ...change }) => {
+            setBgKept(null);
+            if (style) setBgStyle(style);
+            setBgLook((l) => ({ ...l, ...change }));
+          }}
+          highlighted={selection.size}
+          applied={!!bgPreview?.applied}
+          onApply={applyBackground}
+          gapCount={offeredGaps.length}
+          gapsOn={offeredGaps.every((p) => p.every((i) => selection.has(i)))}
+          onGaps={() => toggleGaps(offeredGaps)}
+          palette={palette}
+          Tap={Tap}
+          wide={isWide}
+          byStitch={bgSelectBy === "stitch"}
+          onByStitch={(on) => setBgSelectBy(on ? "stitch" : "area")}
+          spotCount={bgGaps.known ? bgGaps.specks.length : 0}
+          spotsOn={bgGaps.specks.every((p) => p.every((i) => selection.has(i)))}
+          onSpots={() => toggleGaps(bgGaps.specks)}
+          insideBorder={insideBorder ? bgInsideOnly : null}
+          onInsideBorder={setBgInsideOnly}
+          onStartAgain={highlightBackground}
+        />
       )}
     </div>
   );
