@@ -1,6 +1,6 @@
 // Run: deno test --allow-read supabase/functions/chart/test-eyes.ts
 import { assert, assertEquals } from "https://deno.land/std@0.224.0/assert/mod.ts";
-import { placeEyes } from "./eyes.ts";
+import { motifBox, placeEyes } from "./eyes.ts";
 
 // A mid-grey face with a small near-black pupil (smaller than one stitch),
 // charted 10 px per stitch so the pupil has been averaged away.
@@ -35,4 +35,21 @@ Deno.test("eyes: adds a thread only when the chart has nothing dark enough", () 
   const placed = placeEyes([{ x: 0.49, y: 0.49 }], s.src, s.W, s.H, s.grid, 10, 10, 10, 10, 0, 0, s.palette, {}, new Set(), () => { asked++; return 2; });
   assertEquals(asked, 1);
   assert(placed.length === 1 && s.grid[44] === 2);
+});
+
+Deno.test("eyes: the finder is shown the motif, not the wide canvas round it", () => {
+  const W = 200, H = 200, px = new Uint8Array(W * H * 4).fill(255);
+  for (let y = 60; y < 140; y++) for (let x = 80; x < 120; x++) px.set([90, 110, 40, 255], (y * W + x) * 4);
+  px.set([0, 0, 0, 255], (5 * W + 5) * 4); // dust
+  const b = motifBox(px, W, H)!;
+  assert(b.x >= 70 && b.x <= 80 && b.y >= 50 && b.y <= 60, JSON.stringify(b));
+  assert(b.x + b.w >= 120 && b.x + b.w <= 130 && b.y + b.h >= 140 && b.y + b.h <= 150, JSON.stringify(b));
+});
+
+Deno.test("eyes: a picture with no plain ground, or that fills its canvas, is shown whole", () => {
+  const W = 60, H = 60, busy = Uint8Array.from({ length: W * H * 4 }, (_, i) => (i * 97) % 255);
+  assertEquals(motifBox(busy, W, H), null);
+  const full = new Uint8Array(W * H * 4).fill(255);
+  for (let y = 2; y < 58; y++) for (let x = 2; x < 58; x++) full.set([90, 110, 40, 255], (y * W + x) * 4);
+  assertEquals(motifBox(full, W, H), null);
 });

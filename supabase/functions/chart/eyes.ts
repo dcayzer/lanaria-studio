@@ -53,6 +53,28 @@ export async function findEyePoints(imageDataUri: string): Promise<EyePoint[]> {
   }
 }
 
+/**
+ * The part of a picture the motif takes up, with a little room round it, or
+ * null where there is no plain ground to tell it from or it fills the picture.
+ * The eye finder is shown this much: on a wide border the motif may be half
+ * the canvas across, and its eyes too small for it to see.
+ */
+export function motifBox(rgba: ArrayLike<number>, W: number, H: number): { x: number; y: number; w: number; h: number } | null {
+  const rim: number[] = [];
+  for (let x = 0; x < W; x++) rim.push(x, (H - 1) * W + x);
+  for (let y = 1; y < H - 1; y++) rim.push(y * W, y * W + W - 1);
+  const ground = [0, 1, 2].map((c) => { const v = rim.map((i) => rgba[i * 4 + c]).sort((a, b) => a - b); return v[v.length >> 1]; });
+  const off = (i: number) => Math.max(Math.abs(rgba[i * 4] - ground[0]), Math.abs(rgba[i * 4 + 1] - ground[1]), Math.abs(rgba[i * 4 + 2] - ground[2])) > 24;
+  if (rim.filter(off).length > 0.1 * rim.length) return null;
+  const across = new Int32Array(W), down = new Int32Array(H);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (off(y * W + x)) { across[x]++; down[y]++; }
+  // The odd speck of dust is not the motif.
+  const ends = (v: Int32Array, least: number) => { let a = 0, b = v.length - 1; while (a < b && v[a] < least) a++; while (b > a && v[b] < least) b--; return [a, b]; };
+  const [x0, x1] = ends(across, 2), [y0, y1] = ends(down, 2), room = Math.round(0.08 * Math.max(x1 - x0, y1 - y0));
+  const x = Math.max(0, x0 - room), y = Math.max(0, y0 - room), w = Math.min(W, x1 + room + 1) - x, h = Math.min(H, y1 + room + 1) - y;
+  return x1 - x0 < 16 || y1 - y0 < 16 || w * h > 0.8 * W * H ? null : { x, y, w, h };
+}
+
 function lab(r: number, g: number, b: number): [number, number, number] {
   const f = (v: number) => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
   const [R, G, B] = [f(r), f(g), f(b)];

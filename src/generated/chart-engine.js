@@ -14733,6 +14733,7 @@ var GROUND = -1;
 var MERGE_DE = 9;
 var GROUND_DE = 3;
 var MIN_COLOUR_SHARE = 2e-4;
+var MOTIF_SHARE = 4;
 var MAX_REDRAW_COLOURS = 24;
 var FRAME_PLAIN = 0.85;
 var FLAT_SHARE = 0.3;
@@ -15036,7 +15037,8 @@ function readColours(rgb4, W, H, maxColours, anyPicture = false) {
   }
   if (motifPx < N * 0.01) return "blank";
   if (!anyPicture && motifFlat < motifPx * FLAT_SHARE) return "not flat artwork";
-  const groups = [...bins.values()].filter((b) => b[0] >= N * 3e-5).sort((a, b) => b[0] - a[0]).slice(0, 240).map((b) => ({ n: b[0], lab: [b[1] / b[0], b[2] / b[0], b[3] / b[0]], rgb: [b[4] / b[0], b[5] / b[0], b[6] / b[0]] })).filter((g) => dist2(g.lab, ground) >= GROUND_DE);
+  const size = Math.min(N, motifPx * MOTIF_SHARE);
+  const groups = [...bins.values()].filter((b) => b[0] >= size * 3e-5).sort((a, b) => b[0] - a[0]).slice(0, 240).map((b) => ({ n: b[0], lab: [b[1] / b[0], b[2] / b[0], b[3] / b[0]], rgb: [b[4] / b[0], b[5] / b[0], b[6] / b[0]] })).filter((g) => dist2(g.lab, ground) >= GROUND_DE);
   const mergeClosest = (gap) => {
     let bi = -1, bj = -1, bd = gap;
     for (let i = 0; i < groups.length; i++) for (let j = i + 1; j < groups.length; j++) {
@@ -15059,7 +15061,7 @@ function readColours(rgb4, W, H, maxColours, anyPicture = false) {
   };
   while (mergeClosest(MERGE_DE)) {
   }
-  for (let i = groups.length - 1; i >= 0; i--) if (groups[i].n < N * MIN_COLOUR_SHARE) groups.splice(i, 1);
+  for (let i = groups.length - 1; i >= 0; i--) if (groups[i].n < size * MIN_COLOUR_SHARE) groups.splice(i, 1);
   if (!groups.length) return "blank";
   if (!anyPicture && groups.length > MAX_REDRAW_COLOURS * 1.5) return "too many colours to be flat artwork";
   while (groups.length > Math.max(1, maxColours) && mergeClosest(Infinity)) {
@@ -16558,6 +16560,14 @@ var UNSEEN = 4;
 var ACCENT = 8;
 var THREAD = 8.5;
 var STANDOUT = 2.2;
+var POOL = 0.5;
+var SPARSE = 1300;
+var APART = 3;
+var NUDGE = 2500;
+var SWAP_REACH = 18;
+var SWAPS = 3;
+var ONE_EYE = 1.3;
+var EYE_NEAR = 12;
 var EASE = 0.5;
 var BUSY = 1.6;
 var FAINT2 = 0.6;
@@ -16684,7 +16694,7 @@ function labs(c, n) {
   }
   return out;
 }
-function markEyes(eyes, L, mean, stand, round2, weight, w2, h2) {
+function markEyes(eyes, R, small, L, mean, stand, round2, weight, w2, h2) {
   const out = new Uint8Array(w2 * h2);
   for (const e of eyes) {
     const x0 = e.x * w2, y0 = e.y * h2, r = Math.max(1.5 * S, 0.02 * Math.max(w2, h2));
@@ -16698,6 +16708,26 @@ function markEyes(eyes, L, mean, stand, round2, weight, w2, h2) {
     }
     if (b < 0) continue;
     const bx = b % w2, by = b / w2 | 0, deep = mean[b] - L[b], q = Math.ceil(0.75 * S);
+    let core = b;
+    for (const d of [1, -1, w2, -w2, w2 + 1, w2 - 1, 1 - w2, -1 - w2]) if (b + d >= 0 && b + d < w2 * h2 && R[0][b + d] < R[0][core]) core = b + d;
+    const part = [core], seen = new Set(part);
+    for (let j = 0; j < part.length && part.length <= ONE_EYE * S * S; j++) for (const d of [1, -1, w2, -w2]) {
+      const i = part[j] + d;
+      if (i < 0 || i >= w2 * h2 || seen.has(i) || mean[b] - R[0][i] < 0.6 * (mean[b] - R[0][core])) continue;
+      seen.add(i);
+      part.push(i);
+    }
+    if (part.length <= ONE_EYE * S * S) {
+      let x = 0, y = 0, ink = part[0];
+      for (const i of part) {
+        x += i % w2;
+        y += i / w2 | 0;
+        if (R[0][i] < R[0][ink]) ink = i;
+      }
+      const own = [R[0][ink], R[1][ink], R[2][ink]];
+      small.push({ points: [[(x / part.length + 0.5) / S, (y / part.length + 0.5) / S]], width: 1, ink: own, colour: own });
+      continue;
+    }
     for (let y = Math.max(0, by - q); y <= Math.min(h2 - 1, by + q); y++) for (let x = Math.max(0, bx - q); x <= Math.min(w2 - 1, bx + q); x++) {
       const i = y * w2 + x;
       if (Math.hypot(x - bx, y - by) > 0.75 * S || mean[b] - L[i] < 0.4 * deep) continue;
@@ -16787,7 +16817,7 @@ function shadePicture(rgb4, W, H, gridW, gridH, threads, maxColours, eyes = []) 
     stand[i] = Math.min(1, Math.max(0, con[i] - 3) / (6 + BUSY * busy[i]));
     weight[i] = 1 + STANDOUT * stand[i] * (1 + round2[i]);
   }
-  const eye = markEyes(eyes, P[0], mean[0], stand, round2, weight, w2, h2);
+  const smallEyes = [], eye = markEyes(eyes, R, smallEyes, P[0], mean[0], stand, round2, weight, w2, h2);
   const [L, A, B] = sharpen(R, P, mean, con, stand, round2, w2, h2);
   const binOf = new Int32Array(n), bins = /* @__PURE__ */ new Map(), sum = [];
   for (let i = 0; i < n; i++) {
@@ -16821,6 +16851,9 @@ function shadePicture(rgb4, W, H, gridW, gridH, threads, maxColours, eyes = []) 
   if (toGround) best.set(toGround);
   const cand = [];
   const per = 1 / (S * S);
+  let drawn = 0;
+  for (let f = 0; f < F; f++) if (!toGround || toGround[f] > APART) drawn += sum[f][3] * per;
+  const worth = THREAD * Math.min(POOL * Math.sqrt(N), Math.sqrt(drawn) * drawn / SPARSE);
   while (cand.length < 48) {
     let pick = -1, gain = 0;
     for (let t = 0; t < T; t++) {
@@ -16834,18 +16867,21 @@ function shadePicture(rgb4, W, H, gridW, gridH, threads, maxColours, eyes = []) 
         pick = t;
       }
     }
-    if (pick < 0 || gain * per < THREAD * Math.sqrt(N) * 0.5) break;
+    if (pick < 0 || gain * per < worth) break;
     cand.push(pick);
     for (let f = 0; f < F; f++) best[f] = Math.min(best[f], table[f * T + pick]);
   }
-  const lines = [...drawnSpots(R, P, mean, con, stand, round2, w2, h2), ...sameInk(drawnLines(R, P, busy, w2, h2, fitted && ((x, y) => fitted.drawn[Math.floor((y + 0.5) * H / h2) * W + Math.floor((x + 0.5) * W / w2)] === 1)), fitted)].map((l) => ({ ...l, row: rowOf(l.points, gridW, gridH) }));
-  const inkOf = new Int32Array(N).fill(-1), onLine = new Uint8Array(n);
-  lines.forEach((l, q) => {
-    for (const c of l.row) if (inkOf[c] < 0) inkOf[c] = q;
+  for (const e of smallEyes) {
+    let t = 0;
+    for (let k = 1; k < T; k++) if (far(e.ink, thrLab[k]) < far(e.ink, thrLab[t])) t = k;
+    if (!cand.some((k) => far(e.ink, thrLab[k]) < EYE_NEAR)) cand.push(t);
+  }
+  const lines = [...smallEyes, ...drawnSpots(R, P, mean, con, stand, round2, w2, h2), ...sameInk(drawnLines(R, P, busy, w2, h2, fitted && ((x, y) => fitted.drawn[Math.floor((y + 0.5) * H / h2) * W + Math.floor((x + 0.5) * W / w2)] === 1)), fitted)];
+  const onLine = new Uint8Array(n);
+  lines.forEach((l) => {
     const r = (l.width / 2 + 0.2) * S;
     for (const [px, py] of l.points) for (let y = Math.max(0, Math.ceil(py * S - 0.5 - r)); y <= Math.min(h2 - 1, py * S - 0.5 + r); y++) for (let x = Math.max(0, Math.ceil(px * S - 0.5 - r)); x <= Math.min(w2 - 1, px * S - 0.5 + r); x++) if (!eye[y * w2 + x] && Math.hypot(x + 0.5 - px * S, y + 0.5 - py * S) <= r) onLine[y * w2 + x] = 1;
   });
-  for (let i = 0; i < n; i++) if (eye[i]) inkOf[(i / w2 / S | 0) * gridW + (i % w2 / S | 0)] = -1;
   const inkCost = lines.map((l) => {
     const v = new Float32Array(cand.length + 1);
     cand.forEach((t, k) => v[k] = far(l.colour, thrLab[t]));
@@ -16853,77 +16889,161 @@ function shadePicture(rgb4, W, H, gridW, gridH, threads, maxColours, eyes = []) 
     return v;
   });
   const K = cand.length + (ground ? 1 : 0), G = ground ? K - 1 : -1;
-  const like = new Float32Array(N * K), cell = new Float32Array(N * 3), seen = new Float32Array(K);
-  for (let gy = 0; gy < gridH; gy++) for (let gx = 0; gx < gridW; gx++) {
-    const c = gy * gridW + gx;
-    let heed = 0, spot = 0;
-    seen.fill(Infinity);
-    for (let v = 0; v < S; v++) for (let u = 0; u < S; u++) {
-      const i = (gy * S + v) * w2 + gx * S + u, f = binOf[i], a = weight[i] * per * (onLine[i] ? 0.05 : 1);
-      for (let k = 0; k < K; k++) {
-        const d = k === G ? toGround[f] : table[f * T + cand[k]];
-        like[c * K + k] += a * d;
-        if (d < seen[k]) seen[k] = d;
+  const lay = (sx, sy) => {
+    const rows = lines.map((l) => rowOf(sx || sy ? l.points.map(([x, y]) => [x + sx / S, y + sy / S]) : l.points, gridW, gridH));
+    const inkOf2 = new Int32Array(N).fill(-1);
+    rows.forEach((row, q) => {
+      for (const c of row) if (inkOf2[c] < 0) inkOf2[c] = q;
+    });
+    for (let i = 0; i < n; i++) if (eye[i]) {
+      const x = (i % w2 + sx) / S | 0, y = ((i / w2 | 0) + sy) / S | 0;
+      if (x < gridW && y < gridH) inkOf2[y * gridW + x] = -1;
+    }
+    const sampleAt = (x, y) => Math.max(0, y - sy) * w2 + Math.max(0, x - sx);
+    const like2 = new Float32Array(N * K), cell = new Float32Array(N * 3), seen = new Float32Array(K);
+    for (let gy = 0; gy < gridH; gy++) for (let gx = 0; gx < gridW; gx++) {
+      const c = gy * gridW + gx;
+      let heed = 0, spot = 0;
+      seen.fill(Infinity);
+      for (let v = 0; v < S; v++) for (let u = 0; u < S; u++) {
+        const i = sampleAt(gx * S + u, gy * S + v), f = binOf[i], a = weight[i] * per * (onLine[i] ? 0.05 : 1);
+        for (let k = 0; k < K; k++) {
+          const d = k === G ? toGround[f] : table[f * T + cand[k]];
+          like2[c * K + k] += a * d;
+          if (d < seen[k]) seen[k] = d;
+        }
+        heed += a;
+        if (round2[i] * stand[i] > spot) spot = round2[i] * stand[i];
+        cell[c * 3] += L[i] * per;
+        cell[c * 3 + 1] += A[i] * per;
+        cell[c * 3 + 2] += B[i] * per;
       }
-      heed += a;
-      if (round2[i] * stand[i] > spot) spot = round2[i] * stand[i];
-      cell[c * 3] += L[i] * per;
-      cell[c * 3 + 1] += A[i] * per;
-      cell[c * 3 + 2] += B[i] * per;
+      const ease = inkOf2[c] < 0 ? Math.pow(heed, -EASE * (1 - 0.6 * spot)) : (1 - LINE_SHARE) / heed;
+      for (let k = 0; k < K; k++) like2[c * K + k] = like2[c * K + k] * ease + (inkOf2[c] < 0 ? ABSENT * Math.max(0, seen[k] - 5) : 0);
+      if (inkOf2[c] >= 0) for (let k = 0; k < K; k++) like2[c * K + k] += LINE_FULL * LINE_SHARE * inkCost[inkOf2[c]][k];
     }
-    const ease = inkOf[c] < 0 ? Math.pow(heed, -EASE * (1 - 0.6 * spot)) : (1 - LINE_SHARE) / heed;
-    for (let k = 0; k < K; k++) like[c * K + k] = like[c * K + k] * ease + (inkOf[c] < 0 ? ABSENT * Math.max(0, seen[k] - 5) : 0);
-    if (inkOf[c] >= 0) for (let k = 0; k < K; k++) like[c * K + k] += LINE_FULL * LINE_SHARE * inkCost[inkOf[c]][k];
-  }
-  const DIR = [[1, 0, 1], [0, 1, 1], [1, 1, 0.5], [-1, 1, 0.5]];
-  const pair = DIR.map(() => new Float32Array(N));
-  const stir = new Float32Array(N);
-  for (let c = 0; c < N; c++) {
-    const gx = c % gridW, gy = c / gridW | 0;
-    stir[c] = busy[(gy * S + (S >> 1)) * w2 + gx * S + (S >> 1)];
-  }
-  DIR.forEach(([dx, dy, s], q) => {
-    for (let y = 0; y + dy < gridH; y++) for (let x = Math.max(0, -dx); x < Math.min(gridW, gridW - dx); x++) {
-      const c = y * gridW + x, d = c + dy * gridW + dx;
-      const e = Math.hypot(cell[c * 3] - cell[d * 3], cell[c * 3 + 1] - cell[d * 3 + 1], cell[c * 3 + 2] - cell[d * 3 + 2]);
-      const at = EDGE + 0.8 * stir[c];
-      pair[q][c] = SMOOTH * s * (0.12 + 0.88 * Math.exp(-(e * e) / (at * at)));
+    const DIR = [[1, 0, 1], [0, 1, 1], [1, 1, 0.5], [-1, 1, 0.5]];
+    const pair = DIR.map(() => new Float32Array(N));
+    const stir = new Float32Array(N);
+    for (let c = 0; c < N; c++) {
+      const gx = c % gridW, gy = c / gridW | 0;
+      stir[c] = busy[sampleAt(gx * S + (S >> 1), gy * S + (S >> 1))];
     }
-  });
-  if (fitted) {
-    const part = fitted.part;
     DIR.forEach(([dx, dy, s], q) => {
       for (let y = 0; y + dy < gridH; y++) for (let x = Math.max(0, -dx); x < Math.min(gridW, gridW - dx); x++) {
         const c = y * gridW + x, d = c + dy * gridW + dx;
-        if (part[c] < 0 || part[d] < 0) continue;
-        pair[q][c] = part[c] === part[d] ? Math.max(pair[q][c], SMOOTH * s) : 0.1 * SMOOTH * s;
+        const e = Math.hypot(cell[c * 3] - cell[d * 3], cell[c * 3 + 1] - cell[d * 3 + 1], cell[c * 3 + 2] - cell[d * 3 + 2]);
+        const at = EDGE + 0.8 * stir[c];
+        pair[q][c] = SMOOTH * s * (0.12 + 0.88 * Math.exp(-(e * e) / (at * at)));
       }
     });
-  }
-  DIR.forEach(([dx, dy, s], q) => {
-    for (let y = 0; y + dy < gridH; y++) for (let x = Math.max(0, -dx); x < Math.min(gridW, gridW - dx); x++) {
-      const c = y * gridW + x, d = c + dy * gridW + dx;
-      if (inkOf[c] !== inkOf[d]) pair[q][c] *= 0.3;
+    if (fitted) {
+      const part = fitted.part;
+      DIR.forEach(([dx, dy, s], q) => {
+        for (let y = 0; y + dy < gridH; y++) for (let x = Math.max(0, -dx); x < Math.min(gridW, gridW - dx); x++) {
+          const c = y * gridW + x, d = c + dy * gridW + dx;
+          if (part[c] < 0 || part[d] < 0) continue;
+          pair[q][c] = part[c] === part[d] ? Math.max(pair[q][c], SMOOTH * s) : 0.1 * SMOOTH * s;
+        }
+      });
     }
-  });
-  for (const l of lines) for (let i = 1; i < l.row.length; i++) {
-    const c = Math.min(l.row[i], l.row[i - 1]), d = Math.max(l.row[i], l.row[i - 1]);
-    DIR.forEach(([dx, dy], q) => {
-      if (c + dy * gridW + dx === d && Math.abs(d % gridW - c % gridW) <= 1) pair[q][c] = 2 * SMOOTH;
+    DIR.forEach(([dx, dy, s], q) => {
+      for (let y = 0; y + dy < gridH; y++) for (let x = Math.max(0, -dx); x < Math.min(gridW, gridW - dx); x++) {
+        const c = y * gridW + x, d = c + dy * gridW + dx;
+        if (inkOf2[c] !== inkOf2[d]) pair[q][c] *= 0.3;
+      }
     });
+    for (const row of rows) for (let i = 1; i < row.length; i++) {
+      const c = Math.min(row[i], row[i - 1]), d = Math.max(row[i], row[i - 1]);
+      DIR.forEach(([dx, dy], q) => {
+        if (c + dy * gridW + dx === d && Math.abs(d % gridW - c % gridW) <= 1) pair[q][c] = 2 * SMOOTH;
+      });
+    }
+    const board2 = new Board(gridW, gridH, K, like2, DIR, pair);
+    board2.start();
+    board2.settle();
+    const price = THREAD * Math.sqrt(board2.design(G));
+    let dropped = 0;
+    const settle2 = (most) => {
+      for (let r = 0; r < 3; r++) {
+        dropped += board2.dropThreads(price, G, most);
+        board2.settle();
+      }
+    };
+    settle2(maxColours);
+    const heedOf2 = (c) => {
+      const gx = c % gridW, gy = c / gridW | 0, at = new Int32Array(S * S), by = new Float32Array(S * S);
+      let heed = 0, spot = 0;
+      for (let q = 0; q < S * S; q++) {
+        const i = sampleAt(gx * S + q % S, gy * S + (q / S | 0));
+        at[q] = binOf[i];
+        by[q] = weight[i] * per * (onLine[i] ? 0.05 : 1);
+        heed += by[q];
+        if (round2[i] * stand[i] > spot) spot = round2[i] * stand[i];
+      }
+      const ease = inkOf2[c] < 0 ? Math.pow(heed, -EASE * (1 - 0.6 * spot)) : (1 - LINE_SHARE) / heed;
+      for (let q = 0; q < S * S; q++) by[q] *= ease;
+      return { at, by };
+    };
+    return { board: board2, settle: settle2, total: board2.total(), threads: new Set([...board2.at].filter((k) => k !== G)).size, like: like2, inkOf: inkOf2, heedOf: heedOf2, gone: () => dropped };
+  };
+  let chosen = lay(0, 0), moved = 0;
+  if (!fitted && ground && drawn <= NUDGE) for (let sy = 0; sy < S; sy++) for (let sx = 0; sx < S; sx++) {
+    if (!sx && !sy) continue;
+    const next = lay(sx, sy);
+    if (next.threads === chosen.threads && next.total < chosen.total) {
+      chosen = next;
+      moved = sy * S + sx;
+    }
   }
-  const board = new Board(gridW, gridH, K, like, DIR, pair);
-  board.start();
-  board.settle();
-  let dropped = 0;
-  const price = THREAD * Math.sqrt(board.design(G));
-  const settle = (most) => {
-    for (let r = 0; r < 3; r++) {
-      dropped += board.dropThreads(price, G, most);
+  const { board, settle, like, inkOf, heedOf, gone } = chosen;
+  let swapped = 0;
+  for (let turn = 0; turn < SWAPS; turn++) {
+    let any = false;
+    for (let k = 0; k < cand.length; k++) {
+      const share = new Float32Array(F), inked = new Float32Array(lines.length);
+      let some = false;
+      for (let c = 0; c < N; c++) if (board.at[c] === k) {
+        const { at, by } = heedOf(c);
+        for (let q = 0; q < at.length; q++) share[at[q]] += by[q];
+        if (inkOf[c] >= 0) inked[inkOf[c]] += LINE_FULL * LINE_SHARE;
+        some = true;
+      }
+      if (!some) continue;
+      const sumIn = (t) => {
+        let v = 0;
+        for (let f = 0; f < F; f++) if (share[f]) v += share[f] * table[f * T + t];
+        for (let q = 0; q < lines.length; q++) if (inked[q]) v += inked[q] * far(lines[q].colour, thrLab[t]);
+        return v;
+      };
+      let to = cand[k], low = sumIn(to) * 0.98;
+      for (let t = 0; t < T; t++) {
+        if (ciede2000(thrLab[t], thrLab[cand[k]]) > SWAP_REACH || cand.some((u, j) => u === t && board.open[j])) continue;
+        const v = sumIn(t);
+        if (v < low) {
+          low = v;
+          to = t;
+        }
+      }
+      if (to === cand[k]) continue;
+      cand[k] = to;
+      swapped++;
+      any = true;
+      const ink = lines.map((l) => far(l.colour, thrLab[to]));
+      for (let c = 0; c < N; c++) {
+        const { at, by } = heedOf(c);
+        let v = 0, least = Infinity;
+        for (let q = 0; q < at.length; q++) {
+          const d = table[at[q] * T + to];
+          v += by[q] * d;
+          if (d < least) least = d;
+        }
+        like[c * K + k] = v + (inkOf[c] < 0 ? ABSENT * Math.max(0, least - 5) : LINE_FULL * LINE_SHARE * ink[inkOf[c]]);
+      }
       board.settle();
     }
-  };
-  settle(maxColours);
+    if (!any) break;
+  }
   let groundThread = null;
   if (ground) {
     const d = thrLab.map((l) => far(ground.lab, l));
@@ -16973,7 +17093,7 @@ function shadePicture(rgb4, W, H, gridW, gridH, threads, maxColours, eyes = []) 
     ({ grid, out } = write());
   }
   const slopes = fitted ? laySlopes(grid, gridW, gridH, fitted.map, W, H, fitted.labs, fitted.slopes, out.map((t) => thrLab[t]), GROUND2, ground ? ground.lab : null, fitted.axis, fitted.now, fitted.drawn) : 0;
-  return { shaded: { grid, threads: out, ground: groundThread }, report: { slopes, sides: fitted ? fitted.sides : 0, ground: !!ground, lit, candidates: cand.length, lines: lines.length, threads: out.length, dropped } };
+  return { shaded: { grid, threads: out, ground: groundThread }, report: { slopes, sides: fitted ? fitted.sides : 0, ground: !!ground, lit, candidates: cand.length, lines: lines.length, threads: out.length, dropped: gone(), moved, swapped } };
 }
 function sameInk(lines, fitted) {
   if (!fitted) return lines;
@@ -17210,6 +17330,19 @@ var Board = class {
     }
     return b;
   }
+  /** What the chart costs as it stands, its threads apart. */
+  total() {
+    let v = 0;
+    for (let c = 0; c < this.N; c++) {
+      v += this.like[c * this.K + this.at[c]];
+      const x = c % this.W, y = c / this.W | 0;
+      for (let q = 0; q < 4; q++) {
+        const [dx, dy] = this.dir[q];
+        if (x + dx >= 0 && x + dx < this.W && y + dy < this.H && this.at[c + dy * this.W + dx] !== this.at[c]) v += this.pair[q][c];
+      }
+    }
+    return v;
+  }
   design(ground) {
     let n = 0;
     for (const k of this.at) if (k !== ground) n++;
@@ -17430,8 +17563,10 @@ function redrawChart(rgb4, W, H, gridW, gridH, palette, symbols, maxColours) {
   }
   return { chart, report };
 }
-function strayShare(chart) {
+var SOFT_STRAY = 25;
+function strayShare(chart, soft = false) {
   const { width: W, height: H } = chart, at = new Int16Array(W * H), seen = new Uint8Array(W * H);
+  const labs2 = chart.palette.map((p) => rgbToLab(...hexToRgb(p.hex)));
   let i = 0, design = 0, stray = 0;
   for (const [k, n] of chart.pixelsRLE) {
     at.fill(k, i, i + n);
@@ -17452,7 +17587,7 @@ function strayShare(chart) {
         }
       }
     }
-    if (p.length < 3) stray++;
+    if (p.length < 3 && (!soft || p.some((c) => [c % W ? c - 1 : c, c % W < W - 1 ? c + 1 : c, c - W, c + W].some((d) => d >= 0 && d < at.length && at[d] !== at[s] && ciede2000(labs2[at[s]], labs2[at[d]]) < SOFT_STRAY)))) stray++;
   }
   return design ? stray / design : 0;
 }
@@ -23711,6 +23846,31 @@ async function findEyePoints(imageDataUri) {
     clearTimeout(timer);
   }
 }
+function motifBox(rgba, W, H) {
+  const rim = [];
+  for (let x2 = 0; x2 < W; x2++) rim.push(x2, (H - 1) * W + x2);
+  for (let y2 = 1; y2 < H - 1; y2++) rim.push(y2 * W, y2 * W + W - 1);
+  const ground = [0, 1, 2].map((c) => {
+    const v = rim.map((i) => rgba[i * 4 + c]).sort((a, b) => a - b);
+    return v[v.length >> 1];
+  });
+  const off = (i) => Math.max(Math.abs(rgba[i * 4] - ground[0]), Math.abs(rgba[i * 4 + 1] - ground[1]), Math.abs(rgba[i * 4 + 2] - ground[2])) > 24;
+  if (rim.filter(off).length > 0.1 * rim.length) return null;
+  const across2 = new Int32Array(W), down = new Int32Array(H);
+  for (let y2 = 0; y2 < H; y2++) for (let x2 = 0; x2 < W; x2++) if (off(y2 * W + x2)) {
+    across2[x2]++;
+    down[y2]++;
+  }
+  const ends = (v, least) => {
+    let a = 0, b = v.length - 1;
+    while (a < b && v[a] < least) a++;
+    while (b > a && v[b] < least) b--;
+    return [a, b];
+  };
+  const [x0, x1] = ends(across2, 2), [y0, y1] = ends(down, 2), room = Math.round(0.08 * Math.max(x1 - x0, y1 - y0));
+  const x = Math.max(0, x0 - room), y = Math.max(0, y0 - room), w2 = Math.min(W, x1 + room + 1) - x, h2 = Math.min(H, y1 + room + 1) - y;
+  return x1 - x0 < 16 || y1 - y0 < 16 || w2 * h2 > 0.8 * W * H ? null : { x, y, w: w2, h: h2 };
+}
 function lab16(r, g, b) {
   const f = (v) => {
     v /= 255;
@@ -27266,12 +27426,19 @@ Deno.serve(async (req) => {
     const eyePointsPromise = (async () => {
       try {
         if (eyesPaused()) return [];
-        const scale = Math.min(1, 512 / Math.max(img.width, img.height));
-        const small = img.clone().resize(Math.max(1, Math.round(img.width * scale)), Math.max(1, Math.round(img.height * scale)));
+        const box = motifBox(img.bitmap, img.width, img.height) ?? { x: 0, y: 0, w: img.width, h: img.height };
+        const view = new Image(box.w, box.h);
+        for (let y = 0; y < box.h; y++) {
+          const from = ((box.y + y) * img.width + box.x) * 4;
+          view.bitmap.set(img.bitmap.subarray(from, from + box.w * 4), y * box.w * 4);
+        }
+        const scale = Math.min(1, 512 / Math.max(box.w, box.h));
+        const small = view.resize(Math.max(1, Math.round(box.w * scale)), Math.max(1, Math.round(box.h * scale)));
         const png = await small.encode();
         let bin = "";
         for (let i = 0; i < png.length; i += 32768) bin += String.fromCharCode(...png.subarray(i, i + 32768));
-        return await findEyePoints("data:image/png;base64," + btoa(bin));
+        const points = await findEyePoints("data:image/png;base64," + btoa(bin));
+        return points.map((p) => ({ x: (box.x + p.x * box.w) / img.width, y: (box.y + p.y * box.h) / img.height }));
       } catch {
         return [];
       }
@@ -27287,7 +27454,7 @@ Deno.serve(async (req) => {
       if (inputType !== "photo" && artStyle !== "heritage" && img.width / gridW >= REDRAW_MIN_PX) {
         const { chart: chart2, report: report2 } = redrawChart(rgb4, img.width, img.height, gridW, gridH, palette, SYMBOLS, most);
         console.log("redraw:", JSON.stringify(report2));
-        if (chart2 && !(upload && strayShare(chart2) > UPLOAD_STRAYS)) return send(chart2);
+        if (chart2 && !(upload && strayShare(chart2, true) > UPLOAD_STRAYS)) return send(chart2);
       }
       if (mode === "scene") console.log("calm grounds:", JSON.stringify(calmGrounds(rgb4, img.width, img.height, gridW, gridH, validShading)));
       const { chart, report } = shadeChart(rgb4, img.width, img.height, gridW, gridH, palette, SYMBOLS, most, await eyePointsPromise);

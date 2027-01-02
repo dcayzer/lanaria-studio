@@ -61,7 +61,8 @@ export const GROUND = -1;
 
 const MERGE_DE = 9;          // CIELAB: colours closer than this are one colour
 const GROUND_DE = 3;         // ...and this close to the ground are the ground
-const MIN_COLOUR_SHARE = 0.0002; // a colour must cover this much of the picture
+const MIN_COLOUR_SHARE = 0.0002; // a colour must cover this much of the picture...
+const MOTIF_SHARE = 4;     // ...or of this many times the motif, where that is less (a fish on a wide canvas keeps its black)
 const MAX_REDRAW_COLOURS = 24;
 const FRAME_PLAIN = 0.85;    // share of the picture's edge that must be plain ground
 const FLAT_SHARE = 0.3;      // share of the motif that must be flat colour
@@ -341,7 +342,8 @@ export function readColours(rgb: Uint8Array, W: number, H: number, maxColours: n
   }
   if (motifPx < N * 0.01) return "blank";
   if (!anyPicture && motifFlat < motifPx * FLAT_SHARE) return "not flat artwork";
-  const groups = [...bins.values()].filter((b) => b[0] >= N * 0.00003).sort((a, b) => b[0] - a[0]).slice(0, 240)
+  const size = Math.min(N, motifPx * MOTIF_SHARE);
+  const groups = [...bins.values()].filter((b) => b[0] >= size * 0.00003).sort((a, b) => b[0] - a[0]).slice(0, 240)
     .map((b) => ({ n: b[0], lab: [b[1] / b[0], b[2] / b[0], b[3] / b[0]] as Lab, rgb: [b[4] / b[0], b[5] / b[0], b[6] / b[0]] as [number, number, number] }))
     .filter((g) => dist(g.lab, ground) >= GROUND_DE);
   const mergeClosest = (gap: number): boolean => {
@@ -357,7 +359,7 @@ export function readColours(rgb: Uint8Array, W: number, H: number, maxColours: n
     return true;
   };
   while (mergeClosest(MERGE_DE)) { /* until every colour stands apart */ }
-  for (let i = groups.length - 1; i >= 0; i--) if (groups[i].n < N * MIN_COLOUR_SHARE) groups.splice(i, 1);
+  for (let i = groups.length - 1; i >= 0; i--) if (groups[i].n < size * MIN_COLOUR_SHARE) groups.splice(i, 1);
   if (!groups.length) return "blank";
   if (!anyPicture && groups.length > MAX_REDRAW_COLOURS * 1.5) return "too many colours to be flat artwork";
   while (groups.length > Math.max(1, maxColours) && mergeClosest(Infinity)) { /* down to the number asked for */ }

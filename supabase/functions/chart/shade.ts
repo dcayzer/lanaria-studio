@@ -46,6 +46,21 @@ const ACCENT = 8;
 const THREAD = 8.5;
 /** How much more a part that stands out counts. */
 const STANDOUT = 2.2;
+/** A thread is tried when it would save this much of its cost on a full canvas... */
+const POOL = 0.5;
+/** ...and less on a design of fewer stitches than this, where a few stitches of a colour (the green of a frog's head) are much of what there is to see. */
+const SPARSE = 1300;
+/** The picture this far from its plain ground is the design. */
+const APART = 3;
+/** A design of no more stitches than this is tried at every quarter stitch. */
+const NUDGE = 2500;
+/** How far off a thread may be that is tried in place of another, and how many times round. */
+const SWAP_REACH = 18;
+const SWAPS = 3;
+/** An eye up to this many stitches in size is given one to itself. */
+const ONE_EYE = 1.3;
+/** ...in a thread already in use, where there is one this near. */
+const EYE_NEAR = 12;
 /** What stands out wins its stitch by its full weight, but speaks for it with only part of it (0 all, 1 none). */
 const EASE = 0.5;
 /** ...less so where everything round it is busy too (fur, leaves). */
@@ -80,7 +95,7 @@ const GROUND_DE = 5;
 
 /** The grid holds places in `threads`, or GROUND; `ground` is the thread nearest the plain ground, if there is one. */
 export type Shaded = { grid: Int16Array; threads: number[]; ground: number | null };
-export type ShadeReport = { sides: number; slopes: number; ground: boolean; lit: boolean; lines: number; candidates: number; threads: number; dropped: number };
+export type ShadeReport = { sides: number; slopes: number; ground: boolean; lit: boolean; lines: number; candidates: number; threads: number; dropped: number; moved: number; swapped: number };
 
 /** Differences too small to see count for little; large ones count in full. */
 const felt = (d: number) => (d * d) / (d + UNSEEN);
@@ -177,7 +192,7 @@ function labs(c: Float32Array[], n: number): Float32Array[] {
  * and poor at placing it, so the darkest spot near each mark is the eye, and
  * it counts as much as anything in the picture can.
  */
-function markEyes(eyes: { x: number; y: number }[], L: Float32Array, mean: Float32Array, stand: Float32Array, round: Float32Array, weight: Float32Array, w: number, h: number): Uint8Array {
+function markEyes(eyes: { x: number; y: number }[], R: Float32Array[], small: Line[], L: Float32Array, mean: Float32Array, stand: Float32Array, round: Float32Array, weight: Float32Array, w: number, h: number): Uint8Array {
   const out = new Uint8Array(w * h);
   for (const e of eyes) {
     const x0 = e.x * w, y0 = e.y * h, r = Math.max(1.5 * S, 0.02 * Math.max(w, h));
@@ -188,6 +203,23 @@ function markEyes(eyes: { x: number; y: number }[], L: Float32Array, mean: Float
     }
     if (b < 0) continue;
     const bx = b % w, by = (b / w) | 0, deep = mean[b] - L[b], q = Math.ceil(0.75 * S);
+    // An eye no bigger than a stitch gets one of its own, wherever it falls: a
+    // half each to two would leave both a mixture and neither an eye.
+    let core = b;
+    for (const d of [1, -1, w, -w, w + 1, w - 1, 1 - w, -1 - w]) if (b + d >= 0 && b + d < w * h && R[0][b + d] < R[0][core]) core = b + d;
+    const part = [core], seen = new Set(part);
+    for (let j = 0; j < part.length && part.length <= ONE_EYE * S * S; j++) for (const d of [1, -1, w, -w]) {
+      const i = part[j] + d;
+      if (i < 0 || i >= w * h || seen.has(i) || mean[b] - R[0][i] < 0.6 * (mean[b] - R[0][core])) continue;
+      seen.add(i); part.push(i);
+    }
+    if (part.length <= ONE_EYE * S * S) {
+      let x = 0, y = 0, ink = part[0];
+      for (const i of part) { x += i % w; y += (i / w) | 0; if (R[0][i] < R[0][ink]) ink = i; }
+      const own: Lab = [R[0][ink], R[1][ink], R[2][ink]];
+      small.push({ points: [[(x / part.length + 0.5) / S, (y / part.length + 0.5) / S]], width: 1, ink: own, colour: own });
+      continue;
+    }
     for (let y = Math.max(0, by - q); y <= Math.min(h - 1, by + q); y++) for (let x = Math.max(0, bx - q); x <= Math.min(w - 1, bx + q); x++) {
       const i = y * w + x;
       if (Math.hypot(x - bx, y - by) > 0.75 * S || mean[b] - L[i] < 0.4 * deep) continue;
@@ -277,7 +309,7 @@ export function shadePicture(
   const round = roundness(P[0], P[1], P[2], w, h);
   const busy = blur(con, w, h, 3 * S), stand = new Float32Array(n), weight = new Float32Array(n);
   for (let i = 0; i < n; i++) { stand[i] = Math.min(1, Math.max(0, con[i] - 3) / (6 + BUSY * busy[i])); weight[i] = 1 + STANDOUT * stand[i] * (1 + round[i]); }
-  const eye = markEyes(eyes, P[0], mean[0], stand, round, weight, w, h);
+  const smallEyes: Line[] = [], eye = markEyes(eyes, R, smallEyes, P[0], mean[0], stand, round, weight, w, h);
   const [L, A, B] = sharpen(R, P, mean, con, stand, round, w, h);
 
   // ---- the picture's colours, in bins too fine to see, and how each thread stands to each
@@ -308,6 +340,10 @@ export function shadePicture(
   if (toGround) best.set(toGround);
   const cand: number[] = [];
   const per = 1 / (S * S);
+  // The stitches the design takes up: what is not the plain ground round it.
+  let drawn = 0;
+  for (let f = 0; f < F; f++) if (!toGround || toGround[f] > APART) drawn += sum[f][3] * per;
+  const worth = THREAD * Math.min(POOL * Math.sqrt(N), Math.sqrt(drawn) * drawn / SPARSE);
   while (cand.length < 48) {
     let pick = -1, gain = 0;
     for (let t = 0; t < T; t++) {
@@ -315,74 +351,139 @@ export function shadePicture(
       for (let f = 0; f < F; f++) { const d = best[f] - table[f * T + t]; if (d > 0) g += d * sum[f][4]; }
       if (g > gain) { gain = g; pick = t; }
     }
-    if (pick < 0 || gain * per < THREAD * Math.sqrt(N) * 0.5) break;
+    if (pick < 0 || gain * per < worth) break;
     cand.push(pick);
     for (let f = 0; f < F; f++) best[f] = Math.min(best[f], table[f * T + pick]);
   }
 
+  // An eye is too few stitches to call for a thread, but not to have one.
+  for (const e of smallEyes) { let t = 0; for (let k = 1; k < T; k++) if (far(e.ink, thrLab[k]) < far(e.ink, thrLab[t])) t = k; if (!cand.some((k) => far(e.ink, thrLab[k]) < EYE_NEAR)) cand.push(t); }
+
   // ---- drawn lines: each has its own row of stitches, and no part in any other stitch
-  const lines = [...drawnSpots(R, P, mean, con, stand, round, w, h), ...sameInk(drawnLines(R, P, busy, w, h, fitted && ((x, y) => fitted.drawn[Math.floor(((y + 0.5) * H) / h) * W + Math.floor(((x + 0.5) * W) / w)] === 1)), fitted)].map((l) => ({ ...l, row: rowOf(l.points, gridW, gridH) }));
-  const inkOf = new Int32Array(N).fill(-1), onLine = new Uint8Array(n);
-  lines.forEach((l, q) => {
-    for (const c of l.row) if (inkOf[c] < 0) inkOf[c] = q;
+  const lines = [...smallEyes, ...drawnSpots(R, P, mean, con, stand, round, w, h), ...sameInk(drawnLines(R, P, busy, w, h, fitted && ((x, y) => fitted.drawn[Math.floor(((y + 0.5) * H) / h) * W + Math.floor(((x + 0.5) * W) / w)] === 1)), fitted)];
+  const onLine = new Uint8Array(n);
+  lines.forEach((l) => {
     const r = (l.width / 2 + 0.2) * S;
     for (const [px, py] of l.points) for (let y = Math.max(0, Math.ceil(py * S - 0.5 - r)); y <= Math.min(h - 1, py * S - 0.5 + r); y++) for (let x = Math.max(0, Math.ceil(px * S - 0.5 - r)); x <= Math.min(w - 1, px * S - 0.5 + r); x++) if (!eye[y * w + x] && Math.hypot(x + 0.5 - px * S, y + 0.5 - py * S) <= r) onLine[y * w + x] = 1;
   });
-  for (let i = 0; i < n; i++) if (eye[i]) inkOf[((i / w / S) | 0) * gridW + (((i % w) / S) | 0)] = -1;
   const inkCost = lines.map((l) => { const v = new Float32Array(cand.length + 1); cand.forEach((t, k) => v[k] = far(l.colour, thrLab[t])); if (ground) v[cand.length] = far(l.colour, ground.lab); return v; });
 
   // ---- likeness cost of every candidate at every stitch; the ground is the last column
   const K = cand.length + (ground ? 1 : 0), G = ground ? K - 1 : -1;
-  const like = new Float32Array(N * K), cell = new Float32Array(N * 3), seen = new Float32Array(K);
-  for (let gy = 0; gy < gridH; gy++) for (let gx = 0; gx < gridW; gx++) {
-    const c = gy * gridW + gx;
-    let heed = 0, spot = 0;
-    seen.fill(Infinity);
-    for (let v = 0; v < S; v++) for (let u = 0; u < S; u++) {
-      const i = (gy * S + v) * w + gx * S + u, f = binOf[i], a = weight[i] * per * (onLine[i] ? 0.05 : 1);
-      for (let k = 0; k < K; k++) { const d = k === G ? toGround![f] : table[f * T + cand[k]]; like[c * K + k] += a * d; if (d < seen[k]) seen[k] = d; }
-      heed += a; if (round[i] * stand[i] > spot) spot = round[i] * stand[i];
-      cell[c * 3] += L[i] * per; cell[c * 3 + 1] += A[i] * per; cell[c * 3 + 2] += B[i] * per;
+  // The chart with the picture moved right and down by so many samples, less than a stitch.
+  const lay = (sx: number, sy: number) => {
+    const rows = lines.map((l) => rowOf(sx || sy ? l.points.map(([x, y]) => [x + sx / S, y + sy / S] as [number, number]) : l.points, gridW, gridH));
+    const inkOf = new Int32Array(N).fill(-1);
+    rows.forEach((row, q) => { for (const c of row) if (inkOf[c] < 0) inkOf[c] = q; });
+    for (let i = 0; i < n; i++) if (eye[i]) { const x = (((i % w) + sx) / S) | 0, y = ((((i / w) | 0) + sy) / S) | 0; if (x < gridW && y < gridH) inkOf[y * gridW + x] = -1; }
+    const sampleAt = (x: number, y: number) => Math.max(0, y - sy) * w + Math.max(0, x - sx);
+    const like = new Float32Array(N * K), cell = new Float32Array(N * 3), seen = new Float32Array(K);
+    for (let gy = 0; gy < gridH; gy++) for (let gx = 0; gx < gridW; gx++) {
+      const c = gy * gridW + gx;
+      let heed = 0, spot = 0;
+      seen.fill(Infinity);
+      for (let v = 0; v < S; v++) for (let u = 0; u < S; u++) {
+        const i = sampleAt(gx * S + u, gy * S + v), f = binOf[i], a = weight[i] * per * (onLine[i] ? 0.05 : 1);
+        for (let k = 0; k < K; k++) { const d = k === G ? toGround![f] : table[f * T + cand[k]]; like[c * K + k] += a * d; if (d < seen[k]) seen[k] = d; }
+        heed += a; if (round[i] * stand[i] > spot) spot = round[i] * stand[i];
+        cell[c * 3] += L[i] * per; cell[c * 3 + 1] += A[i] * per; cell[c * 3 + 2] += B[i] * per;
+      }
+      const ease = inkOf[c] < 0 ? Math.pow(heed, -EASE * (1 - 0.6 * spot)) : (1 - LINE_SHARE) / heed;
+      for (let k = 0; k < K; k++) like[c * K + k] = like[c * K + k] * ease + (inkOf[c] < 0 ? ABSENT * Math.max(0, seen[k] - 5) : 0);
+      if (inkOf[c] >= 0) for (let k = 0; k < K; k++) like[c * K + k] += LINE_FULL * LINE_SHARE * inkCost[inkOf[c]][k];
     }
-    const ease = inkOf[c] < 0 ? Math.pow(heed, -EASE * (1 - 0.6 * spot)) : (1 - LINE_SHARE) / heed;
-    for (let k = 0; k < K; k++) like[c * K + k] = like[c * K + k] * ease + (inkOf[c] < 0 ? ABSENT * Math.max(0, seen[k] - 5) : 0);
-    if (inkOf[c] >= 0) for (let k = 0; k < K; k++) like[c * K + k] += LINE_FULL * LINE_SHARE * inkCost[inkOf[c]][k];
-  }
-  // ---- cost of unlike neighbours: right, down, and the two diagonals
-  const DIR: [number, number, number][] = [[1, 0, 1], [0, 1, 1], [1, 1, 0.5], [-1, 1, 0.5]];
-  const pair = DIR.map(() => new Float32Array(N));
-  const stir = new Float32Array(N);
-  for (let c = 0; c < N; c++) { const gx = c % gridW, gy = (c / gridW) | 0; stir[c] = busy[(gy * S + (S >> 1)) * w + gx * S + (S >> 1)]; }
-  DIR.forEach(([dx, dy, s], q) => {
-    for (let y = 0; y + dy < gridH; y++) for (let x = Math.max(0, -dx); x < Math.min(gridW, gridW - dx); x++) {
-      const c = y * gridW + x, d = c + dy * gridW + dx;
-      const e = Math.hypot(cell[c * 3] - cell[d * 3], cell[c * 3 + 1] - cell[d * 3 + 1], cell[c * 3 + 2] - cell[d * 3 + 2]);
-      const at = EDGE + 0.8 * stir[c];
-      pair[q][c] = SMOOTH * s * (0.12 + 0.88 * Math.exp(-(e * e) / (at * at)));
+    // ---- cost of unlike neighbours: right, down, and the two diagonals
+    const DIR: [number, number, number][] = [[1, 0, 1], [0, 1, 1], [1, 1, 0.5], [-1, 1, 0.5]];
+    const pair = DIR.map(() => new Float32Array(N));
+    const stir = new Float32Array(N);
+    for (let c = 0; c < N; c++) { const gx = c % gridW, gy = (c / gridW) | 0; stir[c] = busy[sampleAt(gx * S + (S >> 1), gy * S + (S >> 1))]; }
+    DIR.forEach(([dx, dy, s], q) => {
+      for (let y = 0; y + dy < gridH; y++) for (let x = Math.max(0, -dx); x < Math.min(gridW, gridW - dx); x++) {
+        const c = y * gridW + x, d = c + dy * gridW + dx;
+        const e = Math.hypot(cell[c * 3] - cell[d * 3], cell[c * 3 + 1] - cell[d * 3 + 1], cell[c * 3 + 2] - cell[d * 3 + 2]);
+        const at = EDGE + 0.8 * stir[c];
+        pair[q][c] = SMOOTH * s * (0.12 + 0.88 * Math.exp(-(e * e) / (at * at)));
+      }
+    });
+
+    // Where the picture was fitted to the grid its parts are known: the edge
+    // between two of them is an edge, and each holds together.
+    if (fitted) {
+      const part = fitted.part;
+      DIR.forEach(([dx, dy, s], q) => { for (let y = 0; y + dy < gridH; y++) for (let x = Math.max(0, -dx); x < Math.min(gridW, gridW - dx); x++) { const c = y * gridW + x, d = c + dy * gridW + dx; if (part[c] < 0 || part[d] < 0) continue; pair[q][c] = part[c] === part[d] ? Math.max(pair[q][c], SMOOTH * s) : 0.1 * SMOOTH * s; } });
     }
-  });
 
-  // Where the picture was fitted to the grid its parts are known: the edge
-  // between two of them is an edge, and each holds together.
-  if (fitted) {
-    const part = fitted.part;
-    DIR.forEach(([dx, dy, s], q) => { for (let y = 0; y + dy < gridH; y++) for (let x = Math.max(0, -dx); x < Math.min(gridW, gridW - dx); x++) { const c = y * gridW + x, d = c + dy * gridW + dx; if (part[c] < 0 || part[d] < 0) continue; pair[q][c] = part[c] === part[d] ? Math.max(pair[q][c], SMOOTH * s) : 0.1 * SMOOTH * s; } });
+    // A line is an edge along its sides, and holds together along its length.
+    DIR.forEach(([dx, dy, s], q) => { for (let y = 0; y + dy < gridH; y++) for (let x = Math.max(0, -dx); x < Math.min(gridW, gridW - dx); x++) { const c = y * gridW + x, d = c + dy * gridW + dx; if (inkOf[c] !== inkOf[d]) pair[q][c] *= 0.3; } });
+    for (const row of rows) for (let i = 1; i < row.length; i++) {
+      const c = Math.min(row[i], row[i - 1]), d = Math.max(row[i], row[i - 1]);
+      DIR.forEach(([dx, dy], q) => { if (c + dy * gridW + dx === d && Math.abs(d % gridW - c % gridW) <= 1) pair[q][c] = 2 * SMOOTH; });
+    }
+
+    const board = new Board(gridW, gridH, K, like, DIR, pair);
+    board.start();
+    board.settle();
+    const price = THREAD * Math.sqrt(board.design(G));
+    let dropped = 0;
+    const settle = (most?: number) => { for (let r = 0; r < 3; r++) { dropped += board.dropThreads(price, G, most); board.settle(); } };
+    settle(maxColours);
+    // How much each stitch heeds each of its samples, and what its own likeness comes to.
+    const heedOf = (c: number) => {
+      const gx = c % gridW, gy = (c / gridW) | 0, at = new Int32Array(S * S), by = new Float32Array(S * S);
+      let heed = 0, spot = 0;
+      for (let q = 0; q < S * S; q++) { const i = sampleAt(gx * S + q % S, gy * S + ((q / S) | 0)); at[q] = binOf[i]; by[q] = weight[i] * per * (onLine[i] ? 0.05 : 1); heed += by[q]; if (round[i] * stand[i] > spot) spot = round[i] * stand[i]; }
+      const ease = inkOf[c] < 0 ? Math.pow(heed, -EASE * (1 - 0.6 * spot)) : (1 - LINE_SHARE) / heed;
+      for (let q = 0; q < S * S; q++) by[q] *= ease;
+      return { at, by };
+    };
+    return { board, settle, total: board.total(), threads: new Set([...board.at].filter((k) => k !== G)).size, like, inkOf, heedOf, gone: () => dropped };
+  };
+  let chosen = lay(0, 0), moved = 0;
+  // On a small design it matters where the stitches fall: half a stitch up or
+  // along is the difference between a frog's two eyes and a flat cap. So it is
+  // charted at every quarter of a stitch and the likest chart is kept, of those
+  // with as many threads: no colour is given up or taken on for it.
+  if (!fitted && ground && drawn <= NUDGE) for (let sy = 0; sy < S; sy++) for (let sx = 0; sx < S; sx++) {
+    if (!sx && !sy) continue;
+    const next = lay(sx, sy);
+    if (next.threads === chosen.threads && next.total < chosen.total) { chosen = next; moved = sy * S + sx; }
   }
-
-  // A line is an edge along its sides, and holds together along its length.
-  DIR.forEach(([dx, dy, s], q) => { for (let y = 0; y + dy < gridH; y++) for (let x = Math.max(0, -dx); x < Math.min(gridW, gridW - dx); x++) { const c = y * gridW + x, d = c + dy * gridW + dx; if (inkOf[c] !== inkOf[d]) pair[q][c] *= 0.3; } });
-  for (const l of lines) for (let i = 1; i < l.row.length; i++) {
-    const c = Math.min(l.row[i], l.row[i - 1]), d = Math.max(l.row[i], l.row[i - 1]);
-    DIR.forEach(([dx, dy], q) => { if (c + dy * gridW + dx === d && Math.abs(d % gridW - c % gridW) <= 1) pair[q][c] = 2 * SMOOTH; });
+  const { board, settle, like, inkOf, heedOf, gone } = chosen;
+  let swapped = 0;
+  // A thread picked to serve many parts of the picture may be left serving few.
+  // Each is changed for whichever on the card suits the stitches it has best.
+  for (let turn = 0; turn < SWAPS; turn++) {
+    let any = false;
+    for (let k = 0; k < cand.length; k++) {
+      const share = new Float32Array(F), inked = new Float32Array(lines.length);
+      let some = false;
+      for (let c = 0; c < N; c++) if (board.at[c] === k) {
+        const { at, by } = heedOf(c);
+        for (let q = 0; q < at.length; q++) share[at[q]] += by[q];
+        if (inkOf[c] >= 0) inked[inkOf[c]] += LINE_FULL * LINE_SHARE;
+        some = true;
+      }
+      if (!some) continue;
+      const sumIn = (t: number) => { let v = 0; for (let f = 0; f < F; f++) if (share[f]) v += share[f] * table[f * T + t]; for (let q = 0; q < lines.length; q++) if (inked[q]) v += inked[q] * far(lines[q].colour, thrLab[t]); return v; };
+      let to = cand[k], low = sumIn(to) * 0.98;
+      for (let t = 0; t < T; t++) {
+        if (ciede2000(thrLab[t], thrLab[cand[k]]) > SWAP_REACH || cand.some((u, j) => u === t && board.open[j])) continue;
+        const v = sumIn(t);
+        if (v < low) { low = v; to = t; }
+      }
+      if (to === cand[k]) continue;
+      cand[k] = to; swapped++; any = true;
+      const ink = lines.map((l) => far(l.colour, thrLab[to]));
+      for (let c = 0; c < N; c++) {
+        const { at, by } = heedOf(c);
+        let v = 0, least = Infinity;
+        for (let q = 0; q < at.length; q++) { const d = table[at[q] * T + to]; v += by[q] * d; if (d < least) least = d; }
+        like[c * K + k] = v + (inkOf[c] < 0 ? ABSENT * Math.max(0, least - 5) : LINE_FULL * LINE_SHARE * ink[inkOf[c]]);
+      }
+      board.settle();
+    }
+    if (!any) break;
   }
-
-  const board = new Board(gridW, gridH, K, like, DIR, pair);
-  board.start();
-  board.settle();
-  let dropped = 0;
-  const price = THREAD * Math.sqrt(board.design(G));
-  const settle = (most?: number) => { for (let r = 0; r < 3; r++) { dropped += board.dropThreads(price, G, most); board.settle(); } };
-  settle(maxColours);
 
   // The ground is what reaches the edge of the canvas. The same colour shut in
   // by the design (a white apron) is stitched like any other.
@@ -412,7 +513,7 @@ export function shadePicture(
   if (maxColours && maxColours > 1 && out.length > maxColours) { settle(maxColours - 1); ({ grid, out } = write()); }
   // The slopes of a roof are whole lines too.
   const slopes = fitted ? laySlopes(grid, gridW, gridH, fitted.map, W, H, fitted.labs, fitted.slopes, out.map((t) => thrLab[t]), GROUND, ground ? ground.lab : null, fitted.axis, fitted.now, fitted.drawn) : 0;
-  return { shaded: { grid, threads: out, ground: groundThread }, report: { slopes, sides: fitted ? fitted.sides : 0, ground: !!ground, lit, candidates: cand.length, lines: lines.length, threads: out.length, dropped } };
+  return { shaded: { grid, threads: out, ground: groundThread }, report: { slopes, sides: fitted ? fitted.sides : 0, ground: !!ground, lit, candidates: cand.length, lines: lines.length, threads: out.length, dropped: gone(), moved, swapped } };
 }
 
 /** A sloping line in the ink of the upright ones, which were fitted to the grid in their full colour, is that colour too. */
@@ -603,6 +704,16 @@ class Board {
     let b = 0, v = Infinity;
     for (let k = 0; k < this.K; k++) if (this.open[k] && this.like[c * this.K + k] < v) { v = this.like[c * this.K + k]; b = k; }
     return b;
+  }
+  /** What the chart costs as it stands, its threads apart. */
+  total(): number {
+    let v = 0;
+    for (let c = 0; c < this.N; c++) {
+      v += this.like[c * this.K + this.at[c]];
+      const x = c % this.W, y = (c / this.W) | 0;
+      for (let q = 0; q < 4; q++) { const [dx, dy] = this.dir[q]; if (x + dx >= 0 && x + dx < this.W && y + dy < this.H && this.at[c + dy * this.W + dx] !== this.at[c]) v += this.pair[q][c]; }
+    }
+    return v;
   }
   design(ground: number): number { let n = 0; for (const k of this.at) if (k !== ground) n++; return n; }
 

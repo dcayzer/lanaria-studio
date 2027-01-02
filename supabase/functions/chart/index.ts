@@ -56,7 +56,7 @@ import { shapeMask } from "./shape-outline.ts";
 import { evenStroke } from "./line-evening.ts";
 import { traceInteriorLines } from "./interior-lines.ts";
 import { unifyOutline } from "./one-outline.ts";
-import { eyesPaused, findEyePoints, placeEyes, type EyePoint } from "./eyes.ts";
+import { eyesPaused, findEyePoints, motifBox, placeEyes, type EyePoint } from "./eyes.ts";
 import { keepPaleSubject } from "./pale-subject.ts";
 import { findBackgroundCells, BACKGROUND_CODE, BACKGROUND_SYMBOL } from "./background.ts";
 import { CHART_DIAG, resetChartDiag } from "./diag.ts";
@@ -145,7 +145,7 @@ const MAX_LETTERING_PIXELS = 4_000_000;      // keeps the lettering pass within 
 // Below this many picture pixels a stitch there is too little to draw from, and
 // a chart that size has room for the main route.
 const REDRAW_MIN_PX = 7;
-/** An uploaded picture whose redrawn chart has more strays than this for each stitch was not flat artwork. */
+/** An uploaded picture whose redrawn chart has more strays of shading than this for each stitch was not flat artwork. */
 const UPLOAD_STRAYS = 0.02;
 
 const SYMBOLS =
@@ -559,12 +559,17 @@ Deno.serve(async (req) => {
     const eyePointsPromise: Promise<EyePoint[]> = (async () => {
       try {
         if (eyesPaused()) return [];
-        const scale = Math.min(1, 512 / Math.max(img.width, img.height));
-        const small = img.clone().resize(Math.max(1, Math.round(img.width * scale)), Math.max(1, Math.round(img.height * scale)));
+        // Shown the motif alone, so that a small one on a wide canvas is seen as well as a large one.
+        const box = motifBox(img.bitmap, img.width, img.height) ?? { x: 0, y: 0, w: img.width, h: img.height };
+        const view = new Image(box.w, box.h);
+        for (let y = 0; y < box.h; y++) { const from = ((box.y + y) * img.width + box.x) * 4; view.bitmap.set(img.bitmap.subarray(from, from + box.w * 4), y * box.w * 4); }
+        const scale = Math.min(1, 512 / Math.max(box.w, box.h));
+        const small = view.resize(Math.max(1, Math.round(box.w * scale)), Math.max(1, Math.round(box.h * scale)));
         const png = await small.encode();
         let bin = "";
         for (let i = 0; i < png.length; i += 0x8000) bin += String.fromCharCode(...png.subarray(i, i + 0x8000));
-        return await findEyePoints("data:image/png;base64," + btoa(bin));
+        const points = await findEyePoints("data:image/png;base64," + btoa(bin));
+        return points.map((p) => ({ x: (box.x + p.x * box.w) / img.width, y: (box.y + p.y * box.h) / img.height }));
       } catch {
         return [];
       }
@@ -585,7 +590,7 @@ Deno.serve(async (req) => {
       if (inputType !== "photo" && artStyle !== "heritage" && img.width / gridW >= REDRAW_MIN_PX) {
         const { chart, report } = redrawChart(rgb, img.width, img.height, gridW, gridH, palette, SYMBOLS, most);
         console.log("redraw:", JSON.stringify(report));
-        if (chart && !(upload && strayShare(chart) > UPLOAD_STRAYS)) return send(chart);
+        if (chart && !(upload && strayShare(chart, true) > UPLOAD_STRAYS)) return send(chart);
       }
       // A scene's sky, water and fields are charted as calm areas, not as
       // stripes following the picture's fades (calm-grounds.ts).

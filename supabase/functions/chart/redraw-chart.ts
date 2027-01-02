@@ -95,9 +95,13 @@ export function redrawChart(
  * Stray patches of one or two stitches for every stitch of the design. Flat
  * artwork leaves next to none. Many mean the picture was not flat after all (a
  * watercolour on white paper), and it is charted as a shaded picture instead.
+ * With `soft` only those a shade off what is beside them count: the spots on a
+ * trout are small too, but they stand out, as no stray of shading does.
  */
-export function strayShare(chart: RedrawnChart): number {
+const SOFT_STRAY = 25;
+export function strayShare(chart: RedrawnChart, soft = false): number {
   const { width: W, height: H } = chart, at = new Int16Array(W * H), seen = new Uint8Array(W * H);
+  const labs = chart.palette.map((p) => rgbToLab(...hexToRgb(p.hex)));
   let i = 0, design = 0, stray = 0;
   for (const [k, n] of chart.pixelsRLE) { at.fill(k, i, i + n); i += n; if (chart.palette[k].id !== BACKGROUND_CODE) design += n; }
   for (let s = 0; s < at.length; s++) {
@@ -110,7 +114,7 @@ export function strayShare(chart: RedrawnChart): number {
         if (x + u >= 0 && x + u < W && y + v >= 0 && y + v < H && !seen[d] && at[d] === at[s]) { seen[d] = 1; p.push(d); }
       }
     }
-    if (p.length < 3) stray++;
+    if (p.length < 3 && (!soft || p.some((c) => [c % W ? c - 1 : c, c % W < W - 1 ? c + 1 : c, c - W, c + W].some((d) => d >= 0 && d < at.length && at[d] !== at[s] && ciede2000(labs[at[s]], labs[at[d]]) < SOFT_STRAY)))) stray++;
   }
   return design ? stray / design : 0;
 }

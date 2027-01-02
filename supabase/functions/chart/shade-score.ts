@@ -35,6 +35,16 @@ export function scoreShaded(rgb: Uint8Array, W: number, H: number, cells: number
       pic[k][o] = t / ((x1 - x0) * (y1 - y0)); art[k][o] = p[k];
     }
   }
+  // A small design may be charted up to a stitch to the right and down of where
+  // it lies in the picture (shade.ts), which nobody could see. The picture is
+  // moved by as much before the two are compared.
+  let away = [0, 0], least = Infinity;
+  for (let dy = 0; dy < U; dy++) for (let dx = 0; dx < U; dx++) {
+    let t = 0;
+    for (let y = U; y < h; y++) for (let x = U; x < w; x++) { const a = (y - dy) * w + x - dx, b = y * w + x; t += Math.abs(pic[0][a] - art[0][b]) + Math.abs(pic[1][a] - art[1][b]) + Math.abs(pic[2][a] - art[2][b]); }
+    if (t < least) { least = t; away = [dx, dy]; }
+  }
+  if (away[0] || away[1]) for (let k = 0; k < 3; k++) { const was = pic[k]; pic[k] = Float32Array.from(was, (_, i) => was[Math.max(0, ((i / w) | 0) - away[1]) * w + Math.max(0, i % w - away[0])]); }
   // The design: everything charted, and everything the picture does not leave as ground.
   const cell: Lab[] = Array.from({ length: gw * gh }, (_, c) => { const s = [0, 0, 0]; for (let v = 0; v < U; v++) for (let u = 0; u < U; u++) for (let k = 0; k < 3; k++) s[k] += pic[k][(((c / gw) | 0) * U + v) * w + (c % gw) * U + u]; return rgbToLab(s[0] / 16 + 1e-4, s[1] / 16, s[2] / 16); });
   const rim: number[] = [];

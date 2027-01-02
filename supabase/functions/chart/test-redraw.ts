@@ -86,3 +86,21 @@ Deno.test("the score tells a clean chart from a clumsy one", () => {
   assert(clean.total < 15, JSON.stringify(clean));
   assert(rough.heavy > clean.heavy + 40 && rough.total > clean.total * 3, JSON.stringify(rough));
 });
+
+Deno.test("a small motif on a wide canvas keeps its outline and its eye", () => {
+  // A fish with a thin soft outline, a twentieth of the canvas: there is little flat black in it.
+  const px = new Uint8Array(W * W * 3).fill(255), cells = 84;
+  const mix = (a: C, b: C, t: number) => a.map((v, i) => Math.round(v + (b[i] - v) * t)) as C;
+  for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+    const d = (Math.hypot((x - 512) / 230, (y - 512) / 62) - 1) * 62; // about how far outside the fish, in pixels
+    const body: C = y < 505 ? [110, 120, 70] : [240, 232, 200], edge = Math.min(1, Math.abs(d) / 3.2);
+    let c: C = d > 0 ? WHITE : body;
+    if (edge < 1) c = mix([20, 20, 20], c, edge ** 2);
+    if ((x - 340) ** 2 + (y - 492) ** 2 < 42) c = [15, 15, 15];
+    px.set(c, (y * W + x) * 3);
+  }
+  const { drawn, report } = redrawMotif(px, W, W, cells, cells);
+  assert(drawn, JSON.stringify(report));
+  const black = [...drawn.grid].filter((k) => k !== GROUND && drawn.colours[k].every((v) => v < 70)).length;
+  assert(black > 20, `${black} black stitches`);
+});
