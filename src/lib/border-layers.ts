@@ -526,6 +526,22 @@ export function insideBorderMask(cells: string[][], sentinel: string, reach = 3)
   const area = letterAreaInsideBorder(cells, sentinel, 0);
   if (!area) return null;
   const isB = (x: number, y: number) => cells[y][x] !== sentinel;
+  // A border with an unbroken line round it (however wavy) is followed
+  // exactly, so no bare stitches are left along its curves.
+  const closed = new Uint8Array(w * h);
+  const queue: number[] = [];
+  const visit = (x: number, y: number) => {
+    const i = y * w + x;
+    if (!closed[i] && !isB(x, y)) { closed[i] = 1; queue.push(i); }
+  };
+  visit(Math.floor(area.x + area.w / 2), Math.floor(area.y + area.h / 2));
+  let escaped = false;
+  for (let k = 0; k < queue.length && !escaped; k++) {
+    const x = queue[k] % w, y = Math.floor(queue[k] / w);
+    if (x === 0 || y === 0 || x === w - 1 || y === h - 1) { escaped = true; break; }
+    visit(x - 1, y); visit(x + 1, y); visit(x, y - 1); visit(x, y + 1);
+  }
+  if (!escaped && queue.length) return closed;
   // Depth of one side at each position along it, counting only border
   // stitches no deeper than the clear rectangle's edge (so the far corners'
   // perpendicular bands don't count).

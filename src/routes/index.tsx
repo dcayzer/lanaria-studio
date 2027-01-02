@@ -119,6 +119,7 @@ import { chartToCodeGrid, codeGridToChart } from "@/lib/chart-layer-compositor";
 import { applyBackgroundFill, backgroundFillFromChart, type FillSpec } from "@/lib/chart-data";
 import { liftPicture } from "@/lib/lift-picture";
 import { fillUnderLayers, hiddenMask, uncoverBase } from "@/lib/fill-under-layers";
+import { blockedStitches, currentBackground, fillBackground, hideBargelloUnder, openMotif, restoreBargelloUnder } from "@/lib/background-apply";
 import { LengthInput, formatLength, unitLabel, type SizeUnit } from "@/components/LengthInput";
 import { parseTuning, tuneCanvas, tunedCopy } from "@/lib/image-tuning";
 import { bakeEditedLettering, editsUnderLettering, letteringRecolours, letteringCopiedElsewhere } from "@/lib/bake-lettering";
@@ -510,10 +511,7 @@ function Index() {
   // The chart tool in use when an edit was made (Select, Background, ...).
   const chartModeRef = useRef("none");
   const pickedSinceFoldRef = useRef(false);
-  // While the Background tool is open, lettering and motifs are lifted off so
-  // the fill reaches the stitches underneath them too.
-  const [fillingBackground, setFillingBackground] = useState(false);
-  const setChartMode = useCallback((m: string) => { chartModeRef.current = m; setFillingBackground(m === "background"); }, []);
+  const setChartMode = useCallback((m: string) => { chartModeRef.current = m; }, []);
   // Positioning lettering from its own panel takes over from a chart move.
   const moveTextFromPanel: typeof setTextPos = (v) => {
     setLetterPlace((p) => (p.text?.offset ? { ...p, text: { ...p.text, offset: undefined } } : p));
@@ -2455,9 +2453,6 @@ function Index() {
   const lastLayersRef = useRef<Layer[] | null>(null);
   // Set when folding chart edits changed a lettering or border colour.
   const foldRecolouredRef = useRef(false);
-  // Lettering left off the chart while the Background tool fills, so it can
-  // still be shown faintly and act as a wall for taps.
-  const liftedLetteringRef = useRef<Layer[]>([]);
   const maxColoursBeforeEditRef = useRef<number | null>(null);
   const lastCompositeRef = useRef<ChartData | null>(null);
   const chartDataRef = useRef<ChartData | null>(null);
@@ -2609,7 +2604,7 @@ function Index() {
     // it), below text/monogram so lettering stays legible on top.
     const motifList = motifsOverride ?? placedMotifs;
     const stack: Layer[] = [];
-    for (const pm of fillingBackground ? [] : motifList) {
+    for (const pm of motifList) {
       // Rotation is lossless (rotateCells is pure reindexing). Offset stays
       // as stored -- unlike text there's no centring to redo, but note the
       // footprint width/height swap when the rotation is 90 or 270.
@@ -2643,9 +2638,7 @@ function Index() {
       },
       gridW, gridH, palette, LAYER_SENTINEL, textPos, letterArea,
     );
-    const lifted: Layer[] = [];
-    if (tl && fillingBackground && !bakedLetteringRef.current.text) lifted.push(placeLettering(tl, letterPlace.text));
-    if (tl && !fillingBackground && !bakedLetteringRef.current.text) stack.push(placeLettering(tl, letterPlace.text));
+    if (tl && !bakedLetteringRef.current.text) stack.push(placeLettering(tl, letterPlace.text));
     const ml = monogramToLayer(
       "mono",
       {
@@ -2657,9 +2650,7 @@ function Index() {
 
       gridW, gridH, palette, LAYER_SENTINEL, monogramPos, letterArea,
     );
-    if (ml && fillingBackground && !bakedLetteringRef.current.mono) lifted.push(placeLettering(ml, letterPlace.mono));
-    liftedLetteringRef.current = lifted;
-    if (ml && !fillingBackground && !bakedLetteringRef.current.mono) stack.push(placeLettering(ml, letterPlace.mono));
+    if (ml && !bakedLetteringRef.current.mono) stack.push(placeLettering(ml, letterPlace.mono));
     layers.push(...orderOverlay(stack));
     return layers;
   }
@@ -2692,7 +2683,14 @@ function Index() {
     }
     const result = { ...mergeManualEditAttributed(base, lastComposite, edited, layers, LAYER_SENTINEL) };
     // A border's own stitches are redrawn with it, never kept underneath.
-    result.base = { ...result.base, stitchLayer: withoutBorderStitches(result.base.stitchLayer, base.stitchLayer, base.width, base.height) };
+    // A Bargello background carries on beneath the design, unseen.
+    if (edited.width === base.width && edited.height === base.height) {
+      const { width: w, height: h } = base;
+      const marks = withoutBorderStitches(result.base.stitchLayer, base.stitchLayer, w, h);
+      result.base = { ...result.base, stitchLayer: restoreBargelloUnder(marks, base.stitchLayer, hiddenMask(layers, w, h, LAYER_SENTINEL), w, h) };
+    } else {
+      result.base = { ...result.base, stitchLayer: withoutBorderStitches(result.base.stitchLayer, base.stitchLayer, base.width, base.height) };
+    }
     // Lettering stays its own layer, like a motif. Edits that pass under it
     // (a background fill, say) go into the stitches beneath it. Only if the
     // stitcher has moved or resized the lettering itself with Select -- its
@@ -2771,7 +2769,7 @@ function Index() {
         const byCode = new Map<string, ChartPaletteEntry>();
         for (const p of result.base.palette) byCode.set(p.id, p);
         for (const p of edited.palette) if (!byCode.has(p.id)) byCode.set(p.id, p);
-        result.base = { ...codeGridToChart(carried, (code) => byCode.get(code)!), stitchLayer: result.base.stitchLayer, backgroundFill: result.base.backgroundFill, lines: result.base.lines, symbolChoices: result.base.symbolChoices };
+        result.base = { ...codeGridToChart(carried, (code) => byCode.get(code)!), stitchLayer: result.base.stitchLayer, backgroundFill: result.base.backgroundFill, backgroundArea: result.base.backgroundArea, lines: result.base.lines, symbolChoices: result.base.symbolChoices };
       }
     }
     let nextMotifs = motifs;
@@ -2857,7 +2855,9 @@ function Index() {
     const masked = applyCanvasShapeMask(composited, canvasShape, canvasDims.width, canvasDims.height);
     // Which stitches are Bargello (or other decorative stitches) and the
     // background's fill belong to the chart, not its colours: keep them.
-    return { ...masked, stitchLayer: withBorderStitches(base.stitchLayer, layers, base.width, base.height), backgroundFill: base.backgroundFill, lines: base.lines, symbolChoices: base.symbolChoices };
+    const w = base.width, h = base.height;
+    const marks = hideBargelloUnder(base.stitchLayer, hiddenMask(layers, w, h, LAYER_SENTINEL), w, h);
+    return { ...masked, stitchLayer: withBorderStitches(marks, layers, w, h), backgroundFill: base.backgroundFill, backgroundArea: base.backgroundArea, lines: base.lines, symbolChoices: base.symbolChoices };
   }
 
 
@@ -3525,6 +3525,45 @@ function Index() {
     return true;
   }
 
+  // ── Background tool (background-apply.ts) ─────────────────────────────────
+  function readBackground(shown: ChartData): { cells: Set<number>; fill: FillSpec } | null {
+    const base = chartBaseRef.current;
+    return base ? currentBackground(base, shown, lastLayersRef.current ?? [], LAYER_SENTINEL) : null;
+  }
+  /** Stitches the Background tool leaves alone: the border and lettering. */
+  function backgroundBlocked(shown: ChartData): Uint8Array | null {
+    const layers = lastLayersRef.current;
+    return layers?.length ? blockedStitches(layers, shown.width, shown.height, LAYER_SENTINEL) : null;
+  }
+  /** Puts the fill on the stitches underneath the design, and opens a motif
+   *  where one of its own gaps was chosen. One step in Undo. */
+  function handleApplyBackground(cells: ReadonlySet<number>, fill: FillSpec): boolean {
+    if (!chartBaseRef.current || !lastCompositeRef.current || !chartDataRef.current) return false;
+    const before = { chart: chartDataRef.current, motifs: placedMotifs, base: chartBaseRef.current, composite: lastCompositeRef.current, layers: lastLayersRef.current };
+    const folded = foldManualEdits(placedMotifs);
+    const layers = buildOverlayLayers(folded.base.width, folded.base.height, true, folded.motifs);
+    const { base, open } = fillBackground(folded.base, layers, LAYER_SENTINEL, cells, fill);
+    const motifs = folded.motifs.map((m) => {
+      const holes = open.get(`placed-${m.instanceId}`);
+      return holes ? { ...m, cells: openMotif(m.cells, holes, m.rotation ?? 0, m.shrink ?? 1, LAYER_SENTINEL) } : m;
+    });
+    layerStatesRef.current.set(before.chart, { base: before.base, composite: before.composite, layers: before.layers, motifs: before.motifs });
+    undoableChartRef.current = before.chart;
+    chartBaseRef.current = base;
+    const next = recomposeChart(base, true, motifs);
+    lastCompositeRef.current = next;
+    rememberLayers(next, motifs);
+    // Lettering or border colours the fold changed still need their redraw.
+    const recoloured = foldRecolouredRef.current;
+    foldRecolouredRef.current = false;
+    if (motifs.some((m, i) => m !== placedMotifs[i])) {
+      if (!recoloured) motifsAlreadyDrawnRef.current = true;
+      setPlacedMotifs(motifs);
+    }
+    setChartData(next);
+    return true;
+  }
+
   /** Vine and leaf threads for a trellis fill: the motif's own greens, else
    *  the nearest greens in the thread brand. */
   function tileFillVineThreads(motif: MotifRecord): { vine?: string; leaf?: string } {
@@ -3600,7 +3639,7 @@ function Index() {
       const hid = hiddenMask(lastLayersRef.current ?? [], b.width, b.height, LAYER_SENTINEL);
       const uncovered = uncoverBase(chartToCodeGrid(b), hid);
       const byCode = new Map(b.palette.map((p) => [p.id, p] as const));
-      chartBaseRef.current = { ...codeGridToChart(uncovered, (c) => byCode.get(c)!), stitchLayer: b.stitchLayer, backgroundFill: b.backgroundFill, lines: b.lines, symbolChoices: b.symbolChoices };
+      chartBaseRef.current = { ...codeGridToChart(uncovered, (c) => byCode.get(c)!), stitchLayer: b.stitchLayer, backgroundFill: b.backgroundFill, backgroundArea: b.backgroundArea, lines: b.lines, symbolChoices: b.symbolChoices };
       lastCompositeRef.current = recomposeChart(chartBaseRef.current, includeBorder);
       // The rebuilt chart is the reopened design: nothing to fold in.
       chartDataRef.current = lastCompositeRef.current;
@@ -3617,7 +3656,7 @@ function Index() {
   }, [
     textValue, textColor, textShadowColor, textRotation, textLetterSpacing, textWordSpacing, textLineSpacing, textFit, textPos, textAlign, textWrapEnabled, textBoxWidthFrac, lettersOverBorder,
     initials, initialColors, monogramCount, monogramShadowColor, monogramRotation, monogramPos,
-    borderStyle, borderColors[borderStyle], borderFillKey, placedMotifs, letterPlace, overlayOrder, fillingBackground,
+    borderStyle, borderColors[borderStyle], borderFillKey, placedMotifs, letterPlace, overlayOrder,
   ]);
   // Runs after every render, after the redraw above: what the settings were,
   // for the next layer change to record.
@@ -6217,6 +6256,7 @@ function Index() {
                   onTileFillRescale={handleTileFillRescale}
                   onTileFillUndo={handleTileFillUndo}
                   onMakeBackground={handleMakeBackground}
+                  background={{ current: readBackground, blocked: backgroundBlocked, apply: handleApplyBackground }}
                   undoableChartRef={undoableChartRef}
                   onSaveAsMotif={handleSaveAsMotif}
                   onAddText={() => setAddTextOpen(true)}
@@ -6240,7 +6280,7 @@ function Index() {
                       sizes: m.sizes ? sizeNames(m.sizes) : undefined,
                       size: m.size,
                     };
-                  }).concat([...(lastLayersRef.current ?? []), ...(fillingBackground ? liftedLetteringRef.current : [])]
+                  }).concat([...(lastLayersRef.current ?? [])]
                     .filter((l) => l.id === "text" || l.id === "mono")
                     .map((l) => {
                       const place = letterPlace[l.id as "text" | "mono"];

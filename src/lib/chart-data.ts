@@ -43,6 +43,9 @@ export type ChartData = {
    *  Bargello anchor it was laid from, so more stitches can join the same
    *  background later ("Make background") without breaking the pattern. */
   backgroundFill?: FillSpec;
+  /** Which stitches that fill covers, under the design as well, so the
+   *  Background tool finds the whole background again (background-apply.ts). */
+  backgroundArea?: Array<[number, number]>;
   /** Lines stitched over the top (backstitch / outlines), for faces,
    *  lettering and fine detail. Absent = none. */
   lines?: ChartLine[];

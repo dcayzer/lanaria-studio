@@ -31,8 +31,8 @@ export interface GapGrid {
   skip?: number;
   /** Only stitches marked 1 count (inside the border). */
   allowed?: Uint8Array | null;
-  /** Stitches under a lifted motif or lettering: they wall an area in. */
-  covered?: ReadonlyMap<number, unknown>;
+  /** Stitches that can never be background, marked 1 (lettering, a border). */
+  blocked?: Uint8Array | null;
 }
 
 export interface Gaps {
@@ -43,6 +43,10 @@ export interface Gaps {
   /** True when the chart itself marks these as background ("B"); false when
    *  they only share the background's thread, so may be part of the design. */
   known: boolean;
+  /** Plain pale areas shut inside the design. The chart calls them white
+   *  wool, and can't tell a gap between two legs from a white chest, so they
+   *  are offered as one choice and never taken unasked. */
+  pale: number[][];
 }
 
 function around(i: number, w: number, h: number): number[] {
@@ -78,7 +82,7 @@ function pieces(g: GapGrid, groupOf: (i: number) => number): { label: Int32Array
 }
 
 const usable = (g: GapGrid) => (i: number) =>
-  g.pixels[i] !== g.skip && (!g.allowed || g.allowed[i] === 1);
+  g.pixels[i] !== g.skip && (!g.allowed || g.allowed[i] === 1) && !g.blocked?.[i];
 
 /**
  * The gaps that go with the background area `main` (suggestBackgroundCells).
@@ -86,7 +90,7 @@ const usable = (g: GapGrid) => (i: number) =>
  * the spaces in the border's own pattern.
  */
 export function findGaps(g: GapGrid, main: readonly number[]): Gaps {
-  const none: Gaps = { gaps: [], specks: [], known: true };
+  const none: Gaps = { gaps: [], specks: [], known: true, pale: [] };
   if (!main.length) return none;
   const { pixels, width, height, palette } = g;
   const n = width * height, ok = usable(g);
@@ -121,7 +125,13 @@ export function findGaps(g: GapGrid, main: readonly number[]): Gaps {
     while (q.length) for (const j of around(q.pop()!, width, height)) if (!outside[j] && !inMain[j]) { outside[j] = 1; q.push(j); }
     within = outside;
   }
-  const out: Gaps = { gaps: [], specks: [], known };
+  const out: Gaps = { gaps: [], specks: [], known, pale: [] };
+  // White as the canvas: the background's own shade while it has one, and
+  // white once it has been filled.
+  const bare = hexToLab(palette.find((p) => p.id === BACKGROUND_CODE)?.hex ?? "#FCFCFC");
+  const white = palette.map((p, i) => i !== mainIdx && !!p.hex && !isBackground(p) && ciede2000(hexToLab(p.hex), bare) <= 3);
+  for (const piece of pieces(g, (i) => (ok(i) && !inMain[i] && white[pixels[i]] ? pixels[i] : -1)).list)
+    if (piece.length >= SMALLEST_SURE_GAP && piece.length <= Math.max(40, n * 0.1) && !(within && within[piece[0]])) out.pale.push(piece);
   for (const piece of list) {
     if (within && within[piece[0]]) continue;
     (piece.length >= SMALLEST_SURE_GAP ? out.gaps : out.specks).push(piece);
@@ -153,7 +163,7 @@ export function snapToGap(g: GapGrid, seed: number, reach: number): number {
   // pale thread has to be smaller, since it may be the animal's own coat.
   const small = Math.max(40, n * 0.1), smallPale = Math.max(40, n * 0.03);
   const near = nearBackground(g);
-  const seen = (i: number) => ok(i) && !g.covered?.has(i);
+  const seen = ok;
   const isB = (i: number) => seen(i) && isBackground(palette[pixels[i]]);
   const isNear = (i: number) => seen(i) && near[pixels[i]];
   const size = new Map<number, number>();
@@ -208,10 +218,9 @@ export function circledArea(
   const { pixels, palette } = g;
   const ok = usable(g);
   const near = nearBackground(g);
-  const open = (i: number) => ok(i) && !g.covered?.has(i);
-  const inside = [...loop].filter(open);
+  const inside = [...loop].filter(ok);
   if (!inside.length) return null;
-  const { label, list } = pieces(g, (i) => (open(i) ? pixels[i] : -1));
+  const { label, list } = pieces(g, (i) => (ok(i) ? pixels[i] : -1));
   const held = new Map<number, number>();
   for (const i of inside) held.set(label[i], (held.get(label[i]) ?? 0) + 1);
 
